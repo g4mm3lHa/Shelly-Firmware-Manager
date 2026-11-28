@@ -205,6 +205,9 @@ if scenario in ("features", "docs"):  # next version: cloud, Bluetooth proxy, of
         if d.get("offer_version"):
             d["offer_date"] = "2026-10-01"
     m.devices[f"{1:032x}"]["ble_proxy"] = True
+    # Bluetooth of firmware 2.0+: no switch, the Shelly turns it on by itself (blue icon)
+    for key in [k for k, d in m.devices.items() if d.get("gen", 1) >= 2 and d.get("ble") is not True][:2]:
+        m.devices[key]["ble"] = "auto"
     m.offer_after_days = 7
     held_from = time.strftime("%Y-%m-%d", time.localtime(now + 5 * 86400))
     built = time.strftime("%Y-%m-%d", time.localtime(now - 2 * 86400))

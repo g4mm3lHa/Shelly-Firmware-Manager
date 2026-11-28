@@ -217,7 +217,7 @@ export function editSwitch(d, key) {
     const target = !live[key], word = target ? t("Turn on") : t("Turn off");
     modal(title, [switchStrip(key, label, live[key], onTone),
       el("p", t("Only the global Bluetooth switch is changed."), "hint"),
-      key === "ble" && live.ble && live.ble_proxy ? el("div", BLE_PROXY, "warnbox") : null].filter(Boolean),
+      key === "ble" && live.ble === true && live.ble_proxy ? el("div", BLE_PROXY, "warnbox") : null].filter(Boolean),
     [{text: t("Cancel")}, {text: word, kind: "primary", action: () => saveSettings(d, title, {[key]: target}, true)}]);
   });
 }

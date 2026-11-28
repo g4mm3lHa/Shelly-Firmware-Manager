@@ -90,13 +90,33 @@ async def test_gen2_capabilities(device_api):
     got = await shelly.read_settings(None, 2, "http://1.2.3.4", "Plus1", None, extended=True)
     assert (got["eco"], got["ap"], got["ble"], got["actions"], got["schedules"]) == (True, True, False, True, "unsupported")
     assert "urls" not in json.dumps(got)
-    answers["Shelly.GetConfig"] = {"sys": {}, "wifi": {"ap": {"enable": False}}, "ble": {"rpc": {"enable": True}}}
+    answers["Shelly.GetConfig"] = {"sys": {}, "wifi": {"ap": {"enable": False}}}
     answers["Schedule.List"] = TimeoutError()
     got = await shelly.read_settings(None, 2, "http://1.2.3.4", "Plus1", None, extended=True)
     assert got["ble"] == "unsupported" and got["eco"] == "unsupported" and got["schedules"] is None
     calls.clear()
     await shelly.read_settings(None, 2, "http://1.2.3.4", "Plus1", None)
     assert [c[0] for c in calls] == ["Shelly.GetConfig"]  # dialogs: one request
+
+
+@pytest.mark.parametrize(("ble", "state"), [
+    ({"enable": True, "rpc": {"enable": True}, "observer": {"enable": False}}, True),  # below 1.5.0
+    ({"enable": False, "rpc": {"enable": True}}, False),  # 1.x (also the Gen2 models that stay on 1.7.x)
+    ({"rpc": {"enable": False}}, "auto"),  # 2.0.0 and later: no global switch, rpc.enable is none
+    ({"rpc": {"enable": True, "keep_running": False}}, "auto"),
+    ({}, "auto"),
+    ({"enable": "yes"}, "unsupported"),  # a switch without a usable value
+    (None, "unsupported"),  # no Bluetooth component
+])
+async def test_gen2_bluetooth_by_the_reported_fields(device_api, ble, state):
+    """Bluetooth is told apart by the fields the device reports, never by version or
+    model: the global switch gives on/off as before, a ble component without it is
+    "auto" (firmware 2.0+), no component is unsupported."""
+    _calls, answers = device_api
+    answers["Shelly.GetConfig"] = {"sys": {}} if ble is None else {"sys": {}, "ble": ble}
+    answers["Script.List"] = {"scripts": []}
+    got = await shelly.read_settings(None, 2, "http://1.2.3.4", "Plus1", None)
+    assert got["ble"] == state
 
 
 async def test_gen1_capabilities(device_api):
@@ -797,6 +817,14 @@ async def test_gen2_cloud_and_bluetooth_proxy(device_api):
     assert [c[0] for c in calls] == ["Shelly.GetConfig"]  # no further request while both are off
     answers["Shelly.GetConfig"] = {}
     assert (await shelly.read_settings(None, 2, "http://192.168.1.10", "Plus1"))["cloud"] == shelly.UNSUPPORTED
+    assert [c[0] for c in calls][-1] == "Shelly.GetConfig"  # no Bluetooth: no Script.List
+    # Firmware 2.0+ (Bluetooth switched by the Shelly itself): the proxy script is read as well
+    answers["Shelly.GetConfig"] = {"cloud": {"enable": False}, "ble": {"rpc": {"enable": False}}}
+    answers["Script.List"] = {"scripts": [{"id": 1, "name": "aioshelly_ble_integration", "running": True}]}
+    calls.clear()
+    result = await shelly.read_settings(None, 2, "http://192.168.1.10", "Plus1")
+    assert (result["ble"], result["ble_proxy"]) == (shelly.AUTO, True)
+    assert [c[0] for c in calls] == ["Shelly.GetConfig", "Script.List"]
 
 
 async def test_gen1_cloud_from_the_settings(device_api):
@@ -834,6 +862,10 @@ async def test_cloud_change_is_logged_and_read_back(mgr, net, monkeypatch):
     mgr.devices[A]["cloud"] = shelly.UNSUPPORTED
     with pytest.raises(ValueError):
         await mgr.change_settings(A, {"cloud": False})
+    mgr.devices[A]["ble"] = shelly.AUTO  # firmware 2.0+: no Bluetooth switch to write
+    with pytest.raises(ValueError, match="global Bluetooth switch"):
+        await mgr.change_settings(A, {"ble": False})
+    assert writes == []
     mgr.devices[A]["cloud"] = True
     await mgr.change_settings(A, {"cloud": False}, user="u")
     assert writes == [{"cloud": False}]

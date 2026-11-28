@@ -153,6 +153,9 @@ class ChannelUnavailable(Exception):  # not an error of the device, hence no "Er
 
 # Feature state values stored per device besides True (on/active) and False:
 UNSUPPORTED = "unsupported"  # the device/firmware does not offer the feature
+# Bluetooth of Gen2+ firmware 2.0.0 and later: the global switch ble.enable was removed and
+# the Shelly turns Bluetooth on by itself when needed (see _ble_state)
+AUTO = "auto"
 # None = unknown (not read yet, or the last read failed) – never shown as "off"
 
 
@@ -824,6 +827,20 @@ def _flag(value: object) -> bool | str:
     return value if isinstance(value, bool) else UNSUPPORTED
 
 
+def _ble_state(ble: object) -> bool | str:
+    """Bluetooth of a Gen2+ device from its config, told apart by the fields the device
+    reports, not by version or model: the global switch ble.enable (firmware below
+    2.0.0, also the Gen2 models that stay on 1.7.x) gives True/False as before; a ble
+    component without "enable" is AUTO (firmware 2.0.0 removed the switch and turns
+    Bluetooth on by itself when needed); no ble component is UNSUPPORTED. ble.rpc.enable
+    is no global switch and is never taken for one."""
+    if not isinstance(ble, dict):
+        return UNSUPPORTED
+    if "enable" not in ble:
+        return AUTO
+    return _flag(ble["enable"])
+
+
 def build_date(text: object) -> str | None:
     """Build date "YYYY-MM-DD" from the start of a Gen2+ build ID or a Gen1 version
     text (see BUILD_DATE_RE); None if the text does not start with a valid date. The
@@ -1064,8 +1081,8 @@ async def read_settings(
     cloud_connected: whether the device is connected to the Shelly cloud while the
     cloud is on (Gen2+ one more request, Cloud.GetStatus – when extended and the sys
     status is read too, both come from one Shelly.GetStatus; None if unknown or off).
-    ble_proxy: Gen2+ with Bluetooth on – whether Home Assistant's Bluetooth proxy
-    script runs (one more request, Script.List; None if unknown).
+    ble_proxy: Gen2+ with Bluetooth on or AUTO – whether Home Assistant's Bluetooth
+    proxy script runs (one more request, Script.List; None if unknown).
 
     battery is True for a battery device that sleeps between wake-ups (Gen2+
     wakeup_period > 0 in the sys status – read only when extended, with Sys.GetStatus
@@ -1074,7 +1091,8 @@ async def read_settings(
     only ever detected from the device itself. Gen2+ leaves battery out (stored value
     kept) when it could not be read.
 
-    Switch values are True/False or UNSUPPORTED. extended=True (checks, Reload Device
+    Switch values are True/False or UNSUPPORTED; Bluetooth may also be AUTO (see
+    _ble_state). extended=True (checks, Reload Device
     Info and the read after a restore) also reads whether actions/webhooks and
     schedules are active: Gen2+ needs Webhook.List and Schedule.List (no batch RPC
     exists), Gen1 needs /settings/actions; schedules of Gen1 are part of /settings.
@@ -1092,9 +1110,7 @@ async def read_settings(
         access_point = (config.get("wifi") or {}).get("ap") or {}
         extra["ap"] = _flag(access_point.get("enable"))
         extra["ap_config"] = _ap_config(access_point)
-        # Only the legacy global switch counts; firmware 2.0+ removed it (Bluetooth
-        # then runs on demand) and ble.rpc.enable is no global switch.
-        extra["ble"] = _flag((config.get("ble") or {}).get("enable"))
+        extra["ble"] = _ble_state(config.get("ble"))
         extra["debug_ws"] = _flag(((system.get("debug") or {}).get("websocket") or {}).get("enable"))
         extra["cloud"] = _flag((config.get("cloud") or {}).get("enable"))
         # The sys status is read only when extended and the sys config gives no wakeup_period.
@@ -1109,7 +1125,8 @@ async def read_settings(
             extra["cloud_connected"] = (
                 await _cloud_connected(session, origin, auth) if extra["cloud"] is True else None
             )
-        extra["ble_proxy"] = await _ble_proxy(session, origin, auth) if extra["ble"] is True else False
+        # The proxy script needs Bluetooth: read while it is on or switched by the Shelly itself
+        extra["ble_proxy"] = await _ble_proxy(session, origin, auth) if extra["ble"] in (True, AUTO) else False
         if _positive(system.get("wakeup_period")):
             extra["battery"] = True
         if extended:
@@ -1253,7 +1270,7 @@ async def write_settings(
             payload = {"config": {"ap": _ap_payload(changes["ap_config"])}}
             result = await _rpc(session, origin, "Wifi.SetConfig", payload, auth)
             restart |= bool(result.get("restart_required"))
-        if "ble" in changes:  # legacy global switch only (callers check it is supported)
+        if "ble" in changes:  # global switch below 2.0.0 only (callers refuse UNSUPPORTED and AUTO)
             result = await _rpc(session, origin, "BLE.SetConfig", {"config": {"enable": changes["ble"]}}, auth)
             restart |= bool(result.get("restart_required"))
         if "cloud" in changes:  # only cloud.enable – the server address stays

@@ -30,6 +30,7 @@ from manager_core import (
 )
 from manager_transfer import Transfers
 from shelly import (
+    AUTO,
     UNSUPPORTED,
     AuthBlockedError,
     AuthError,
@@ -249,7 +250,8 @@ class DeviceSettings(Transfers):
             ("debug_ws", "websocket debug log"),
             ("cloud", "a cloud switch"),
         ):
-            if key in clean and dev.get(key) == UNSUPPORTED:
+            # Bluetooth AUTO (firmware 2.0+) has no switch either
+            if key in clean and (dev.get(key) == UNSUPPORTED or (key == "ble" and dev.get(key) == AUTO)):
                 raise ValueError(f"This device/firmware has no {label}")
         diff = self._settings_diff(dev, clean)
         try:

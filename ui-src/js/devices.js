@@ -218,8 +218,8 @@ function showStatus(d) {
 }
 const AOP_NOTE = t("Power-on action: not available – this device has no switchable output.");
 /** Popup of a greyed-out action icon: status strip with the reason as pill, explanation below. */
-function notePopup(iconName, label, pill, text) {
-  modal(label, [featureStrip(iconName, label, "off", pill), el("p", text, "hint")]);
+function notePopup(iconName, label, pill, text, tone = "off") {
+  modal(label, [featureStrip(iconName, label, tone, pill), el("p", text, "hint")]);
 }
 const AOP_UNKNOWN = t("Power-on action: unknown – the outputs of this device have not been read yet.");
 /** Power-on action (AOP) in the action column: flash icon with state – green
@@ -258,7 +258,11 @@ function aopButton(d, labeled) {
 // Action column: one icon per feature. Values from the server: true/false,
 // "unsupported" (device/firmware lacks it) or null/missing (not known yet or
 // the last read failed) – unknown is shown distinctly ("?"), never as "off".
-const UNSUPPORTED = "unsupported";
+// Bluetooth may also be "auto": firmware 2.0+ has no switch, the Shelly turns it on by
+// itself (blue icon, the popup only explains it).
+const UNSUPPORTED = "unsupported", AUTO = "auto";
+const BLE_AUTO_NOTE = t("Firmware 2.0 and later has no Bluetooth switch: the Shelly turns Bluetooth on by itself when it is needed (Shelly BLU devices, BTHome, scripts) and for a few minutes after a restart for setup in the Shelly app.");
+const BLE_PROXY_NOTE = t("Home Assistant uses this Shelly as a Bluetooth proxy (its script “aioshelly_ble_integration” is running).");
 const GEN1_AP_NOTE = t("Not available on Gen1: enabling the access point turns off the Wi-Fi client mode, the device would leave your network.");
 const GEN1_DEBUG_NOTE = t("Gen1 devices have no websocket debug log.");
 const ACTION_ITEMS = [
@@ -273,10 +277,11 @@ const ACTION_ITEMS = [
   // Debug output costs resources and may expose details: yellow while on
   {key: "debug_ws", icon: "bug", label: t("Websocket debug log"), on: t("on"), off: t("off"), warn: true, edit: d => editDebug(d)},
 ];
-/** State of one feature: "on" | "off" | "unknown" | "unsupported". */
+/** State of one feature: "on" | "off" | "unknown" | "unsupported" | "auto" (Bluetooth only). */
 function featureState(d, key) {
   const v = d[key];
   if (v === UNSUPPORTED || (key === "debug_ws" && d.gen === 1)) return "unsupported";
+  if (key === "ble" && v === AUTO && !d.settings_error) return "auto";
   if (typeof v !== "boolean" || (d.settings_error && key !== "auth_enabled")) return "unknown";
   return v ? "on" : "off";
 }
@@ -284,7 +289,7 @@ function featureState(d, key) {
  *  labeled = mobile, the text is shown next to the icon. */
 function actionButton(d, item, labeled) {
   const state = featureState(d, item.key), gen1Ap = item.key === "ap" && d.gen === 1;
-  let text = `${item.label}: ${state === "on" ? item.on : state === "off" ? item.off : state === "unsupported" ? t("not supported by this device") : t("unknown")}`;
+  let text = `${item.label}: ${state === "on" ? item.on : state === "off" ? item.off : state === "unsupported" ? t("not supported by this device") : state === "auto" ? t("automatic (no switch)") : t("unknown")}`;
   if (state === "unknown" && d.settings_error) text += ` – ${d.settings_error.message}`;
   if (gen1Ap) text += ` – ${GEN1_AP_NOTE}`;
   if (item.key === "debug_ws" && d.gen === 1) text += ` – ${GEN1_DEBUG_NOTE}`;
@@ -293,7 +298,7 @@ function actionButton(d, item, labeled) {
   const unstored = item.key === "auth_enabled" && state === "on" && !d.password_set;
   if (unstored) text += " – " + t("password not stored in this app");
   if (item.key === "cloud" && state === "on") text += " – " + (d.cloud_connected ? t("connected to the Shelly cloud") : t("not connected at the moment"));
-  if (item.key === "ble" && state === "on" && d.ble_proxy) text += " – " + t("used by Home Assistant as Bluetooth proxy");
+  if (item.key === "ble" && (state === "on" || state === "auto") && d.ble_proxy) text += " – " + t("used by Home Assistant as Bluetooth proxy");
   const url = item.link ? webUrl(d) : null;
   const node = item.link && url && state !== "unsupported" ? el("a") : el("button");
   node.className = `act s-${state}${item.alert ? " alert" : ""}${unstored || (item.warn && state === "on") ? " c-warn" : ""}`;
@@ -301,6 +306,8 @@ function actionButton(d, item, labeled) {
   node.append(icon(item.icon)); if (labeled) node.append(el("span", item.label));
   if (node.tagName === "A") {   // opens the device web UI (root, no route probing)
     node.href = url; node.target = "_blank"; node.rel = "noopener noreferrer";
+  } else if (state === "auto") {   // Bluetooth of firmware 2.0+: explanation only, no switch
+    node.onclick = () => notePopup(item.icon, item.label, t("Automatic"), BLE_AUTO_NOTE + (d.ble_proxy ? " " + BLE_PROXY_NOTE : ""), "auto");
   } else if (state === "unsupported" || gen1Ap || (item.link && !url)) {
     // aria-disabled keeps hover/focus/tap for the explanation
     node.setAttribute("aria-disabled", "true");

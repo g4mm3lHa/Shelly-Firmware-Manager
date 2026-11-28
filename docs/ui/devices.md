@@ -5,7 +5,10 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
 
 ## Devices table and phone tiles
 - Gen1 AP read-only. Bluetooth only global on/off where supported, else disabled icon
-  with explanation. Ignored: own group, yellow "Ignored" label, no install until
+  with explanation. Firmware 2.0+ (`ble` without `enable`, 2026-11-28, mockup
+  `ble-automatisch`): Bluetooth icon blue (primary colour) = "automatic", tooltip
+  "Bluetooth: automatic (no switch)" (+ proxy note), click opens a note (strip with blue
+  icon, pill "Automatic", one sentence), no switch. Ignored: own group, yellow "Ignored" label, no install until
   resumed; name, IP, firmware and icons dimmed (70 %), status and "Ignored" at full
   strength (2026-11-22, L3).
 - **Columns (2026-11-22):** round icon at the right end
@@ -108,7 +111,8 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   tiles unchanged.
 - Popups opened by an action icon and the notes of greyed-out icons start with a
   **status strip** (32 px tinted icon circle in the action-column colour, feature name,
-  state pill On/Off, Protected/Not protected/Unknown, Not available, Not supported;
+  state pill On/Off, Protected/Not protected/Unknown, Not available, Not supported,
+  Automatic (Bluetooth of firmware 2.0+);
   restart without pill; power-on pill = current value "Restore last state" / "Mixed"; a
   pill too long for the line moves below the name, right-aligned).
   Switch popups (eco, Bluetooth, websocket debug log) ask no question:
