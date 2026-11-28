@@ -171,7 +171,9 @@ def _action_popups(c):
     for name, label, pill, text in (("Garden plug", "Websocket debug log", "Not supported", "no websocket debug log"),
                                     ("Garden plug", "Access point", "Not available", "Not available on Gen1"),
                                     ("Kitchen light", "Power-on action", "Not available", "no switchable output"),
-                                    ("Terrace", "Access point", "Not supported", "not supported")):
+                                    ("Terrace", "Access point", "Not supported", "not supported"),
+                                    # firmware 2.0+: Bluetooth switched by the Shelly itself, no switch
+                                    ("Attic fan", "Bluetooth", "Automatic", "has no Bluetooth switch")):
         t, strip, body, _buttons = _popup(f, icon_of(name, label))
         check(f"{case}: note of {label} ({name}) with status strip", t == label and strip and strip["pill"] == pill and text in body,
               f"{t} {strip} {body[:120]}")
