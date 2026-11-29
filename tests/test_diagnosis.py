@@ -205,6 +205,10 @@ async def test_probe_of_a_device_that_did_not_answer(mgr, net, monkeypatch):
     assert mgr.devices[A]["status"] == "error"  # no check, no change
     net.removed.add(A)
     assert (await mgr.probe_device(A))["address"]["state"] == "error"
+    mgr.reloading.add(A)  # work on the device: "Try again" is greyed out and refused
+    assert next(d for d in mgr.public_state()["devices"] if d["id"] == A)["probe_blocker"] == "reloading"
+    with pytest.raises(shelly.ShellyError, match="reloaded"):
+        await mgr.probe_device(A)
 
 
 async def test_probe_over_http(client, mgr, monkeypatch):

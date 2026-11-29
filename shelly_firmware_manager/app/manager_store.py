@@ -28,6 +28,7 @@ import shelly_cloud
 import store_transfer
 from changelog import marked
 from manager_core import (
+    BLOCK_DOWNGRADE_FALLBACK,
     BLOCK_DOWNGRADE_GEN1,
     BLOCK_DOWNGRADE_OFF,
     BLOCK_DOWNLOAD_BASE,
@@ -60,6 +61,12 @@ STABLE_VERSION_RE = re.compile(r"^\d{1,4}\.\d{1,4}\.\d{1,4}$")  # stable Gen2+ v
 DOWNGRADE_OFF = "Downgrades are off – enable “Allow downgrades” in Settings"  # option allow_downgrade is off
 # A scheduled installation ("Install at") blocks a downgrade of its device, like "Install"
 DOWNGRADE_PLANNED = "Cancel the scheduled installation first"
+# A stored version offered without the update server's answer (store fallback) blocks a
+# downgrade of its device: the downgrade would replace the file "Install" offers; the next
+# check of the device decides first
+DOWNGRADE_FALLBACK = (
+    "A stored version is offered without the answer of the Shelly update server – check the device again first"
+)
 
 # Status message of a device whose provided Gen1 file was marked as imported (mark_gen1_imported)
 GEN1_MARKED_MESSAGE = "Stored Gen1 firmware is now treated as imported – check the device again"
@@ -665,7 +672,9 @@ class FirmwareStore(ManagerCore):
         """Why no downgrade can be started for the device now (BLOCK_* code), else None:
         Gen1, the option allow_downgrade off, a scheduled installation of the device, the
         full check or a schedule run, the download base URL, work on the device
-        (device_busy) and a device never checked successfully (no address, build or MAC)."""
+        (device_busy), a device never checked successfully (no address, build or MAC) and
+        a stored version offered without the update server's answer (store fallback, until
+        the next check of the device decides)."""
         dev = self.devices[device_id]
         if (dev.get("gen") or 1) < 2:
             return BLOCK_DOWNGRADE_GEN1
@@ -684,6 +693,8 @@ class FirmwareStore(ManagerCore):
             return busy
         if not dev.get("origin") or not dev.get("build") or not dev.get("mac"):
             return BLOCK_NOT_CHECKED
+        if dev.get("store_fallback") and holds_file(dev):
+            return BLOCK_DOWNGRADE_FALLBACK
         return None
 
     def downgrade_blocker(self, device_id: str) -> str | None:
@@ -692,6 +703,7 @@ class FirmwareStore(ManagerCore):
         texts = {
             BLOCK_DOWNGRADE_GEN1: "Downgrades are not offered for Gen1 devices",
             BLOCK_DOWNGRADE_OFF: DOWNGRADE_OFF,
+            BLOCK_DOWNGRADE_FALLBACK: DOWNGRADE_FALLBACK,
             BLOCK_PLANNED: DOWNGRADE_PLANNED,
             BLOCK_SCHEDULE: f"Schedule “{self.schedule_running}” is running – please try again afterwards",
             BLOCK_DOWNLOAD_BASE: DOWNLOAD_BASE_MESSAGES.get(self.download_base_issue or "", ""),

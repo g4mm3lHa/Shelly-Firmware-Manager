@@ -250,6 +250,46 @@ async def test_downgrade_refused_while_an_installation_is_scheduled(mgr, net, qu
     assert mgr.downgrade_blocker(A) is None
 
 
+async def test_downgrade_blocked_while_a_stored_version_is_offered_without_the_server(mgr, net, quick_install):
+    """A stored version offered without the update server's answer (store fallback) blocks
+    the downgrade of its device: code in the state, text of the refusal, install refused;
+    once the server answers again the downgrade is possible."""
+    store(mgr, "Plus1", "1.6.0")
+    _name, older = store(mgr, "Plus1", "1.4.0")
+    net.offer_error = ShellyError("408, 'Request Timeout'")
+    await mgr.scan()  # B: 1.5.0, stored 1.6.0 offered for a manual installation
+    assert mgr.devices[B]["store_fallback"] is True
+    assert mgr.downgrade_block(B) == manager_core.BLOCK_DOWNGRADE_FALLBACK
+    assert mgr.downgrade_blocker(B) == manager_store.DOWNGRADE_FALLBACK
+    assert next(d for d in mgr.public_state()["devices"] if d["id"] == B)["downgrade_blocker"] == "store_fallback"
+    assert await mgr.install(B, older, "u", downgrade=True) is False and mgr.devices[B]["version"] == "1.5.0"
+    net.offer_error = None
+    await mgr.check_device(B)
+    assert "store_fallback" not in mgr.devices[B] and mgr.downgrade_blocker(B) is None
+
+
+async def test_failed_downgrade_leaves_no_file_to_install(mgr, net, monkeypatch, quick_install):
+    """A downgrade discards a store fallback: after it failed the device shows the error and
+    offers nothing – the older file is not offered for "Install"; the next check decides."""
+    store(mgr, "Plus1", "1.6.0")
+    _name, older = store(mgr, "Plus1", "1.3.0")
+    net.offer_error = ShellyError("408, 'Request Timeout'")
+    await mgr.scan()  # A: 1.4.0, stored 1.6.0 offered without the server's answer
+    monkeypatch.setattr(mgr, "downgrade_blocker", lambda _device_id: None)  # past the block
+
+    async def refuse(*_args):
+        raise ShellyError("Update refused")
+
+    monkeypatch.setattr(shelly, "trigger_update", refuse)
+    assert await mgr.install(A, older, "alice", downgrade=True) is False
+    dev = mgr.devices[A]
+    assert dev["status"] == manager_core.STATUS_ERROR and "store_fallback" not in dev and "install_failed" not in dev
+    assert not manager_core.holds_file(dev) and not mgr.approval_matches(A, older)
+    view = next(d for d in mgr.public_state()["devices"] if d["id"] == A)
+    assert view["install_blocker"] == manager_core.BLOCK_NOT_PROVIDED and view["retry"] is False
+    assert view["section"] == manager_core.SECTION_ATTENTION
+
+
 async def test_downgrade_refused_for_unknown_or_newer_file(mgr, net):
     await mgr.scan()
     _, newer = store(mgr, "Plus1", "1.6.0")

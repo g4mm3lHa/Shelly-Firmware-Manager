@@ -24,7 +24,6 @@ import shelly_cloud
 import shelly_net
 from manager_checks import Checks
 from manager_core import (
-    ACTIVITY_RESTARTING,
     BLOCK_DOWNLOAD_BASE,
     BLOCK_GEN1,
     BLOCK_IGNORED,
@@ -281,7 +280,10 @@ class Installs(Checks):
         if target is not None:
             # The device now holds the older file: the download server serves it to
             # this device only while the installation runs (status installing). The
-            # update provided before (if any) is provided again at the next check.
+            # update provided before (if any) is provided again at the next check; a
+            # stored version offered without the server's answer is discarded with it,
+            # so a failed downgrade leaves no file to install
+            dev.pop("store_fallback", None)
             dev.update(
                 status=STATUS_INSTALLING,
                 file=target["name"],
@@ -357,7 +359,10 @@ class Installs(Checks):
 
     def _install_failed(self, dev: Device, entry: dict[str, Any] | None, downgrade: bool, message: str) -> None:
         """Record a failed installation on the device and in the activity log (entry:
-        log context, None if the installation never started)."""
+        log context, None if the installation never started). A failed update keeps its
+        file for a retry (marker install_failed); a failed downgrade provides nothing (no
+        marker, the store fallback was discarded at its start): the device shows the error
+        until its next check decides."""
         dev.update(status=STATUS_ERROR, message=message)
         if not downgrade and dev.get("file"):
             # Stays in "Updates available" with its file for a retry until the next
@@ -641,15 +646,29 @@ class Installs(Checks):
 
     async def restart_watched(self, device_id: str) -> None:
         """Restart from the device row: send the command (an error is raised for the
-        dialog), then the row shows "Restarting" (ACTIVITY_RESTARTING) until the device
-        answers again – see watch_restart, run in the background by the caller."""
-        await self.restart_device(device_id)
-        self.activity[device_id] = ACTIVITY_RESTARTING
+        dialog). From the command on the device is restarting (row "Restarting", a check
+        waits for its end, see restart_end) until it answers again – see watch_restart, run
+        in the background by the caller. The command is sent here, not by restart_device:
+        _settings_device refuses a device that is restarting."""
+        dev = self._settings_device(device_id)
+        self.restarting[device_id] = asyncio.Event()  # no await before: nothing starts in between
+        try:
+            await shelly.restart(self.session, dev["gen"], dev["origin"], self._auth(device_id, dev))
+        except BaseException:
+            self._restart_ended(device_id)
+            raise
+        log.info("%s: restart requested", dev.get("name"))
+
+    def _restart_ended(self, device_id: str) -> None:
+        """The restart of the device from the app has ended: a waiting check goes on."""
+        ended = self.restarting.pop(device_id, None)
+        if ended is not None:
+            ended.set()
 
     async def watch_restart(self, device_id: str) -> None:
-        """Wait for the device after restart_watched. Back in time: the row shows its
-        status from before again. No answer within RESTART_WAIT_S: the device shows the
-        error (the next check replaces it)."""
+        """Wait for the device after restart_watched; back in time or not, the restart has
+        ended then. Back in time: the row shows its status from before again. No answer
+        within RESTART_WAIT_S: the device shows the error (the next check replaces it)."""
         started = time.monotonic()
         dev = self.devices.get(device_id)
         try:
@@ -659,8 +678,7 @@ class Installs(Checks):
                            message=f"No answer from the Shelly within {RESTART_WAIT_S} s after the restart")
                 self.save()
         finally:
-            if self.activity.get(device_id) == ACTIVITY_RESTARTING:
-                self.activity.pop(device_id, None)
+            self._restart_ended(device_id)
 
     async def _install(
         self, device_id: str, dev: Device, sha: str, restart_first: bool = False

@@ -176,8 +176,9 @@ def holds_file(dev: Device) -> bool:
     """True while the device holds its provided firmware file: ready, installing, a
     failed installation that can be retried (marker install_failed), or a stored
     version offered for a manual installation because the manufacturer's server
-    could not be asked (marker store_fallback) – both kept until the next check of
-    the device."""
+    could not be asked (marker store_fallback) – both end with the next check of the
+    device (a check that fails before it asks the server discards a store fallback); a
+    downgrade discards it too."""
     if not dev.get("file"):
         return False
     if dev.get("status") in PENDING:
@@ -241,13 +242,17 @@ ACTIVITY_RELOADING = "reloading"  # Reload Device Info is reading the device
 
 ACTIVITY_SERVER = "server"  # the check waits for the answer of the Shelly update server
 
-ACTIVITY_RESTARTING = "restarting"  # restarted from the app, waiting for its answer
+ACTIVITY_RESTARTING = "restarting"  # shown in the device row while Manager.restarting holds the device
+RESTART_END_S = 150  # longest wait of a check for a restart from the app (watch_restart ends it within 2 minutes)
 
 # Why a device cannot be changed, checked or updated right now: one code per reason. The
 # state of every device names it (public_state: edit_blocker, menu_blocker, install_blocker,
-# downgrade_blocker), the UI translates the code; the API refuses with the text below.
+# downgrade_blocker, plan_blocker, probe_blocker), the app-wide buttons Check now, Run now
+# and Back up now name theirs (scan_blocker, run_blocker, backup_blocker); the UI translates
+# the code, the API refuses with the text below.
 BLOCK_INSTALLING = "installing"  # the device is installed (or waits for its slot)
-BLOCK_CHECKING = "checking"  # the device is checked (single check, or its turn in the full check)
+# the device is checked (single check, or its turn in the full check); app-wide: single checks run
+BLOCK_CHECKING = "checking"
 BLOCK_RELOADING = "reloading"  # Reload Device Info reads the device
 BLOCK_RESTORING = "restoring"  # a backup is being restored to the device
 BLOCK_RESTARTING = "restarting"  # restarted from the app, waiting for its answer
@@ -263,6 +268,11 @@ BLOCK_NOT_PROVIDED = "not_provided"  # no update is provided for the device (any
 BLOCK_PLANNED = "planned"  # an installation of the device is scheduled ("Install at")
 BLOCK_DOWNGRADE_GEN1 = "gen1"  # downgrades are offered for Gen2+ only
 BLOCK_DOWNGRADE_OFF = "off"  # the option "Allow downgrades" is off
+BLOCK_DOWNGRADE_FALLBACK = "store_fallback"  # a stored version is offered without the update server's answer
+BLOCK_REMOVED = "removed"  # removed from Home Assistant: no "Install at" (the plan would lapse at its time)
+BLOCK_STORE_IMPORT = "store_import"  # a store import writes its files to the firmware store
+BLOCK_BACKUP_RUN = "backup_running"  # "Back up now" for several devices runs
+BLOCK_FIRST_START = "first_start"  # the first-start question (import a firmware store?) is not answered
 BLOCKER_TEXTS = {
     BLOCK_INSTALLING: "Installation in progress – please try again afterwards",
     BLOCK_CHECKING: "Device is being checked – please try again afterwards",
@@ -271,6 +281,9 @@ BLOCKER_TEXTS = {
     BLOCK_RESTARTING: "The Shelly is restarting – please try again in a moment",
     BLOCK_NOT_CHECKED: "Device has not been checked successfully yet",
     BLOCK_SCANNING: "Check in progress – please try again afterwards",
+    BLOCK_REMOVED: "“Install at” is not possible: the device was removed from Home Assistant",
+    BLOCK_STORE_IMPORT: "Store import in progress – please try again in a moment",
+    BLOCK_BACKUP_RUN: "A backup run is in progress – please wait",
 }
 
 PART_PREFIX = ".part-"  # temporary download files (see shelly_cloud._store)
@@ -577,7 +590,7 @@ class ManagerCore:
         # ("attributed": GETs from an address of no known device while only that device installed the file)
         self.downloads: dict[str, dict[str, Any]] = {}
         self.firmware: dict[str, FirmwareMeta] = {}  # file name -> metadata of the stored firmware
-        self.activity: dict[str, str] = {}  # HA device ID -> ACTIVITY_* while a check or restart runs
+        self.activity: dict[str, str] = {}  # HA device ID -> ACTIVITY_* while a check or a reload runs
         # HA device ID -> section (updates or beta) the device had when its check started: it
         # stays there until the check of the device ends (shown_section; memory only)
         self.kept_sections: dict[str, str] = {}
@@ -615,6 +628,8 @@ class ManagerCore:
         # installation sends one notification of its own), memory only
         self.notify_muted: set[str] = set()
         self.reloading: set[str] = set()  # device IDs whose Reload Device Info is running
+        # Restarted from the app until it answers again (event set: the restart ended), memory only
+        self.restarting: dict[str, asyncio.Event] = {}
         self.password_actions: dict[str, int] = {}  # device IDs: running password actions (count)
         self._duplicate_of: dict[str, str] = {}  # second registry entry of a Shelly -> kept ID (last read)
         # Device whose backup is being restored (one at a time): nothing else touches it meanwhile
@@ -1224,41 +1239,75 @@ class ManagerCore:
 
         Two quick requests (double tap, two browsers) can therefore never start the
         same check twice, and an approval arriving in between is refused.
-        kind "all": only while nothing else runs (no single-device check, installation,
-        Reload Device Info, restore or run of a schedule). kind "device": not during the full check, and not for
-        a device that is being checked, installed, reloaded or restored – other devices may be
-        checked or installed at the same time. No check starts while a store import
-        writes its files; while a schedule runs only single-device checks start.
-        Raises ShellyError otherwise."""
+        kind "all": only while nothing else runs (scan_blocker: no single-device check,
+        installation, Reload Device Info, restore, store import or run of a schedule). kind
+        "device": not during the full check or a store import, and not for a device that is
+        being checked, installed, reloaded, restored or restarted from the app – other devices
+        may be checked or installed at the same time; while a schedule runs only
+        single-device checks start. Raises ShellyError otherwise."""
+        if kind != "device":
+            code = self.scan_blocker()
+            if code == BLOCK_CHECKING:
+                raise ShellyError(f"Not possible – single-device checks running: {len(self.device_checks)}")
+            if code == BLOCK_INSTALLING:
+                raise ShellyError(f"Not possible – installations running: {len(self.installing)}")
+            if code:
+                raise ShellyError(self.block_text(code))
+            self.progress = {"kind": kind, "total": 0, "done": 0, "errors": 0, "phase": "queued"}
+            return
         if self.first_start_open:
             raise ShellyError(FIRST_START_BLOCK)
         if self.checking:
-            raise ShellyError("Check in progress – please try again afterwards")
-        if kind != "device" and self.schedule_running is not None:
-            raise ShellyError(f"Schedule “{self.schedule_running}” is running – please try again afterwards")
+            raise ShellyError(BLOCKER_TEXTS[BLOCK_SCANNING])
         if self._import_storing:
-            raise ShellyError("Store import in progress – please try again in a moment")
-        if self.reloading and (kind != "device" or device_id in self.reloading):
-            raise ShellyError("Device info is being reloaded – please try again in a moment")
-        if self.restoring and (kind != "device" or device_id in self.restoring):
-            raise ShellyError("A backup is being restored – please try again afterwards")
-        if kind == "device":
-            if device_id is None:
-                raise ValueError("device_id required for a single-device check")
-            if device_id in self.device_checks:
-                raise ShellyError("This device is already being checked")
-            dev = self.devices.get(device_id, {})
-            if device_id in self.installing or dev.get("status") == STATUS_INSTALLING:
-                raise ShellyError("Installation of this device in progress – please try again afterwards")
-            self.device_checks[device_id] = "queued"
-            self.activity[device_id] = ACTIVITY_WAITING
-            self.keep_section(device_id)
-            return
+            raise ShellyError(BLOCKER_TEXTS[BLOCK_STORE_IMPORT])
+        if device_id in self.reloading:
+            raise ShellyError(BLOCKER_TEXTS[BLOCK_RELOADING])
+        if device_id in self.restoring:
+            raise ShellyError(BLOCKER_TEXTS[BLOCK_RESTORING])
+        if device_id is None:
+            raise ValueError("device_id required for a single-device check")
+        if device_id in self.device_checks:
+            raise ShellyError("This device is already being checked")
+        dev = self.devices.get(device_id, {})
+        if device_id in self.installing or dev.get("status") == STATUS_INSTALLING:
+            raise ShellyError("Installation of this device in progress – please try again afterwards")
+        if device_id in self.restarting:
+            raise ShellyError(BLOCKER_TEXTS[BLOCK_RESTARTING])
+        self.device_checks[device_id] = "queued"
+        self.activity[device_id] = ACTIVITY_WAITING
+        self.keep_section(device_id)
+
+    def scan_blocker(self) -> str | None:
+        """Why a full check ("Check now") cannot start now (BLOCK_* code), else None – the
+        rule of the button and of reserve_check: the first-start question, a running check, a
+        schedule run, a store import writing its files, Reload Device Info, a restore,
+        single-device checks, installations."""
+        if self.first_start_open:
+            return BLOCK_FIRST_START
+        if self.checking:
+            return BLOCK_SCANNING
+        if self.schedule_running is not None:
+            return BLOCK_SCHEDULE
+        if self._import_storing:
+            return BLOCK_STORE_IMPORT
+        if self.reloading:
+            return BLOCK_RELOADING
+        if self.restoring:
+            return BLOCK_RESTORING
         if self.device_checks:
-            raise ShellyError(f"Not possible – single-device checks running: {len(self.device_checks)}")
+            return BLOCK_CHECKING
         if self.installing:
-            raise ShellyError(f"Not possible – installations running: {len(self.installing)}")
-        self.progress = {"kind": kind, "total": 0, "done": 0, "errors": 0, "phase": "queued"}
+            return BLOCK_INSTALLING
+        return None
+
+    def block_text(self, code: str) -> str:
+        """Refusal text of an app-wide BLOCK_* code (BLOCKER_TEXTS; a schedule run names the schedule)."""
+        if code == BLOCK_FIRST_START:
+            return FIRST_START_BLOCK
+        if code == BLOCK_SCHEDULE:
+            return f"Schedule “{self.schedule_running}” is running – please try again afterwards"
+        return BLOCKER_TEXTS[code]
 
     def keep_section(self, device_id: str) -> None:
         """A check of the device starts: a device in the updates or beta section stays
@@ -1282,8 +1331,8 @@ class ManagerCore:
         """Work running on this device that leaves no room for another (BLOCK_* code),
         else None: an installation, a check of the device (queued, or its turn in the
         full check: Shelly update server, download), Reload Device Info, a restore, a
-        restart from the app. A device that only waits for its turn in the full check
-        is not busy itself."""
+        restart from the app (Manager.restarting). A device that only waits for its turn in
+        the full check is not busy itself."""
         dev = self.devices.get(device_id, {})
         activity = self.activity.get(device_id)
         if device_id in self.installing or dev.get("status") == STATUS_INSTALLING:
@@ -1294,9 +1343,17 @@ class ManagerCore:
             return BLOCK_RELOADING
         if device_id in self.restoring:
             return BLOCK_RESTORING
-        if activity == ACTIVITY_RESTARTING:
+        if device_id in self.restarting:
             return BLOCK_RESTARTING
         return None
+
+    async def restart_end(self, device_id: str) -> None:
+        """Wait until a restart of the device from the app has ended (restarting, ended by
+        Installs.watch_restart, here at most RESTART_END_S): a check reaches the device only then."""
+        ended = self.restarting.get(device_id)
+        if ended is not None:
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(ended.wait(), RESTART_END_S)
 
     def edit_blocker(self, device_id: str) -> str | None:
         """Why the settings of the device cannot be read or changed now (BLOCK_* code;
@@ -1323,7 +1380,7 @@ class ManagerCore:
     @property
     def busy(self) -> str | None:
         """Text of the busy state while a check, installations, reloading or a restore is
-        running (the full check button is blocked while this is set). It is not shown
+        running (the full check button follows scan_blocker). It is not shown
         under the page title: the rows, the progress line and the dialogs show what runs.
         A schedule run is not named here: the Schedules tab shows it under "Last run",
         the UI blocks the button by schedule_running."""

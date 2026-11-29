@@ -11,9 +11,10 @@ device ("planned") and carried out once at its time. It installs only the exact 
 dialog, is neither ignored nor removed from Home Assistant, and – if the file is now
 offered without the confirmation of the update server (store fallback) – only if the
 plan was approved with the risk acknowledgment; otherwise the plan lapses (log warning,
-Home Assistant notification). While a
-full check, a schedule run or work on the device itself goes on, the plan waits up to
-RUN_WAIT_S (it stays "planned" meanwhile), then it lapses. The result of a scheduled
+Home Assistant notification). A device removed from Home Assistant cannot be scheduled
+(plan_block). While a full check, a schedule run or work on the device itself goes on
+(device_busy: an installation, a check, Reload Device Info, a restore, a restart from the
+app), the plan waits up to RUN_WAIT_S (it stays "planned" meanwhile), then it lapses. The result of a scheduled
 installation is sent as one Home Assistant notification (not also the usual "Shelly
 updated").
 
@@ -50,6 +51,18 @@ import timetable
 from events import worst
 from manager_backups import BACKUP_PARALLEL, RESULT_STORED
 from manager_core import (
+    BLOCK_BACKUP_RUN,
+    BLOCK_CHECKING,
+    BLOCK_FIRST_START,
+    BLOCK_INSTALLING,
+    BLOCK_RELOADING,
+    BLOCK_REMOVED,
+    BLOCK_RESTARTING,
+    BLOCK_RESTORING,
+    BLOCK_SCANNING,
+    BLOCK_SCHEDULE,
+    BLOCK_STORE_IMPORT,
+    BLOCKER_TEXTS,
     PENDING,
     STATUS_INSTALLING,
     STATUS_SKIPPED,
@@ -67,6 +80,14 @@ log = logging.getLogger("sfm.manager")
 LATE_SLACK_S = 30
 RUN_WAIT_S = 1800  # a schedule run or scheduled installation waits at most 30 min for running work
 RUN_WAIT_POLL_S = 10  # and looks again every 10 s
+# What a due scheduled installation waits for, per device_busy code (log entry and notification)
+PLAN_WAIT_TEXTS = {
+    BLOCK_INSTALLING: "the device was installing",
+    BLOCK_CHECKING: "the device was being checked",
+    BLOCK_RELOADING: "the device was being checked",
+    BLOCK_RESTORING: "a backup was being restored to the device",
+    BLOCK_RESTARTING: "the device was restarting",
+}
 NOTIFY_TITLE_PLAN = "Shelly firmware: scheduled installation"
 SCHEDULE_USER = "Schedule"  # user of a run started by its time (log)
 
@@ -187,14 +208,23 @@ class Schedules(Installs):
 
     # ---------------------------------------------------------------- Scheduled installations
 
+    def plan_block(self, device_id: str) -> str | None:
+        """Why the provided update of the device cannot be scheduled ("Install at") besides
+        install_blocker (BLOCK_* code, state field plan_blocker), else None: a device removed
+        from Home Assistant – its plan would lapse at its time (see _plan_invalid)."""
+        return BLOCK_REMOVED if (self.devices.get(device_id) or {}).get("removed") else None
+
     def plan_install(
         self, device_id: str, sha: str, at_text: object, user: str, restart_first: bool = False
     ) -> float:
         """Schedule the approved installation of the provided update for a time
         "YYYY-MM-DDTHH:MM" (local time of Home Assistant, at most 7 days ahead).
         Replaces an earlier plan of the device. Returns the epoch of the time; raises
-        ValueError (time) or ShellyError (approval no longer valid)."""
+        ValueError (time) or ShellyError (approval no longer valid, plan_block)."""
         at = timetable.install_time(at_text, time.time(), self.tz)
+        blocker = self.plan_block(device_id)
+        if blocker:
+            raise ShellyError(BLOCKER_TEXTS[blocker])
         if not self.approval_matches(device_id, sha):
             raise ShellyError("Approval does not match the provided update (anymore)")
         dev = self.devices[device_id]
@@ -249,17 +279,16 @@ class Schedules(Installs):
         self.timetable_changed.set()
         return True
 
-    def _plan_waits_for(self, device_id: str, dev: Device) -> str | None:
-        """Running work a due scheduled installation waits for (None: nothing)."""
+    def _plan_waits_for(self, device_id: str) -> str | None:
+        """Running work a due scheduled installation waits for (None: nothing): the full
+        check, a schedule run or work on the device itself (device_busy: an installation,
+        a check, Reload Device Info, a restore, a restart from the app)."""
         if self.checking:
             return "a full check was running"
         if self.schedule_running is not None:
             return f"the schedule “{self.schedule_running}” was running"
-        if device_id in self.installing or dev.get("status") == STATUS_INSTALLING:
-            return "the device was installing"
-        if device_id in self.device_checks or device_id in self.reloading:
-            return "the device was being checked"
-        return None
+        busy = self.device_busy(device_id)
+        return PLAN_WAIT_TEXTS[busy] if busy else None
 
     def _plan_invalid(self, device_id: str, dev: Device, plan: dict[str, Any]) -> str | None:
         """Why a scheduled installation no longer fits its approval (None: it does):
@@ -313,7 +342,7 @@ class Schedules(Installs):
                 current = self.devices.get(device_id)
                 if current is None or current.get("planned") is not plan:
                     return  # cancelled, replaced or lapsed meanwhile
-                waits_for = self._plan_waits_for(device_id, current)
+                waits_for = self._plan_waits_for(device_id)
                 if waits_for is None:
                     break
                 if time.monotonic() >= deadline:
@@ -526,25 +555,44 @@ class Schedules(Installs):
         self.save()
         self.timetable_changed.set()
 
-    def _run_blocker(self) -> str | None:
-        """What a schedule run waits for (None: it can start now)."""
+    def run_blocker(self) -> str | None:
+        """Why a schedule run cannot start now (BLOCK_* code, None: it can) – the rule of
+        "Run now" (state field run_blocker), of reserve_schedule_run and of a due run, which
+        waits for it: another run, the full check, installations, single-device checks, Reload
+        Device Info, a restore, a backup run, a store import, the first-start question."""
         if self.schedule_running is not None:
-            return f"the schedule “{self.schedule_running}” is running"
+            return BLOCK_SCHEDULE
         if self.checking:
-            return "a full check is running"
+            return BLOCK_SCANNING
         if self.installing:
-            return "installations are running"
+            return BLOCK_INSTALLING
         if self.device_checks:
-            return "single-device checks are running"
+            return BLOCK_CHECKING
         if self.reloading:
-            return "device info is being reloaded"
+            return BLOCK_RELOADING
         if self.restoring:
-            return "a backup is being restored"
+            return BLOCK_RESTORING
         if self.backup_job is not None and not self.backup_job["finished"]:
-            return "a backup run is in progress"
+            return BLOCK_BACKUP_RUN
         if self._import_storing:
-            return "a store import is running"
+            return BLOCK_STORE_IMPORT
+        if self.first_start_open:
+            return BLOCK_FIRST_START
         return None
+
+    def _run_block_text(self, code: str) -> str:
+        """The reason of a run_blocker code in the refusal and in the log of a missed run."""
+        return {
+            BLOCK_SCHEDULE: f"the schedule “{self.schedule_running}” is running",
+            BLOCK_SCANNING: "a full check is running",
+            BLOCK_INSTALLING: "installations are running",
+            BLOCK_CHECKING: "single-device checks are running",
+            BLOCK_RELOADING: "device info is being reloaded",
+            BLOCK_RESTORING: "a backup is being restored",
+            BLOCK_BACKUP_RUN: "a backup run is in progress",
+            BLOCK_STORE_IMPORT: "a store import is running",
+            BLOCK_FIRST_START: "first start",
+        }[code]
 
     def reserve_schedule_run(self, sid: str) -> dict[str, Any]:
         """"Run now": reserve the run synchronously (ShellyError if something else runs,
@@ -552,9 +600,9 @@ class Schedules(Installs):
         item = self._schedule(sid)
         if self.first_start_open:
             raise ShellyError("Not before the first-start question is answered")
-        blocker = self._run_blocker()
-        if blocker:
-            raise ShellyError(f"Not possible now – {blocker}")
+        code = self.run_blocker()
+        if code:
+            raise ShellyError(f"Not possible now – {self._run_block_text(code)}")
         self.schedule_running = str(item["name"])
         self._running_id = sid
         return item
@@ -580,9 +628,9 @@ class Schedules(Installs):
             self._missed(item, planned, late)
             return
         deadline = time.monotonic() + RUN_WAIT_S
-        while (blocker := self._run_blocker() or ("first start" if self.first_start_open else None)) is not None:
+        while (code := self.run_blocker()) is not None:
             if time.monotonic() >= deadline:
-                self._missed(item, planned, f"{blocker} for more than {RUN_WAIT_S // 60} minutes")
+                self._missed(item, planned, f"{self._run_block_text(code)} for more than {RUN_WAIT_S // 60} minutes")
                 return
             await asyncio.sleep(RUN_WAIT_POLL_S)
         if item not in self.schedules or not item.get("on"):

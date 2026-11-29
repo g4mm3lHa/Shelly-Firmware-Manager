@@ -29,7 +29,6 @@ const SERVER_TEXTS = [
   "{error}. Stored version {version} (imported file, not confirmed by Shelly) is ready and can be installed manually – at your own risk: without the answer of the Shelly update server it cannot be verified whether an intermediate version is required first.",
   "{error}. Stored version {version} (imported file, not confirmed by Shelly) is ready and can be installed manually – at your own risk.",
   "Unexpected error ({error}) – see the app log",
-  "The device is busy – please try again afterwards",
   "The device is no longer in the device registry of Home Assistant",
   "Approval does not match the provided update (anymore)",
   "Not before the first-start question is answered",
@@ -77,6 +76,24 @@ const SERVER_TEXTS = [
   "The Shelly restarted unexpectedly before the update command (running for {seconds} s). Nothing was installed.",
   "Connection to the Shelly lost before the update command – nothing was installed",
   "The Shelly refused or blocked the sign-in during the installation – settings not read again",
+  // Refusals while other work runs (BLOCKER_TEXTS of the server; the UI greys the control out first)
+  "Installation in progress – please try again afterwards",
+  "Device is being checked – please try again afterwards",
+  "Device info is being reloaded – please try again in a moment",
+  "A backup is being restored – please try again afterwards",
+  "The Shelly is restarting – please try again in a moment",
+  "Check in progress – please try again afterwards",
+  "Store import in progress – please try again in a moment",
+  "A backup run is in progress – please wait",
+  "Schedule “{name}” is running – please try again afterwards",
+  "Device has not been checked successfully yet",
+  // Scheduled installation ("Install at" of the installation dialog)
+  "Install at: date and time expected",
+  "Install at: choose a time in the future",
+  "Install at: at most 7 days ahead",
+  "“Install at” is not possible: the device was removed from Home Assistant",
+  // Device passwords (answer of the server; the dialogs check the same before)
+  "Gen1 devices accept 1–50 characters – choose a shorter password or leave the Gen1 devices out.",
   // Access point form (answer of the server; the form checks the same before)
   "The password contains a character the Shelly cannot use: {char}",
   "Invalid access point password (8 to 63 characters)",

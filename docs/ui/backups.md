@@ -41,7 +41,9 @@ as the UI change). Read when you change the Backups tab, a backup dialog or the 
   devices, hint text, blue "Back up n devices"). While it runs: progress line with bar and
   the devices done so far; then the result per device as check list (green stored, yellow
   stored with a gap or battery device asleep, red not stored). One device: check line
-  with spinner, then a success message.
+  with spinner, then a success message. The tab button is greyed out with the reason
+  during the full check, a schedule run or a restore (`backup_blocker`); during a backup
+  run it opens that run (F9 a, approved 2026-11-29).
 - **Back up now with areas (3.12.0, C1 8 c, approved 2026-11-24):** third choice "Areas"
   as in the schedule dialog, resolved to the devices when the run starts.
 - **Log (F9 a, approved 2026-11-23):** "Back up now" for several devices writes one log

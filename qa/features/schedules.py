@@ -53,6 +53,20 @@ def _install_at(c):
           and bounds["min"] < bounds["value"] <= bounds["max"], f"{d['buttons']} {bounds}")
     check(f"{case}: no overflow (Install at)", f.evaluate(OVERFLOW_JS) <= 0)
     page.screenshot(path=c.out / f"{case}-install-at.png")
+    # The window the server takes: after now, at most 7 days ahead – outside it a red line, the button disabled
+    day, clock = f.locator("#dlg-body .inst-when input[type=date]"), f.locator("#dlg-body .inst-when input[type=time]")
+    go, line = f.locator("#dlg-btns button").last, f.locator("#dlg-body p.bad")
+    day.fill(bounds["min"])
+    clock.fill("00:00")
+    check(f"{case}: Install at – a past time is refused in the form", go.is_disabled() and line.is_visible()
+          and line.inner_text() == "Install at: choose a time in the future", line.inner_text())
+    day.fill(bounds["max"])
+    clock.fill("23:59")
+    check(f"{case}: Install at – more than 7 days ahead is refused in the form", go.is_disabled()
+          and line.inner_text() == "Install at: at most 7 days ahead", line.inner_text())
+    day.fill(bounds["value"])
+    clock.fill("03:00")
+    check(f"{case}: Install at – a time inside the window", not go.is_disabled() and line.is_hidden())
     f.locator("#dlg-btns button", has_text="Cancel").click()
     planned = f.locator("#dev-cards tr", has_text="Bathroom").first
     planned.scroll_into_view_if_needed()
@@ -63,6 +77,63 @@ def _install_at(c):
     check(f"{case}: downgrade blocked while scheduled", items.get("Downgrade") is True
           and "Cancel the scheduled installation first" in hints, f"{items} {hints}")
     f.evaluate("() => document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape'}))")
+
+
+def _fake_state(page, change):
+    """Route api/state through change(state) (the If-None-Match header is dropped, so every answer is fresh)."""
+
+    def state(route):
+        headers = {k: v for k, v in route.request.headers.items() if k.lower() != "if-none-match"}
+        s = route.fetch(headers=headers).json()
+        change(s)
+        route.fulfill(json=s)
+
+    page.route("**/api/state", state)
+
+
+def _install_at_removed(c):
+    """A device removed from Home Assistant (state faked): "Install at" is greyed out in the
+    installation dialog with the reason below the fields, and the row menu names it."""
+    case, f, page = c.case, c.f, c.page
+    reason = "“Install at” is not possible: the device was removed from Home Assistant"
+
+    def change(s):
+        for d in s["devices"]:
+            if d["name"] == "Kitchen light":
+                d["plan_blocker"] = "removed"
+
+    _fake_state(page, change)
+    refresh_state(page, f)
+    row = f.locator("#dev-cards tr", has_text="Kitchen light").first
+    row.scroll_into_view_if_needed()
+    row.locator("button.install").click()
+    f.wait_for_selector("#dlg-body .inst-start")
+    at = f.locator("#dlg-body .inst-start input[type=radio]").nth(1)
+    check(f"{case}: removed device – Install at greyed out with the reason", at.is_disabled()
+          and reason in f.locator("#dlg-body").inner_text())
+    f.locator("#dlg-btns button", has_text="Cancel").click()
+    menu_items(f, "Kitchen light")
+    hints = f.locator("#rowmenu .menu-hint").all_inner_texts()
+    check(f"{case}: removed device – the row menu names it", reason in hints, str(hints))
+    f.evaluate("() => document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape'}))")
+    page.unroute("**/api/state")
+    refresh_state(page, f)
+
+
+def _run_now_blocked(c):
+    """While something blocks a schedule run (state faked: a check) "Run now" is greyed out
+    with the reason as its tooltip."""
+    case, f, page = c.case, c.f, c.page
+    _fake_state(page, lambda s: s.update(run_blocker="scanning"))
+    f.locator("#tab-schedules").click()
+    refresh_state(page, f)
+    play = f.locator("#view-schedules .sch-btns button").first
+    tip = play.get_attribute("data-tip")
+    check(f"{case}: Run now greyed out with the reason", play.is_disabled() and tip == "Not available – Check in progress", tip)
+    page.unroute("**/api/state")
+    refresh_state(page, f)
+    check(f"{case}: Run now enabled again", not f.locator("#view-schedules .sch-btns button").first.is_disabled())
+    f.locator("#tab-devices").click()
 
 
 def _downgrade_view(c):
@@ -133,6 +204,8 @@ def schedules(browser, out):
         c = SimpleNamespace(case=case, f=f, page=page, out=out, width=width, embedded=embedded)
         _schedules_tab(c)
         _install_at(c)
+        _install_at_removed(c)
+        _run_now_blocked(c)
         _downgrade_view(c)
         check(f"{case}: no console errors", not errors, "; ".join(errors[:3]))
         ctx.close()

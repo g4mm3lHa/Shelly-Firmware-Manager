@@ -10,7 +10,9 @@ import time
 from types import SimpleNamespace
 
 import data_paths
+import manager
 import manager_installs
+import manager_store
 import shelly
 import shelly_cloud
 import web_firmware
@@ -174,6 +176,18 @@ async def test_state_etag_ignores_running_step_seconds(client, mgr, monkeypatch)
     assert (await client.get("/api/state", headers={"If-None-Match": tag})).status == 200   # late: the pill turns yellow
 
 
+async def test_state_etag_stays_while_a_check_is_due(client, mgr, monkeypatch):
+    """A due automatic check names its due time as the next run: polls seconds apart get the same ETag (304)."""
+    await mgr.scan()
+    mgr.schedule = {"days": 7, "time": "02:45", "anchor": "2020-01-01", "last_date": None}
+    r1 = await client.get("/api/state")
+    tag, nxt = r1.headers["ETag"], (await r1.json())["schedule"]["next"]
+    assert nxt < time.time()
+    real = time.time
+    monkeypatch.setattr(manager, "time", SimpleNamespace(time=lambda: real() + 5))
+    assert (await client.get("/api/state", headers={"If-None-Match": tag})).status == 304
+
+
 async def test_static_cache_only_for_current_version(client):
     """Versioned static URL -> long browser cache; without/old version -> no-store; page itself no-store."""
     page = await client.get("/")
@@ -252,6 +266,11 @@ async def test_password_endpoint_validation(client, mgr, net):
     r = await client.post(url, json={"mode": "enable", "password": "Secret-9", "confirm": True, "acknowledged": True,
                           "keep": "no"}, headers=hdr(client))
     assert r.status == 400 and "Secret-9" not in await r.text()
+    mgr.devices[A]["gen"] = 1  # a Gen1 Shelly takes at most 50 characters
+    long = "Secret-" + "9" * 44
+    r = await client.post(url, json={"mode": "enable", "password": long, "confirm": True, "acknowledged": True},
+                          headers=hdr(client))
+    assert r.status == 400 and long not in await r.text()
 
 
 async def test_http_upload_flow(client, mgr, net):
@@ -359,6 +378,19 @@ async def test_http_install_of_a_store_fallback_needs_acknowledgment(client, mgr
     assert r.status == 200
     await asyncio.sleep(0)
     assert started == [A]
+
+
+async def test_http_downgrade_refused_while_a_store_fallback_is_offered(client, mgr, net):
+    """The rule the row menu shows refuses the downgrade request and names it in the list."""
+    store(mgr, "Plus1", "1.6.0")
+    _name, older = store(mgr, "Plus1", "1.4.0")
+    net.offer_error = shelly.ShellyError("408, 'Request Timeout'")
+    await mgr.scan()
+    r = await client.get(f"/api/devices/{B}/downgrades")
+    assert (await r.json())["blocked"] == manager_store.DOWNGRADE_FALLBACK
+    body = {"sha256": older, "confirm": True, "downgrade": True, "acknowledged": True}
+    r = await client.post(f"/api/devices/{B}/install", json=body, headers={"X-CSRF-Token": client.csrf})
+    assert r.status == 409 and await r.text() == manager_store.DOWNGRADE_FALLBACK
 
 
 async def test_install_needs_its_confirmation(client, mgr, monkeypatch):

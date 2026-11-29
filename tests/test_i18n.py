@@ -7,6 +7,7 @@ import json
 import re
 from html.parser import HTMLParser
 from pathlib import Path
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parent.parent
 JS_DIR = ROOT / "ui-src" / "js"
@@ -227,6 +228,7 @@ def _sent_texts() -> list[str]:
     of the connection test – with every value of an f-string as "X"."""
     import manager_checks
     import manager_core
+    import manager_devices
     import manager_installs
     import manager_store
     import shelly
@@ -244,6 +246,15 @@ def _sent_texts() -> list[str]:
         manager_installs.SIGNIN_REFUSED_COMPARISON,
     ]
     app = ROOT / "shelly_firmware_manager" / "app"
+    # Refusals of "Install at" (timetable.install_time, 400 of the install route) and a password too long for
+    # a Gen1 device among several
+    install_time = next(node for node in ast.walk(ast.parse((app / "timetable.py").read_text()))
+                        if isinstance(node, ast.FunctionDef) and node.name == "install_time")
+    texts += [text for node in ast.walk(install_time) if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+              and node.func.id == "ValueError" for text in _texts_of(node.args[0])]
+    # The refusals while other work runs (block_text names a running schedule)
+    texts += [*manager_core.BLOCKER_TEXTS.values(), manager_devices.GEN1_TOO_LONG]
+    texts.append(manager_core.ManagerCore.block_text(SimpleNamespace(schedule_running="X"), manager_core.BLOCK_SCHEDULE))
     for name in SOURCES + MESSAGE_ONLY:
         tree = ast.parse((app / name).read_text())
         for node in ast.walk(tree):

@@ -54,7 +54,8 @@ as the UI change). Read when you change a dialog, the toolbar, card heads or too
   `aria-selected` and name their panel. Error and warning messages in dialogs are
   announced (`role="alert"`), successes as status. No arrow keys in menus and tabs.
 - **Row menu (⋮), five groups with separators:** 1 Check for updates, Install update,
-  Offer update now (only while an update is on hold), Downgrade (only while "Allow downgrades" is on; hint below it) | 2 Device details, Reload device info ("Not available" hint
+  Offer update now (only while an update is on hold), Downgrade (only while "Allow downgrades" is on; hint below it
+  while scheduled or while a stored version is offered without the update server's answer) | 2 Device details, Reload device info ("Not available" hint
   below it), Open web UI | 3 NTP server, Power-on action, Eco mode, Device password,
   Backups (3.11.0) |
   4 Ignore / Resume device (removed devices: Remove from list) | 5 Restart (red). Phones:
@@ -77,7 +78,9 @@ as the UI change). Read when you change a dialog, the toolbar, card heads or too
   request to `/shelly` without credentials); strip and modes follow that value, not the
   one of the last check (Q2, approved 2026-11-29). Without an answer a stored password
   can still be deleted: the dialog then offers only "forget", with the reason in a yellow
-  box and the strip "Unknown".
+  box and the strip "Unknown". Gen1: 1–50 characters (the field takes no more; the server
+  refuses a longer password too – for several devices as a whole while a Gen1 device is
+  chosen, with the dialog's text; F6 a, approved 2026-11-29).
 - Phones (2026-11-19): `#dlg-body` top padding 12 px; warning toast as wide as its
   text, at most the width minus 16 px on each side.
 
@@ -123,6 +126,13 @@ as the UI change). Read when you change a dialog, the toolbar, card heads or too
 - Phones, title bar (H1): inside HA the app title is hidden; the pills "Last checked …"
   and "Every n days · HH:MM" stacked on the left (ellipsis if too long), "Check now"
   right, vertically centred, never wraps.
+- **Cycle pill tooltip:** "Next automatic check: <time> (<zone>)", or "Automatic check due
+  since <time> (<zone>)" while a check is due (start delay, first-start question open; the
+  server names the due time, so the state does not change from poll to poll; F12 a,
+  approved 2026-11-29).
+- **"Check now" (F9 a, approved 2026-11-29):** greyed out with the reason as tooltip while
+  the server names one (`scan_blocker`: first-start question, a check, installations, a
+  schedule run, a store import, a reload, a restore); the API refuses by the same rule.
 - **Line under the header pills (live test rc2, approved 2026-11-23):** only for
   installations, a device info reload, a restore and storage errors; never for a check
   (a single check shows "Checking …" in its row, a full check its progress line) or a
@@ -239,7 +249,12 @@ as the UI change). Read when you change a dialog, the toolbar, card heads or too
   "Install at" the red button reads "Approve & schedule", the title stays "Install
   update?", the hint under the fields names the conditions (F3) and where to cancel. A
   beta needs its tick also when scheduling. The section stands above the changelog
-  (live test rc1, approved 2026-11-22).
+  (live test rc1, approved 2026-11-22). The time must lie after now and at most 7 days
+  ahead (time zone of Home Assistant); outside it a red line under the fields names the
+  limit (the server's texts) and the button stays disabled; a refusal of the server is
+  translated (3.13.3, F3 a, approved 2026-11-29). For a device removed from Home
+  Assistant "Install at" is greyed out with the reason below the fields (`plan_blocker`;
+  F2 a, approved 2026-11-29).
 - **Logs tab, unread entries (live test rc1, approved 2026-11-22; 3.11.0, red: F10 b,
   approved 2026-11-23; 3.13.1, variant B, approved 2026-11-26):** a small red dot (8 px,
   ring in the colour of the tab strip) on the top right of the tab icon, desktop and phones; it

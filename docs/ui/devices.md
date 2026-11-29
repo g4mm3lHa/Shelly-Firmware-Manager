@@ -36,7 +36,9 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
 - **Removed (3.8.0, mockup `3.8.0/04`):** yellow "Removed" pill next to the status (like
   "Ignored", which a removed device loses); tooltip also on touch: still reachable →
   "Removed from Home Assistant / the Shelly integration, but still reachable at its last
-  address. All actions stay available; “Check now” only tests whether it still answers.",
+  address. It is not backed up any more, cannot be ignored and “Install at” is not
+  possible. “Check now” only tests whether it still answers." (3.13.3, F10 a, approved
+  2026-11-29),
   not reachable → "… and no longer reachable. “Check now” only tests whether it answers
   again.". Row menu group 4: "Remove from list"
   instead of "Ignore device", confirmation "Remove from list?" (Cancel / red Remove).
@@ -56,7 +58,12 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   tiles; on phones the size of the status pill, 26 px).
 - **The server decides, the UI shows:** per device the state carries the shown status,
   the section and why an action is not possible now (`install_blocker`, `edit_blocker`,
-  `menu_blocker`, `downgrade_blocker`, `bulk_step`); the same rule refuses the API call.
+  `menu_blocker`, `downgrade_blocker`, `plan_blocker`, `probe_blocker`, `bulk_step`;
+  app-wide `scan_blocker`, `run_blocker`, `backup_blocker`); the same rule refuses the API call.
+  "Install at" is not offered for a device removed from Home Assistant (`plan_blocker`):
+  the radio in the installation dialog is greyed out with the reason below the fields,
+  the row menu shows the reason as a hint below "Install update"; the API refuses "at"
+  with the same text (3.13.3, F2 a, approved 2026-11-29).
   While a device is installed, checked, reloaded, restored or restarted its action icons,
   the NTP cell, the pencil and Restart are greyed out with "Not available – <reason>" in
   the tooltip; the row menu greys out its entries with the reason below them. "Install
@@ -65,17 +72,27 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   unconfirmed one with the status "Unconfirmed" (both: no checkbox, same indentation;
   not after a downgrade); a **failed installation** stays there as "Error" **with
   checkbox and Install** (marker `install_failed`, file stays provided; not after a
-  failed downgrade); the result of a single check of the device or a full check decides
-  afterwards – while the check runs the device stays in the card (server field
-  `section`; also after a page reload).
+  failed downgrade, which provides nothing – a store fallback ends with the downgrade);
+  the result of a single check of the device or a full check decides afterwards – while
+  the check runs the device stays in the card (server field `section`; also after a page
+  reload); a stored version offered without the update server's answer (store fallback)
+  is discarded when that check fails before it asks the server – the device then shows
+  the error in Attention (Asleep for a battery device) without Install (3.13.3, F5 a,
+  approved 2026-11-29).
 - **Activity pills (2026-11-24, mockup `design-modern/H3`, decisions P1–P3):** while the
   check of a device waits for the Shelly update server: "Shelly server …" with spinner,
   blue, yellow 5 s after the page first saw the wait, until error or success. After
   "Restart": "Restarting …" blue with spinner instead of the pills and "Install" until
   the device answers again (at most 2 minutes); then the pills from before, without an
-  answer the device shows the error.
+  answer the device shows the error. A full check reaches a restarting device only after
+  the restart ended (the row keeps "Restarting …"); its single check is greyed out
+  meanwhile like the other row menu entries (3.13.3, F8 a, approved 2026-11-29).
 - Phones: "Ignored" and "Checking…" labels 26 px like the status pill. Row menu
-  "Downgrade" disabled without a stored older version; while the option "Allow
+  "Downgrade" disabled without a stored older version; while a stored version is offered
+  without the answer of the Shelly update server (store fallback) disabled with the menu
+  hint "A stored version is offered without the answer of the Shelly update server –
+  check the device again first" (server code `store_fallback`), refused by the API by the
+  same rule (3.13.3, F4 a, approved 2026-11-29); while the option "Allow
   downgrades" is off the entry is not shown (Gen2+ only; 3.11.1, approved 2026-11-23).
 - **Sorting:** sort tool of the toolbar (see "Toolbar") with all sortable columns, also
   hidden ones. Desktop column heads keep sorting and share the state with the sort tool.
@@ -290,10 +307,15 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
 - **Security (C5, 9 a; rc2 changes approved 2026-11-24):** narrow strip "Security" above the
   cards (below "Getting started"): counters Unprotected (lock), Cloud, Access point, Debug log
   (short names; the filter entries keep "Cloud on", "Access point on", "Debug log on"), each
-  only while above 0 (an active filter keeps its tile). A device whose settings could not be
-  read (`settings_error`) or a sleeping battery device counts in none of them but in the last
-  tile "Unknown" ("!" icon, same style; filter entry "Unknown" after "Debug log on"; Q3, mockup
-  `3.13.3-istzustand/mockup-security-streifen.png`, approved 2026-11-29); all 0, "Unknown"
+  only while above 0 (an active filter keeps its tile). A device whose security state is not
+  known counts in none of them (nor in their filters) but in the last tile "Unknown" ("!"
+  icon, same style; filter entry "Unknown" after "Debug log on"; Q3, mockup
+  `3.13.3-istzustand/mockup-security-streifen.png`, approved 2026-11-29): never read (no
+  `settings_at` and no protection state), settings not readable (`settings_error`), not
+  reachable at its last check (`unreachable`), a sleeping battery device, or an ignored
+  device (never checked, it keeps its old values; it stays in the filter "Ignored"); tooltip
+  "Devices whose security state is not known: never read, settings not readable at the last
+  check, not reachable, asleep or ignored (never checked)." (F7 a, approved 2026-11-29); all 0, "Unknown"
   too: one green check tile "No findings". Phones (≤ 700 px): symbol and number only, the name in
   the tooltip (variant A). A click sets the filter, a second click
   clears it (tile marked while active). Filter entries "Access point on" and "Debug log on"
@@ -310,6 +332,9 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   asleep, another network, outdated address) and "Try again" (restart icon) with the hint
   "Checks the address, port 80 and the answer time. No automatic new attempt."; its result
   as check lines Address / Port / Device with times ("not tested" after a failed step).
+  "Try again" is greyed out with "Not available – <reason>" while work runs on the device
+  (`probe_blocker` = `device_busy`: installation, check, reload, restore, restart); an open
+  dialog follows the state (F9 a, approved 2026-11-29).
 - **Details for a bug ticket (A3, 10):** button bottom left in the device details; dialog
   (copy icon) with intro, the masked text (monospace box; English, plus language and
   browser), hint "Please read it before pasting …", Close / blue "Copy text".

@@ -3,6 +3,8 @@ installed, edited or started from the row menu now, the shown status and section
 the steps of the multi-device password action – one rule on the server, the UI only
 shows it."""
 
+import asyncio
+
 import manager_core
 import pytest
 import shelly
@@ -26,6 +28,7 @@ async def test_checked_devices_name_their_status_section_and_blockers(mgr):
     assert (a["status_shown"], a["section"], a["has_update"], a["retry"]) == ("ready", "updates", True, False)
     assert a["install_blocker"] is None and a["edit_blocker"] is None and a["menu_blocker"] is None
     assert a["settings_at"] and a["downgrade_blocker"] is None
+    assert a["plan_blocker"] is None and b["plan_blocker"] is None and a["probe_blocker"] is None
     assert (b["status_shown"], b["section"], b["has_update"]) == ("up-to-date", "up_to_date", False)
     assert b["install_blocker"] == manager_core.BLOCK_NOT_PROVIDED
 
@@ -59,8 +62,10 @@ async def test_work_on_the_device_or_the_app_blocks_with_its_code(mgr, work, ins
         mgr.installing.add(A)
     elif work == "device_check":
         mgr.device_checks[A] = "queued"
-    elif work in ("server", "waiting", "restarting"):
+    elif work in ("server", "waiting"):
         mgr.activity[A] = work
+    elif work == "restarting":
+        mgr.restarting[A] = asyncio.Event()
     elif work == "reloading":
         mgr.reloading.add(A)
     elif work == "restoring":
@@ -73,8 +78,45 @@ async def test_work_on_the_device_or_the_app_blocks_with_its_code(mgr, work, ins
         dev["planned"] = {"at": 1, "sha256": dev.get("sha256")}
     a = view(mgr, A)
     assert (a["install_blocker"], a["edit_blocker"], a["menu_blocker"]) == (install, edit, menu)
+    if work == "restarting":
+        assert a["activity"] == "restarting"
+    # "Try again" in the device details: blocked by work on the device itself only
+    assert a["probe_blocker"] == (edit if work != "ignored" else None)
     if work != "waiting" and work != "ignored":  # a downgrade is also offered for ignored devices
         assert a["downgrade_blocker"] == (install if work != "device_check" else "checking")
+
+
+async def test_app_wide_buttons_name_why_they_cannot_start(mgr):
+    """Check now, Run now of a schedule and Back up now of the Backups tab: the state names why
+    they cannot start now (BLOCK_* code), the manager refuses by the same rule."""
+    await mgr.scan()
+    s = mgr.public_state()
+    assert (s["scan_blocker"], s["run_blocker"], s["backup_blocker"]) == (None, None, None)
+    mgr._import_storing = True
+    s = mgr.public_state()
+    assert s["scan_blocker"] == s["run_blocker"] == manager_core.BLOCK_STORE_IMPORT and s["backup_blocker"] is None
+    with pytest.raises(shelly.ShellyError, match="Store import in progress"):
+        mgr.reserve_check("all")
+    mgr._import_storing = False
+    mgr.progress = {"kind": "all", "total": 0, "done": 0, "errors": 0, "phase": "queued"}
+    s = mgr.public_state()
+    assert s["scan_blocker"] == s["run_blocker"] == s["backup_blocker"] == manager_core.BLOCK_SCANNING
+    with pytest.raises(shelly.ShellyError, match="Check in progress"):
+        mgr.reserve_backup_run("all")
+    mgr.progress = None
+    mgr.backup_job = {"total": 1, "done": 0, "finished": False, "results": []}
+    s = mgr.public_state()
+    assert s["backup_blocker"] == s["run_blocker"] == manager_core.BLOCK_BACKUP_RUN and s["scan_blocker"] is None
+    mgr.backup_job = None
+    mgr.installing.add(A)
+    s = mgr.public_state()
+    assert s["scan_blocker"] == s["run_blocker"] == manager_core.BLOCK_INSTALLING and s["backup_blocker"] is None
+    with pytest.raises(shelly.ShellyError, match="installations running: 1"):
+        mgr.reserve_check("all")
+    mgr.installing.clear()
+    mgr.first_start_open = True
+    s = mgr.public_state()
+    assert s["scan_blocker"] == s["run_blocker"] == manager_core.BLOCK_FIRST_START
 
 
 async def test_gen1_device_is_not_installable_while_gen1_updates_are_off(mgr):
@@ -94,12 +136,12 @@ async def test_install_api_follows_install_blocker(client, mgr):
     """The API refuses what the UI shows as blocked, with the server text of the code."""
     await mgr.scan()
     sha = mgr.devices[A]["sha256"]
-    mgr.activity[A] = manager_core.ACTIVITY_RESTARTING
+    mgr.restarting[A] = asyncio.Event()
     r = await client.post(
         f"/api/devices/{A}/install", json={"sha256": sha, "confirm": True}, headers=csrf_headers(client)
     )
     assert r.status == 409 and await r.text() == manager_core.BLOCKER_TEXTS[manager_core.BLOCK_RESTARTING]
-    mgr.activity.clear()
+    mgr.restarting.clear()
     mgr.devices[A]["ignored"] = True
     r = await client.post(
         f"/api/devices/{A}/install", json={"sha256": sha, "confirm": True}, headers=csrf_headers(client)
@@ -167,7 +209,7 @@ async def test_bulk_steps_per_mode(mgr):
     assert view(mgr, A)["bulk_step"]["store"] == {"action": "store", "blocker": None}
     dev["auth_enabled"] = None
     assert view(mgr, A)["bulk_step"]["set"]["blocker"] == "unknown_state"
-    mgr.activity[A] = manager_core.ACTIVITY_RESTARTING
+    mgr.restarting[A] = asyncio.Event()
     assert view(mgr, A)["bulk_step"]["store"]["blocker"] == "restarting"
     assert mgr.bulk_password_step(A, "store") == (None, manager_core.BLOCKER_TEXTS["restarting"])
 
@@ -193,6 +235,6 @@ async def test_password_state_reads_the_protection_live(client, mgr, monkeypatch
     r = await client.post(url, json={}, headers=csrf_headers(client))
     assert r.status >= 400 and "Another Shelly answers at this address" in await r.text()
     answer["id"] = mgr.devices[A]["shelly_id"]
-    mgr.activity[A] = manager_core.ACTIVITY_RESTARTING
+    mgr.restarting[A] = asyncio.Event()
     r = await client.post(url, json={}, headers=csrf_headers(client))
     assert r.status >= 400 and await r.text() == manager_core.BLOCKER_TEXTS["restarting"]

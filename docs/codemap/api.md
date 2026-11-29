@@ -9,10 +9,10 @@ Part of `docs/CODEMAP.md`; read when you change routes: the table and the middle
 | Route | Handler → Manager |
 |---|---|
 | `GET /` | page (CSRF token, asset version, saved base colour as `data-base-color` of the root element) |
-| `GET /api/state` | `public_state` (ETag / 304 by `state_tag`: the running seconds of an installation step do not count, a new sign of life does; `start_id` is new with every app start) |
-| `POST /api/scan` | `reserve_check` + `scan` (background) |
-| `POST /api/devices/{id}/check` | `reserve_check("device")` + `check_device` |
-| `POST /api/devices/{id}/install` | `approval_matches` / `downgrade_*` + `install` (`confirm`, `sha256`, `restart`: restart the device first; downgrade: `downgrade` + `acknowledged`; a beta needs `beta_acknowledged`; `at` "YYYY-MM-DDTHH:MM" → `plan_install` instead, answer `{scheduled, at}`; without `at` a scheduled installation is dropped – `cancel_plan("installed_now")`; an update: 409 by `install_blocker` (the rule the device list shows; a scheduled installation may be installed now), a downgrade by `downgrade_blocker`) |
+| `GET /api/state` | `public_state` (ETag / 304 by `state_tag`: the running seconds of an installation step do not count, a new sign of life does; `start_id` is new with every app start; app-wide `scan_blocker`, `run_blocker`, `backup_blocker`, per device `plan_blocker`, `probe_blocker`; `schedule.next`: the next automatic check, while one is due its due time – no change from poll to poll) |
+| `POST /api/scan` | `reserve_check` (by `scan_blocker`) + `scan` (background) |
+| `POST /api/devices/{id}/check` | `reserve_check("device")` + `check_device` (409 also while the device restarts from the app) |
+| `POST /api/devices/{id}/install` | `approval_matches` / `downgrade_*` + `install` (`confirm`, `sha256`, `restart`: restart the device first; downgrade: `downgrade` + `acknowledged`; a beta needs `beta_acknowledged`; `at` "YYYY-MM-DDTHH:MM" → `plan_install` instead, answer `{scheduled, at}` (400 outside the window of `timetable.install_time`, 409 by `plan_blocker`: device removed from Home Assistant); without `at` a scheduled installation is dropped – `cancel_plan("installed_now")`; an update: 409 by `install_blocker` (the rule the device list shows; a scheduled installation may be installed now), a downgrade by `downgrade_blocker`, also while a store fallback is offered) |
 | `POST /api/devices/{id}/planned/cancel` | `cancel_plan` (`confirm`) |
 | `POST /api/devices/{id}/offer-now` | `held_version`, `reserve_check`, then `release_hold` + check of the device (409 if nothing is held or the check cannot start; the hold stays then) |
 | `GET /api/devices/{id}/signal` | `wifi_signal` (`{rssi}`, read now; None: cable; not readable → 409, shown as "unknown") |
@@ -20,13 +20,13 @@ Part of `docs/CODEMAP.md`; read when you change routes: the table and the middle
 | `GET /api/devices/{id}/changelog` | `changelog_for` |
 | `POST /api/devices/{id}/settings/refresh` | `refresh_settings` |
 | `POST /api/devices/{id}/settings` | `change_settings` (answer: `verified`, `not_applied`; `ap_config` = access point form `{enable, ssid, security: keep|password|open, password, accept_open, range_extender}` – the password (8–63 characters) goes to the device only) |
-| `POST /api/devices/{id}/restart` | `restart_watched` (command; error → answer) + background `watch_restart` (activity `restarting` until the device answers, else the device error) |
+| `POST /api/devices/{id}/restart` | `restart_watched` (command; error → answer) + background `watch_restart` (`restarting` from the command until the device answers – a full check waits for it, a single check is refused –, else the device error) |
 | `POST /api/devices/{id}/password/state` | `read_protection` (live `/shelly` before the password dialog: `{protected, password_set}`; refused by `edit_blocker` and for another Shelly at the address) |
-| `POST /api/devices/{id}/password` | `set_device_password` (`mode`, `confirm`, `acknowledged`, `keep`) |
-| `POST /api/devices/passwords` | `set_passwords` (`mode` store/set, `devices`, `password`, `confirm`, `acknowledged`, `keep`; result per device, never the password) |
+| `POST /api/devices/{id}/password` | `set_device_password` (`mode`, `confirm`, `acknowledged`, `keep`; Gen1 password > 50 characters → 400 before the device is contacted) |
+| `POST /api/devices/passwords` | `set_passwords` (`mode` store/set, `devices`, `password`, `confirm`, `acknowledged`, `keep`; result per device, never the password; > 50 characters with a Gen1 device in `devices` → 400) |
 | `POST /api/devices/{id}/ignore` | `set_ignored` |
 | `POST /api/devices/{id}/reload` | `reload_device` |
-| `POST /api/devices/{id}/probe` | `probe_device` (Try again: `{address, port, device}` steps – address in Home Assistant, device port open, device answers; no check, nothing changed) |
+| `POST /api/devices/{id}/probe` | `probe_device` (Try again: `{address, port, device}` steps – address in Home Assistant, device port open, device answers; no check, nothing changed; refused by `device_busy`) |
 | `GET /api/devices/{id}/report` | `device_report` (`{text}`: Details for a bug ticket, masked; nothing sent anywhere) |
 | `POST /api/getting-started/hide` | `hide_getting_started` |
 | `POST /api/devices/{id}/forget` | `forget_device` (Remove from list; `confirm`; removed devices only) |
@@ -39,14 +39,14 @@ Part of `docs/CODEMAP.md`; read when you change routes: the table and the middle
 | `POST /api/firmware/import/check` · `/confirm` · `/cancel` | `check_import` (`token`, `password`) · `confirm_import` (`acknowledged` required) · `cancel_import` |
 | `POST /api/first-start/skip` | `skip_first_start` |
 | `POST /api/schedules` · `/api/schedules/{sid}` | `create_schedule` · `update_schedule` (all user fields, `timetable.validate`; answer: the schedule as in the state) |
-| `POST /api/schedules/{sid}/delete` · `/run` | `delete_schedule` · `reserve_schedule_run` + `run_schedule_now` in the background (both `confirm`; unknown ID 404, run not possible 409) |
+| `POST /api/schedules/{sid}/delete` · `/run` | `delete_schedule` · `reserve_schedule_run` + `run_schedule_now` in the background (both `confirm`; unknown ID 404, run not possible 409 by `run_blocker`) |
 | `POST /api/firmware/upload/confirm` · `/cancel` | `confirm_upload` · `cancel_upload` |
 | `GET /api/firmware/{name}/download` | file response |
 | `POST /api/firmware/{name}/delete` | `delete_firmware` (`confirm` + `acknowledged`; also an unknown file of the folder) |
 | `GET /api/backups` | `backups_view` (`{rev, keep, totals, warning, devices, orphans}`) |
 | `POST /api/devices/{id}/backup` | `backup_now` (one device, answer: the new backup) |
 | `POST /api/devices/{id}/after-update/seen` | `after_update_seen` ("Seen" in the comparison after an update; 409 without one) |
-| `POST /api/backups/run` · `/run/clear` | `reserve_backup_run` (`devices`: "all" or IDs) + `run_backups` in the background · `clear_backup_run` |
+| `POST /api/backups/run` · `/run/clear` | `reserve_backup_run` (by `backup_run_blocker`; `devices`: "all" or IDs) + `run_backups` in the background · `clear_backup_run` |
 | `POST /api/backups/{bid}/keep` · `/delete` | `keep_backup` (`kept`) · `delete_backup` (`confirm`) |
 | `POST /api/backups/{bid}/preview` | `preview_restore` (reads the device, changes nothing) |
 | `POST /api/backups/{bid}/restore` · `/api/backups/restore/clear` | `reserve_restore` (`parts`, `confirm`, `network_acknowledged`) + `run_restore` in the background (progress in the state field `restore`) · `clear_restore` |

@@ -115,9 +115,11 @@ def seconds_until(state: dict[str, Any], now: float, tz: tzinfo) -> float:
 
 
 def next_run(state: dict[str, Any], now: float, tz: tzinfo) -> float:
-    """Epoch of the next automatic check (now if one is due) – for the UI."""
+    """Epoch of the next automatic check – for the UI and the log: while a check is due the
+    time of its due date (it does not move until the check started), else the following
+    scheduled time."""
     due, following = status(state, now, tz)
-    return now if due else following
+    return instant(due, str(state["time"]), tz) if due else following
 
 
 def iso_utc(ts: float) -> str:
