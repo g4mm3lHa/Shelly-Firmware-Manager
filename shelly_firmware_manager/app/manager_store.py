@@ -32,7 +32,6 @@ from manager_core import (
     BLOCK_DOWNGRADE_GEN1,
     BLOCK_DOWNGRADE_OFF,
     BLOCK_DOWNLOAD_BASE,
-    BLOCK_INSTALLING,
     BLOCK_NOT_CHECKED,
     BLOCK_PLANNED,
     BLOCK_SCANNING,
@@ -707,7 +706,6 @@ class FirmwareStore(ManagerCore):
             BLOCK_PLANNED: DOWNGRADE_PLANNED,
             BLOCK_SCHEDULE: f"Schedule “{self.schedule_running}” is running – please try again afterwards",
             BLOCK_DOWNLOAD_BASE: DOWNLOAD_BASE_MESSAGES.get(self.download_base_issue or "", ""),
-            BLOCK_INSTALLING: "Installation for this device is already running",
         }
         return None if code is None else texts.get(code) or BLOCKER_TEXTS[code]
 

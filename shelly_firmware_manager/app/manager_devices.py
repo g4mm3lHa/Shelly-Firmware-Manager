@@ -485,7 +485,7 @@ class DeviceSettings(Transfers):
         gen, origin, realm = dev["gen"], dev["origin"], dev.get("shelly_id")
         if mode in ("store", "enable", "change"):
             validate_password(password, max_password(gen))  # refused before the device is contacted
-        # A full check leaves the device listed meanwhile (second registry entry, issue #19)
+        # A full check leaves the device listed meanwhile (second registry entry)
         self.password_actions[device_id] = self.password_actions.get(device_id, 0) + 1
         try:
             result = await self._password_action(device_id, dev, mode, password, gen, origin, realm, keep)

@@ -638,7 +638,7 @@ function deviceCard(title, rows, head, headExtra, section) {
   card.append(h, box("div", "dev-scroll", table));
   return card;
 }
-// Wide screens (issue #20): the table keeps the CSS widths of its shown columns plus room for
+// Wide screens: the table keeps the CSS widths of its shown columns plus room for
 // the device name and scrolls sideways inside its card instead of cutting off the right columns
 const WIDE = matchMedia("(min-width:701px)"), DEVICE_MIN = 220;
 /** Minimum width of every device table from its laid-out columns (fixed widths + name). */

@@ -715,7 +715,7 @@ class Checks(Backups):
     def _merge_duplicates(self, entries: dict[str, dict[str, Any]], full: bool) -> None:
         """Home Assistant may list the same Shelly twice (two registry entries with the same
         MAC address, e.g. after a firmware changed the device ID). Such entries become one
-        device, silently (issue #19): the ID the app already lists is kept (with its stored
+        device, silently: the ID the app already lists is kept (with its stored
         data, password and schedules; of several the one checked successfully last), else
         the one Home Assistant changed last. The kept device keeps the address, name and
         area of its own entry and counts as a battery device if either entry has a battery

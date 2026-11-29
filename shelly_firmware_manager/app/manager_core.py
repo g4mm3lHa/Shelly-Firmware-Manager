@@ -1268,10 +1268,10 @@ class ManagerCore:
         if device_id is None:
             raise ValueError("device_id required for a single-device check")
         if device_id in self.device_checks:
-            raise ShellyError("This device is already being checked")
+            raise ShellyError(BLOCKER_TEXTS[BLOCK_CHECKING])
         dev = self.devices.get(device_id, {})
         if device_id in self.installing or dev.get("status") == STATUS_INSTALLING:
-            raise ShellyError("Installation of this device in progress – please try again afterwards")
+            raise ShellyError(BLOCKER_TEXTS[BLOCK_INSTALLING])
         if device_id in self.restarting:
             raise ShellyError(BLOCKER_TEXTS[BLOCK_RESTARTING])
         self.device_checks[device_id] = "queued"

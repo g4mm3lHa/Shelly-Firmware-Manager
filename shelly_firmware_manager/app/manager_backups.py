@@ -385,6 +385,8 @@ class Backups(DeviceSettings):
                 raise ShellyError("Installation in progress")
             if device_id in self.restoring:
                 raise ShellyError("A backup is being restored")
+            if device_id in self.restarting:
+                raise ShellyError("The Shelly is restarting")
             if dev.get("removed"):
                 raise ShellyError(REMOVED_TEXT)
             if not dev.get("origin") or not dev.get("gen"):

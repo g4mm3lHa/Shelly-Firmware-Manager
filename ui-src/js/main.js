@@ -1,6 +1,6 @@
 // Entry module: rendering, tabs and polling. Importing it loads all other modules.
 import {
-  $, api, attachTip, box, closeModal, el, fmt, getState, guarded, hideTip, keepFocus, loadLocal, message, modal, saveLocal, setTip, t, ui,
+  $, api, attachTip, box, closeModal, el, fmt, getState, guarded, hideTip, keepFocus, loadLocal, message, modal, saveLocal, setTip, t, takeState, ui,
 } from "./core.js";
 import {lang} from "./i18n.js";
 import {blockerText, buildChooser, closeRowMenu, loadPrefs, renderDevices, syncChooser} from "./devices.js";
@@ -214,7 +214,7 @@ export async function load(force) {
     // Backups tab: its lists are fetched again whenever the state changed (a backup was
     // stored or removed, an attempt failed, a device was renamed)
     if (ui.view === "backups" && (force || !ui.backups || s !== ui.state)) ui.backups = await api("api/backups");
-    ui.state = s;
+    takeState(s);
     authRetry = 0;
     render(force);
   } catch (e) {

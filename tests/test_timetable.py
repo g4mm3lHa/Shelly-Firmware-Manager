@@ -480,6 +480,19 @@ async def test_restart_run_leaves_out_devices_and_logs_once(mgr, net, actions):
     assert not mgr.notified and mgr.schedule_running is None
 
 
+async def test_restart_run_leaves_out_a_restarting_device(mgr, net, actions):
+    """A device restarting from the app is left out with the reason, not refused."""
+    await mgr.scan()
+    mgr.restarting[B] = asyncio.Event()
+    item = mgr.create_schedule(schedule_data(devices=[A, B]), "alice")
+    mgr.notified.clear()
+    await run_jobs(mgr, item["next"])
+    assert actions["restart"] == ["http://192.168.1.10"]
+    run = mgr.events.entries[-1]
+    assert run["left_out"] == [{"device": mgr.devices[B]["name"], "reason": "restarting"}]
+    assert run["severity"] == "success" and not mgr.notified
+
+
 async def test_staggered_restart_and_unreachable_device_notifies(mgr, net, actions, monkeypatch):
     """With a pause the devices are restarted one after another; a device that is not
     reached makes the run a warning with one HA notification."""

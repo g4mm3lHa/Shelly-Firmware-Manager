@@ -178,10 +178,13 @@ search finds the area too. The app reads the areas at every check. A single chec
 meant to use the areas read up to 60 seconds before (see [How a check works](#how-a-check-works)).
 
 **Security:** a strip above the list counts the devices without password protection
-and with the cloud, the access point or the websocket debug log switched on (unknown
-states do not count). Only counts above 0 are shown; without any, the strip shows **No
-findings**. On a phone a count shows its icon and number only, the name is in its
-tooltip. A click on a count filters the list, a second click clears it.
+and with the cloud, the access point or the websocket debug log switched on. A device
+whose state is not known counts only under **Unknown**: never read, settings not
+readable at the last check, not reachable, asleep or ignored.
+
+Only counts above 0 are shown; without any, the strip shows **No findings**. On a phone
+a count shows its icon and number only, the name is in its tooltip. A click on a count
+filters the list, a second click clears it.
 
 The list is split into sections, each shown only when it has devices. A device appears
 in the first section that fits, **Removed** and **Ignored** first:
@@ -201,7 +204,7 @@ in the first section that fits, **Removed** and **Ignored** first:
 The **Filter** icon next to **Sort** opens a popover with one filter per section plus
 **All**, **Unprotected** (devices without password protection – set it per device from
 that list), **Scheduled** (approved installations waiting for their time), **Cloud on**,
-**Access point on**, **Debug log on** and **On hold** (only while **Offer updates only after (days)**
+**Access point on**, **Debug log on**, **Unknown** (security state not known) and **On hold** (only while **Offer updates only after (days)**
 is above 0), each with its count. A dot on the icon shows that a filter other than
 **All** is active. The Firmware and Logs tabs have the same icon with their own filters.
 
@@ -288,7 +291,8 @@ can hide it; on a phone it is a row in the details.
 access point, Bluetooth, cloud, actions and schedules and the websocket debug log, and
 restart the device. The popup of an icon starts with the current state; "?" means the
 value is unknown (also the power-on action while the outputs of a device have never been
-read). Every change is read back from the device; a value the device
+read). The tooltip of an icon names when the value was last read; a sleeping battery
+device shows its last known value. Every change is read back from the device; a value the device
 accepted but did not apply is reported as a warning and logged as failed. If the Shelly
 reports that a change needs a restart, the success message offers **Restart now**. The
 power-on action (lightning) is green while every output restores its last state or
@@ -371,7 +375,8 @@ A check (all devices, a single device or the schedule) works in this order:
      stored (also an imported file), the error details say so: you can install it manually (checkbox and
      **Install** stay available), but at your own risk – without the server's answer it
      cannot be verified whether an intermediate version is needed first. The dialog asks
-     you to accept this risk.
+     you to accept this risk. The offer holds until the next check: a check that cannot
+     reach the device withdraws it. While it is offered, **Downgrade** is blocked.
 3. **Gen1 devices: the firmware store comes first.** If the store holds a newer stable
    version that a check downloaded from Shelly, the **next higher** one is provided
    (step by step through the stored versions); the Shelly list is only asked for
@@ -512,12 +517,13 @@ the device again (row menu ⋮ → Check for updates) or at the next full check.
 In the installation dialog, the section **Start** offers **Now** or **Install at** with a
 date and time – once, at most 7 days ahead, in the time zone of Home Assistant. **Approve
 & schedule** stores your approval for exactly this file (SHA-256). The device shows
-"Scheduled" with the time, and the tab **Schedules** lists it.
+"Scheduled" with the time, and the tab **Schedules** lists it. A device removed from
+Home Assistant cannot be scheduled: **Install at** is greyed out with the reason.
 
 At that time the app installs without asking again, but only if the device still runs the
 version shown in the dialog and the file is still provided. If a full check, a schedule
-or work on the device itself is running then, the installation waits up to 30 minutes and
-stays "Scheduled". Otherwise nothing is installed and the scheduled installation lapses:
+or work on the device itself (installation, check, reload, restore, restart) is running
+then, the installation waits up to 30 minutes and stays "Scheduled". Otherwise nothing is installed and the scheduled installation lapses:
 
 - a check found another version or file, or beta firmware was switched off;
 - the device was ignored or removed from Home Assistant;
@@ -569,7 +575,8 @@ type with a newer version installed; choose one and confirm a second time. The
 downgrade runs like a normal installation and is logged as such; meanwhile the device
 stays in its group and shows the target version with the tag "Downgrade". It is
 available for up-to-date and ignored devices too, but never for Gen1, and not while an
-installation is scheduled for the device.
+installation is scheduled for the device. It is also blocked while a stored version is
+offered without the answer of the Shelly server: check the device again first.
 
 Shelly only offers the current version for download, so older versions are available
 only if the app downloaded them earlier or you uploaded them (see [Firmware](#firmware)).
@@ -782,7 +789,9 @@ version lists what changed in each version.
 ## Device passwords
 
 Each password-protected Shelly needs its own password (row menu ⋮ → **Device
-password**, or the lock icon):
+password**, or the lock icon). The dialog first reads the protection from the Shelly,
+because the list may show the state of the last check. If the Shelly does not answer,
+the dialog offers only **Forget stored password**. Otherwise it offers:
 
 - **Store existing password** – tests the password and stores it in the app; the
   device is not changed.
@@ -794,7 +803,8 @@ password**, or the lock icon):
   installations, settings) until you store the password.
 - **Remove protection** and **Forget stored password**.
 
-After enabling, changing or removing the protection, change the password in the Home
+A Gen1 Shelly accepts passwords of 1 to 50 characters, a Gen2+ Shelly up to 128. After
+enabling, changing or removing the protection, change the password in the Home
 Assistant Shelly integration as well.
 
 **1PM Mini Gen3/Gen4 and firmware 2.2.0:** 2.2.0 changed the device ID of these models,
@@ -826,7 +836,8 @@ each with the reason (e.g. protected
 without stored password: store the current password first; state unknown: reload the
 device info). Each device is still set, verified, stored and logged on its own, as in
 the single-device dialog; up to **Max. parallel installations** devices at the same time. A
-failure on one device does not stop the others; busy devices are skipped. The result
+failure on one device does not stop the others; busy devices are skipped. A password
+over 50 characters is refused as a whole while a Gen1 device is ticked. The result
 lists every device (done, failed, skipped). Removing the protection and forgetting a
 password stay in the single-device dialog.
 
@@ -933,6 +944,9 @@ Gen2+ firmware is downloaded over HTTPS only.
 | The Shelly requires a password | Store the device password (see [Device passwords](#device-passwords)) |
 | The Shelly rejected the password | The password entered or stored in this app is not the current one of the device, e.g. it was changed elsewhere. Store the current password with **Store existing password**. For a 1PM Mini Gen3/Gen4 whose password was set under firmware 2.2.0, see [Device passwords](#device-passwords) |
 | Stored device password belongs to another device ID – enter it again | The Shelly asks for its password under another device ID than the one the stored password was tested with. Either another Shelly answers at the address, or the password was set again under another ID. That can happen on a 1PM Mini Gen3/Gen4 with firmware 2.2.0 and 2.2.1. Check the address, then use **Store existing password** again; for a 1PM Mini Gen3/Gen4, then follow [Device passwords](#device-passwords) |
+| The protection could not be read (…): only the password stored in this app can be deleted (Device password) | The Shelly did not answer when the dialog opened; the reason is in brackets. Check that the device is reachable and open the dialog again. A stored password can still be forgotten |
+| Another Shelly answers at this address – check the device again (Device password) | The address the app knows now leads to another Shelly. Run **Check now** so the app reads the current addresses from Home Assistant, or correct the address in the Shelly integration |
+| Gen1 devices accept 1–50 characters – choose a shorter password or leave the Gen1 devices out. (Device passwords) | Use a password of at most 50 characters, or untick the Gen1 devices and set their password separately |
 | The Shelly temporarily blocks sign-ins (too many attempts) – wait a few minutes and try again | Firmware 2.0 and newer counts failed password attempts over 10 minutes. After more than 10 it answers sign-ins only with a delay between attempts (10 s, rising to 5 minutes). Every client counts: this app, the Shelly integration of Home Assistant, a browser or a script. Make sure each one uses the current device password, wait a few minutes and check again. A restart of the Shelly or the next accepted sign-in resets the count |
 | The Shelly rejected the stored current password – nothing was changed | The password stored in this app no longer works, e.g. because it was changed elsewhere. The device is meant to keep its password. Store the current password with **Store existing password**, then change it again (see [Device passwords](#device-passwords)) |
 | The Shelly requires HTTPS (Enhanced Security) – not supported by this app yet | The Shelly answers plain HTTP only with a redirect to HTTPS. According to Shelly, devices shipped with firmware 2.0 or later always do this. Older ones do it after Enhanced Security was switched on and an HTTPS certificate was installed. The app never follows the redirect and cannot check, update or back up this Shelly yet. Until then, update it in its own web interface (`https://<IP>`) |
@@ -950,9 +964,12 @@ Gen2+ firmware is downloaded over HTTPS only.
 | Beta version withdrawn – beta firmware is switched off in the settings (Logs tab) | **Offer beta firmware** was switched off; the offered beta is no longer offered. Check the device to get the stable offer |
 | Shelly firmware: scheduled installation – … was not started (notification) | The reason follows in the text: the version or file changed, the device is ignored or was removed from Home Assistant, the update server could not confirm the file, a check or schedule ran longer than 30 minutes, or installations are disabled. Approve the installation again |
 | Shelly firmware: scheduled installation – … was missed (notification) | The app was not running at the scheduled time; it does not install later. Approve the installation again |
+| A stored version is offered without the answer of the Shelly update server – check the device again first (Downgrade) | The Shelly update server did not confirm the offered version. Check the device again (row menu ⋮ → **Check for updates**), then downgrade |
+| “Install at” is not possible: the device was removed from Home Assistant | A removed device cannot get a scheduled installation. Install now, or add the device to the Shelly integration again and check it |
 | Cancel the scheduled installation first (Downgrade) | An installation is scheduled for the device. Cancel it in the row menu or the Schedules tab, then downgrade |
 | Damaged schedule … dropped from the state file (app log) | A schedule in the state file could not be read (e.g. edited by hand) and was left out; the app starts with the others. Add the schedule again |
 | Not possible now – … (Run now) | A check, an installation or another schedule runs. Try again when it has finished |
+| The Shelly is restarting – please try again in a moment | A restart started from the app is still running (at most two minutes). Try again when the row no longer shows **Restarting …** |
 | Schedule “…” is running – please try again afterwards | **Check now** and installations wait for the end of a schedule run. Try again when the run has finished (Logs tab) |
 | Schedule run: … not reachable / refused (notification) | Some devices did not answer or refused the change. The log entry of the run names them; check those devices |
 | Backup before the installation failed – nothing was installed: … | The device could not be backed up (not reachable, password missing). Solve the reason named after the colon and install again, or switch **Back up before every installation** off in the Settings tab |
@@ -1056,7 +1073,8 @@ in the firmware store and **Allow downgrades** is switched on (see
   documentation are English only.
 - The connection test of the download server needs a Shelly of Gen 2 or newer; Gen1
   devices cannot fetch a test address.
-- Scheduled installations: at most 7 days ahead, once; schedules have one action each.
+- Scheduled installations: at most 7 days ahead, once, and not for devices removed from
+  Home Assistant; schedules have one action each.
   Runs the app misses (not running) are skipped, not caught up.
 - Only Shellys on Wi-Fi/LAN that are set up in the Home Assistant Shelly integration are
   supported (see [Requirements](#requirements) for the devices that are not); they are
@@ -1065,6 +1083,8 @@ in the firmware store and **Allow downgrades** is switched on (see
   [Download base URL](#download-base-url)) are contacted. Devices connected through
   another Shelly (e.g. Bluetooth devices behind a gateway) are not listed on purpose.
 - Battery devices can only be checked, updated and backed up while they are awake.
+- Gen1 device passwords have at most 50 characters, because a Gen1 Shelly accepts no
+  longer one.
 - Bluetooth on firmware 2.0 and later cannot be switched here, because the Shelly has no
   switch for it any more; whether it is active at the moment is not shown.
 - Backups: passwords (Wi-Fi, device, MQTT) are never part of a backup, because a Shelly

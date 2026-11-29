@@ -681,6 +681,8 @@ class Schedules(Installs):
                 reason = "being checked"
             elif device_id in self.restoring:
                 reason = "backup being restored"
+            elif device_id in self.restarting:
+                reason = "restarting"
             elif not dev.get("origin") or not dev.get("gen"):
                 reason = "never checked"
             elif setting == "ble" and dev.get("gen") == 1:
