@@ -47,14 +47,18 @@ from typing import Any
 
 import aiohttp
 import timetable
-from shelly import UNSUPPORTED, ShellyError, error_text, plain
-
-from manager_backups import BACKUP_PARALLEL, RESULT_STORED
 from events import worst
+from manager_backups import BACKUP_PARALLEL, RESULT_STORED
 from manager_core import (
-    PENDING, Device, STATUS_INSTALLING, STATUS_SKIPPED, markdown_text, unexpected_text,
+    PENDING,
+    STATUS_INSTALLING,
+    STATUS_SKIPPED,
+    Device,
+    markdown_text,
+    unexpected_text,
 )
 from manager_installs import Installs
+from shelly import AUTO, UNSUPPORTED, ShellyError, error_text, plain
 
 log = logging.getLogger("sfm.manager")
 
@@ -633,6 +637,8 @@ class Schedules(Installs):
                 reason = "never checked"
             elif setting == "ble" and dev.get("gen") == 1:
                 reason = "Gen1 (no Bluetooth switch)"
+            elif setting == "ble" and dev.get(setting) == AUTO:
+                reason = "Bluetooth automatic (firmware 2.0+, no switch)"
             elif setting and dev.get(setting) == UNSUPPORTED:
                 reason = "no Bluetooth switch" if setting == "ble" else "no cloud switch"
             if reason:

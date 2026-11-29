@@ -137,7 +137,8 @@ export function editCloud(d) {
 }
 // Access point form (Gen2+): on/off, network name, protection and range extender in one
 // step. The password goes to the Shelly only (never stored or logged by the app); the
-// Shelly decides whether it accepts it, its refusal stays in the form with the inputs.
+// Shelly decides whether it accepts it, its refusal (also of an open access point once
+// a password was set) stays in the form with the inputs.
 const AP_OPEN_WARNING = t("Anyone within Wi-Fi range can connect to this Shelly and – without a device password – change its settings.");
 // Length of an access point password the Shelly accepts (it refuses others with -113)
 const AP_PASSWORD_MIN = 8, AP_PASSWORD_MAX = 63;
@@ -156,8 +157,8 @@ export function editAccessPoint(d) {
     const conf = live.ap_config;
     if (typeof live.ap !== "boolean" || !conf) { message(title, t("This device does not offer an access point switch.")); return; }
     const protectedNow = live.ap && conf.open === false, error = formError();
-    // Ticked also while it is off: the form is opened to set it up and turn it on
-    const [enable, enableLabel] = checkbox(t("Access point on"), true);
+    // The tick shows the real state (live test 3.13.2): off = unticked, the fields appear once ticked
+    const [enable, enableLabel] = checkbox(t("Access point on"), live.ap);
     const ssid = input("text", {value: conf.ssid || "", maxLength: 29, autocomplete: "off", spellcheck: false});
     // Security: a running protected access point keeps its password unless changed
     const options = protectedNow ? [["keep", t("Keep the current password")], ["password", t("Set a new password")], ["open", t("Open – no password")]]
@@ -216,7 +217,7 @@ export function editSwitch(d, key) {
     const target = !live[key], word = target ? t("Turn on") : t("Turn off");
     modal(title, [switchStrip(key, label, live[key], onTone),
       el("p", t("Only the global Bluetooth switch is changed."), "hint"),
-      key === "ble" && live.ble && live.ble_proxy ? el("div", BLE_PROXY, "warnbox") : null].filter(Boolean),
+      key === "ble" && live.ble === true && live.ble_proxy ? el("div", BLE_PROXY, "warnbox") : null].filter(Boolean),
     [{text: t("Cancel")}, {text: word, kind: "primary", action: () => saveSettings(d, title, {[key]: target}, true)}]);
   });
 }

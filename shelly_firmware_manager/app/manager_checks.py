@@ -43,9 +43,7 @@ import shelly
 import shelly_cloud
 import shelly_net
 from events import worst
-from shelly import AuthError, ShellyError, clip, error_text, plain
-from shelly_net import AddressError
-
+from manager_backups import Backups
 from manager_core import (
     ACTIVITY_CHECKING,
     ACTIVITY_DOWNLOADING,
@@ -53,7 +51,6 @@ from manager_core import (
     ACTIVITY_WAITING,
     BATTERY_FROM_DEVICE,
     BATTERY_FROM_HA,
-    Device,
     SOURCE_DOWNLOAD,
     SOURCE_IMPORT,
     SOURCE_UPLOAD,
@@ -63,13 +60,15 @@ from manager_core import (
     STATUS_ERROR,
     STATUS_READY,
     STATUS_SKIPPED,
+    Device,
     holds_file,
     markdown_text,
     severity_of,
     unexpected_text,
     unreachable,
 )
-from manager_backups import Backups
+from shelly import AuthError, HttpsRequiredError, ShellyError, clip, error_text, plain
+from shelly_net import AddressError
 
 log = logging.getLogger("sfm.manager")
 
@@ -384,7 +383,9 @@ class Checks(Backups):
         value ("device", or "step" for the check after an intermediate version, which
         keeps the comparison after that update).
         A device that is no longer in the registry is marked removed and checked at
-        its last address if it still answers there (finding in the log either way)."""
+        its last address if it still answers there (finding in the log either way).
+        Home Assistant is read in one scope (_ha_reads) that ends before the device is
+        contacted; answers of up to HA_CACHE_S are reused (see ManagerCore._ha_cached)."""
         if device_id not in self.devices:
             raise KeyError(device_id)
         if not self._reserved("device", device_id):
@@ -401,9 +402,14 @@ class Checks(Backups):
         header_ignored: bool | None = None
         removed: list[str] = []
         try:
-            registry = await self._registry()
-            entry = self._shelly_entries(registry).get(device_id)
-            self.others = other_shellys(registry, (d.get("mac") for d in self.devices.values()))
+            async with self._ha_reads():
+                registry = await self._registry()
+                entry = self._shelly_entries(registry).get(device_id)
+                self.others = other_shellys(registry, (d.get("mac") for d in self.devices.values()))
+                battery = False
+                if entry is not None:
+                    battery = device_id in self._with_duplicates(await self._battery_devices())
+                    await self._apply_areas({device_id: entry})
             checked = False
             if entry is None:
                 self._mark_removed(dev)
@@ -415,8 +421,7 @@ class Checks(Backups):
             else:
                 dev.pop("removed", None)
                 dev.pop("removed_reachable", None)
-                self._apply_ha_battery(dev, device_id in await self._battery_devices())
-                await self._apply_areas({device_id: entry})
+                self._apply_ha_battery(dev, battery)
                 await self._check_entry(device_id, self._entry_name(entry), entry.get("configuration_url"), {})
                 checked = True
             if checked:
@@ -446,31 +451,34 @@ class Checks(Backups):
         """Check all Shelly main devices from the HA device registry.
         Returns the IDs of the checked devices, the names of the ignored
         (registered, not contacted) devices and the IDs of the removed devices
-        (no longer in the registry: only tested whether they still answer)."""
+        (no longer in the registry: only tested whether they still answer).
+        Home Assistant is read anew in one scope (_ha_reads, one connection) that ends
+        before the devices are contacted; its answers refresh those single checks reuse."""
         offers: OfferTasks = {}  # shared manufacturer requests: one per firmware ID
-        registry = await self._registry()
-        entries = self._shelly_entries(registry)
-        self.others = other_shellys(registry, (d.get("mac") for d in self.devices.values()))
-        batteries = await self._battery_devices()
-        self._readopt_removed(entries)
-        await self._apply_areas(entries)
-        for dev in self.devices.values():  # A full check ends the "just updated" display
-            dev.pop("updated", None)  # and the retry of a failed installation
-            dev.pop("after_update", None)  # and the comparison after the update
-            dev.pop("install_failed", None)
-        # Ignored devices count as registered (seen) but are not contacted
-        seen = set(entries)
-        ignored: list[str] = []
-        for device_id in seen:
-            dev = self.devices.setdefault(device_id, {})
-            dev.pop("removed", None)  # back in Home Assistant: the stored data stays
-            dev.pop("removed_reachable", None)
-            self._apply_ha_battery(dev, device_id in batteries)
-            if dev.get("ignored"):
-                entry = entries.pop(device_id)
-                dev["name"] = self._entry_name(entry)
-                ignored.append(dev["name"])
-        await self._update_listing(registry, len(seen))
+        async with self._ha_reads(fresh=True):
+            registry = await self._registry()
+            entries = self._shelly_entries(registry, full=True)
+            self.others = other_shellys(registry, (d.get("mac") for d in self.devices.values()))
+            batteries = self._with_duplicates(await self._battery_devices())
+            self._readopt_removed(entries)
+            await self._apply_areas(entries)
+            for dev in self.devices.values():  # A full check ends the "just updated" display
+                dev.pop("updated", None)  # and the retry of a failed installation
+                dev.pop("after_update", None)  # and the comparison after the update
+                dev.pop("install_failed", None)
+            # Ignored devices count as registered (seen) but are not contacted
+            seen = set(entries)
+            ignored: list[str] = []
+            for device_id in seen:
+                dev = self.devices.setdefault(device_id, {})
+                dev.pop("removed", None)  # back in Home Assistant: the stored data stays
+                dev.pop("removed_reachable", None)
+                self._apply_ha_battery(dev, device_id in batteries)
+                if dev.get("ignored"):
+                    entry = entries.pop(device_id)
+                    dev["name"] = self._entry_name(entry)
+                    ignored.append(dev["name"])
+            await self._update_listing(registry, len(seen))
         removed = sorted(i for i in self.devices if i not in seen)
         for device_id in removed:
             self._mark_removed(self.devices[device_id])
@@ -554,7 +562,8 @@ class Checks(Backups):
     async def _apply_areas(self, entries: dict[str, dict[str, Any]]) -> None:
         """Area of Home Assistant per device of these registry entries ("area": its
         name, None without area). If the area registry cannot be read, the areas of
-        the last check stay (logged)."""
+        the last check stay (logged). A single check may use an area registry read up
+        to HA_CACHE_S before (see ManagerCore._ha_cached)."""
         try:
             listed = await self._area_registry()
         except (TimeoutError, ShellyError, aiohttp.ClientError, OSError) as err:
@@ -627,8 +636,8 @@ class Checks(Backups):
 
     async def _probe_removed(self, device_id: str, dev: Device) -> bool:
         """Does a removed device still answer at its last address? Stored as
-        removed_reachable (a refused password counts as an answer); nothing else of
-        the device changes. False without a known address."""
+        removed_reachable (a refused password or a redirect to HTTPS counts as an
+        answer); nothing else of the device changes. False without a known address."""
         reachable = False
         origin = dev.get("origin")
         if isinstance(origin, str) and origin:
@@ -636,7 +645,7 @@ class Checks(Backups):
             try:
                 await shelly.device_info(self.session, origin, self._auth_for(device_id))
                 reachable = True
-            except AuthError:
+            except (AuthError, HttpsRequiredError):
                 reachable = True
             except (TimeoutError, ShellyError, aiohttp.ClientError, KeyError, ValueError, OSError) as err:
                 log.info("%s (removed) not reachable: %s", dev.get("name"), err)
@@ -646,14 +655,16 @@ class Checks(Backups):
         dev["removed_reachable"] = reachable
         return reachable
 
-    def _shelly_entries(self, registry: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    def _shelly_entries(self, registry: list[dict[str, Any]], full: bool = False) -> dict[str, dict[str, Any]]:
         """Shelly main devices from the registry, ordered by name: {device ID: entry}.
 
         Sub-devices (channels of e.g. Pro 3EM or Strip, BLU devices behind a gateway) carry
         a via_device_id that points to another Shelly; only the main device has firmware of
         its own – stale sub-device entries are removed (BLU devices with firmware of their
         own are listed read-only, see other_shellys). A via_device_id that points to
-        anything else (router, bridge of another integration) does not make a sub-device."""
+        anything else (router, bridge of another integration) does not make a sub-device.
+        Second registry entries of one Shelly are merged (see _merge_duplicates; full: a
+        full check, which may also remove a listed second entry)."""
         shelly_ids = {entry["id"] for entry in registry if _is_shelly(entry)}
         entries: dict[str, dict[str, Any]] = {}
         for entry in registry:
@@ -664,6 +675,7 @@ class Checks(Backups):
                 self.credentials.remove(entry["id"])
                 continue
             entries[entry["id"]] = entry
+        self._merge_duplicates(entries, full)
 
         def label(i: str) -> str:
             """Sort key: the name shown in HA (user-given name first)."""
@@ -671,6 +683,90 @@ class Checks(Backups):
 
         order = sorted(entries, key=label)
         return {i: entries[i] for i in order}
+
+    def _merge_duplicates(self, entries: dict[str, dict[str, Any]], full: bool) -> None:
+        """Home Assistant may list the same Shelly twice (two registry entries with the same
+        MAC address, e.g. after a firmware changed the device ID). Such entries become one
+        device, silently (issue #19): the ID the app already lists is kept (with its stored
+        data, password and schedules; of several the one checked successfully last), else
+        the one Home Assistant changed last. The kept device keeps the address, name and
+        area of its own entry and counts as a battery device if either entry has a battery
+        sensor (_duplicate_of, see _with_duplicates). The other entry is removed from
+        entries. If the app lists it as well, only a full check (full) removes it from the
+        devices, and only while nothing runs on it (installation, check, reload, restore,
+        password action, a backup run) and no installation is scheduled for it; until then
+        both stay as they are. Its stored password then moves
+        to the kept entry if that has none, and its schedules follow the kept entry. Only
+        the MAC address is compared, never the address (a wrong configuration may give
+        several real devices one address); entries without a MAC stay as they are."""
+        self._duplicate_of = {}
+        groups: dict[str, list[str]] = {}
+        for device_id, entry in entries.items():
+            mac = _registry_mac(entry)
+            if mac is not None:
+                groups.setdefault(mac, []).append(device_id)
+
+        def changed(i: str) -> float:
+            """Last change of the registry entry in Home Assistant (0 if unknown)."""
+            value = entries[i].get("modified_at") or entries[i].get("created_at") or 0
+            return float(value) if isinstance(value, int | float) else 0.0
+
+        for ids in groups.values():
+            if len(ids) < 2:
+                continue
+
+            def rank(i: str) -> tuple[bool, float, float, str]:
+                """Listed first, then last successful check, then last change in Home Assistant."""
+                dev = self.devices.get(i)
+                return (dev is not None, float(dev.get("last_success") or 0) if dev else 0.0, changed(i), i)
+
+            keep = max(ids, key=rank)
+            merged = [keep]
+            for other in ids:
+                if other == keep:
+                    continue
+                dev = self.devices.get(other)
+                if dev is not None and (not full or self._duplicate_busy(other, dev)):
+                    continue  # both stay listed until a full check when nothing runs on it
+                merged.append(other)
+                self._duplicate_of[other] = keep
+                if dev is None:
+                    continue
+                self.devices.pop(other)
+                try:
+                    if self.credentials.has_device_password(keep):
+                        self.credentials.remove(other)
+                    else:
+                        self.credentials.rename(other, keep)
+                except ShellyError as err:
+                    log.warning("Stored password of a second registry entry not moved: %s", err)
+                self._moved_device(other, keep)
+                log.info(
+                    "%s: Home Assistant lists this Shelly twice (same MAC address) – shown once",
+                    self._entry_name(entries[keep]),
+                )
+            for other in merged[1:]:
+                entries.pop(other)
+
+    def _duplicate_busy(self, device_id: str, dev: Device) -> bool:
+        """Does anything run on a listed second registry entry of a Shelly, or is an
+        installation scheduled for it? Then a full check leaves it listed (see
+        _merge_duplicates)."""
+        return bool(
+            device_id in self.installing
+            or device_id in self.device_checks
+            or device_id in self.reloading
+            or device_id in self.restoring
+            or device_id in self.password_actions
+            or device_id in self.activity
+            or (self.backup_job is not None and not self.backup_job["finished"])
+            or dev.get("planned")
+        )
+
+    def _with_duplicates(self, batteries: set[str]) -> set[str]:
+        """Battery sensors of Home Assistant (device IDs), those of a merged second
+        registry entry counted for the kept device (see _merge_duplicates)."""
+        return batteries | {keep for other, keep in self._duplicate_of.items() if other in batteries}
 
     async def _check_entry(
         self,
@@ -737,8 +833,12 @@ class Checks(Backups):
     async def _update_host_name(self, dev: Device, configuration_url: str | None) -> None:
         """Host name column: the host name of the registry entry (configuration_url)
         wins, else <device id>.local from the ID the device reported (Gen2+ shelly_id,
-        Gen1 gen1_hostname; the last known one if this attempt failed). Looked up at
-        every check and kept only when it resolves (else None). Display only: requests
+        Gen1 gen1_hostname; the last known one if this attempt failed). A name set on
+        the Shelly (shelly_name) is never used: the device keeps its .local host under
+        the device ID, the name is only its DNS-SD service instance name. A router DNS
+        name is shown when the integration entry was set up with that host name.
+        Looked up at every check and kept only when it resolves (else None); the
+        address it resolves to is not compared with the device. Display only: requests
         always go to the address of the registry entry. Option resolve_host_names off:
         no lookup, no host name."""
         if not self.resolve_host_names:
@@ -766,7 +866,8 @@ class Checks(Backups):
         )
         self._apply_info(dev, info)
         # A device that needs a password the app does not have (or refuses the stored
-        # one) fails the check: the row shows the error the log shows
+        # one), or that requires HTTPS for its settings, fails the check: the row shows
+        # the error the log shows
         await self._read_settings(device_id, dev, extended=True, raise_auth=True)
 
         if info["gen"] == 1 and not self.gen1_enabled:
@@ -1222,7 +1323,8 @@ class Checks(Backups):
         """"Try again" in the details of a device that did not answer: the address Home
         Assistant reports now, whether its port accepts a connection and whether the
         device answers, with the times. Nothing is stored or logged and no check is
-        started; the device keeps its status until the next check. Each step:
+        started; the device keeps its status until the next check. The device registry
+        is read anew (it also refreshes the one single checks reuse). Each step:
         {"state": "ok" | "error" | "skipped", "text"}."""
         dev = self.devices[device_id]
         if device_id in self.installing or device_id in self.restoring or device_id in self.device_checks:
@@ -1231,7 +1333,8 @@ class Checks(Backups):
         skipped = {"state": "skipped", "text": "Not tested"}
         origin = None
         try:
-            registry = await self._registry()
+            async with self._ha_reads(fresh=True):
+                registry = await self._registry()
             entry = next((e for e in registry if isinstance(e, dict) and e.get("id") == device_id), None)
             if entry is None:
                 raise ShellyError("The device is no longer in the device registry of Home Assistant")

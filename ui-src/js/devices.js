@@ -39,7 +39,7 @@ const shownStatus = d => d.planned && d.status === "ready" && !d.installing ? "s
 const downgrading = d => !!d.downgrade && d.status === "installing";
 const hasUpdate = d => !downgrading(d) && ["available", "ready", "installing"].includes(d.status);
 // Ignored devices are not installable until they are resumed; nothing is installable
-// while the download base URL is missing or the unconfirmed former example; a scheduled
+// while the download base URL is missing or not usable; a scheduled
 // installation is started from the row menu ("Install now") only
 export const installable = (d, s) => !d.planned && (d.status === "ready" || failedInstall(d)) && !d.installing && !d.ignored && !s.scanning && !d.activity &&
   !(s.download_base && s.download_base.issue);
@@ -125,19 +125,25 @@ const SERVER_SLOW_MS = 5000;
 const serverSince = new Map();   // device ID -> time the page first saw the wait
 // Running installation (install_step of the server): the pill names the step – blue with a
 // spinner, yellow while the step takes longer than usual ("late"); the tooltip and the
-// device details explain it (step n of N, how long, when the app gives up, Wi-Fi signal)
+// device details explain it (step n of N, how long, when the app gives up, Wi-Fi signal).
+// Two-step update (second_pass): the Shelly installs the update a second time by itself –
+// the pill says "Installing again …" without a percentage (the progress of the first pass
+// is over) and the details add a line on the two-step update.
 const STEP_LABELS = {backup: t("Backup …"), restart: t("Restarting …"), precheck: t("Waiting for device …"),
   reboot: t("Restarting …"), verify: t("Verifying …")};
 const STEP_TEXTS = {backup: () => t("backing up the settings"), restart: () => t("restarting the Shelly before the installation"),
-  precheck: () => t("checking the Shelly before the update command"), install: () => t("the Shelly downloads and writes the firmware"),
+  precheck: () => t("checking the Shelly before the update command"),
+  install: d => d.install_step.second_pass ? t("the Shelly installs the update a second time (two-step update)") : t("the Shelly downloads and writes the firmware"),
   reboot: () => t("the Shelly restarts with the new firmware"),
   verify: d => t("waiting for the Shelly to report {version}", {version: installTarget(d) || "–"})};
 // Target of the running installation: a downgrade names it, an update installs the offer
 const installTarget = d => d.target || d.offer_version;
-/** Pill text of the running step; downloading: "Installing n %" (a downgrade "Downgrading n %"). */
+/** Pill text of the running step; downloading: "Installing n %" (a downgrade "Downgrading n %");
+ *  the second pass of a two-step update: "Installing again …". */
 function stepLabel(d) {
   const s = d.install_step;
   if (s.step !== "install") return STEP_LABELS[s.step] || s.step;
+  if (s.second_pass) return t("Installing again …");
   return (downgrading(d) ? t("Downgrading") : t("Installing")) + (typeof d.ota_progress === "number" ? ` ${d.ota_progress} %` : "");
 }
 /** Lines of the tooltip and the device details for the running step. */
@@ -150,6 +156,7 @@ function stepLines(d) {
   else lines.push(t("Takes {seconds} s – longer than expected (usually under {usual} s)", vars));
   if (s.late && s.attempt > 1 && s.give_up) lines.push(t("Attempt {n} of {max} · the app gives up after {limit} s", {n: s.attempt, max: s.attempts, limit: s.give_up}));
   else if (s.late && s.give_up) lines.push(t("The app gives up after {limit} s", {limit: s.give_up}));
+  if (s.second_pass) lines.push(t("Two-step update: the Shelly restarted on {version} and installs the update again. Do not switch it off.", {version: d.version || "–"}));
   if (typeof s.rssi === "number") lines.push(t("Wi-Fi signal at the start: {signal}", {signal: signalLabel(s.rssi)}));
   lines.push(t("Installed: {version}", {version: d.version || "–"}), t("Target: {version}", {version: installTarget(d) || "–"}));
   return lines;
@@ -211,8 +218,8 @@ function showStatus(d) {
 }
 const AOP_NOTE = t("Power-on action: not available – this device has no switchable output.");
 /** Popup of a greyed-out action icon: status strip with the reason as pill, explanation below. */
-function notePopup(iconName, label, pill, text) {
-  modal(label, [featureStrip(iconName, label, "off", pill), el("p", text, "hint")]);
+function notePopup(iconName, label, pill, text, tone = "off") {
+  modal(label, [featureStrip(iconName, label, tone, pill), el("p", text, "hint")]);
 }
 const AOP_UNKNOWN = t("Power-on action: unknown – the outputs of this device have not been read yet.");
 /** Power-on action (AOP) in the action column: flash icon with state – green
@@ -251,7 +258,11 @@ function aopButton(d, labeled) {
 // Action column: one icon per feature. Values from the server: true/false,
 // "unsupported" (device/firmware lacks it) or null/missing (not known yet or
 // the last read failed) – unknown is shown distinctly ("?"), never as "off".
-const UNSUPPORTED = "unsupported";
+// Bluetooth may also be "auto": firmware 2.0+ has no switch, the Shelly turns it on by
+// itself (blue icon, the popup only explains it).
+const UNSUPPORTED = "unsupported", AUTO = "auto";
+const BLE_AUTO_NOTE = t("Firmware 2.0 and later has no Bluetooth switch: the Shelly turns Bluetooth on by itself when it is needed (Shelly BLU devices, BTHome, scripts) and for a few minutes after a restart for setup in the Shelly app.");
+const BLE_PROXY_NOTE = t("Home Assistant uses this Shelly as a Bluetooth proxy (its script “aioshelly_ble_integration” is running).");
 const GEN1_AP_NOTE = t("Not available on Gen1: enabling the access point turns off the Wi-Fi client mode, the device would leave your network.");
 const GEN1_DEBUG_NOTE = t("Gen1 devices have no websocket debug log.");
 const ACTION_ITEMS = [
@@ -266,10 +277,11 @@ const ACTION_ITEMS = [
   // Debug output costs resources and may expose details: yellow while on
   {key: "debug_ws", icon: "bug", label: t("Websocket debug log"), on: t("on"), off: t("off"), warn: true, edit: d => editDebug(d)},
 ];
-/** State of one feature: "on" | "off" | "unknown" | "unsupported". */
+/** State of one feature: "on" | "off" | "unknown" | "unsupported" | "auto" (Bluetooth only). */
 function featureState(d, key) {
   const v = d[key];
   if (v === UNSUPPORTED || (key === "debug_ws" && d.gen === 1)) return "unsupported";
+  if (key === "ble" && v === AUTO && !d.settings_error) return "auto";
   if (typeof v !== "boolean" || (d.settings_error && key !== "auth_enabled")) return "unknown";
   return v ? "on" : "off";
 }
@@ -277,7 +289,7 @@ function featureState(d, key) {
  *  labeled = mobile, the text is shown next to the icon. */
 function actionButton(d, item, labeled) {
   const state = featureState(d, item.key), gen1Ap = item.key === "ap" && d.gen === 1;
-  let text = `${item.label}: ${state === "on" ? item.on : state === "off" ? item.off : state === "unsupported" ? t("not supported by this device") : t("unknown")}`;
+  let text = `${item.label}: ${state === "on" ? item.on : state === "off" ? item.off : state === "unsupported" ? t("not supported by this device") : state === "auto" ? t("automatic (no switch)") : t("unknown")}`;
   if (state === "unknown" && d.settings_error) text += ` – ${d.settings_error.message}`;
   if (gen1Ap) text += ` – ${GEN1_AP_NOTE}`;
   if (item.key === "debug_ws" && d.gen === 1) text += ` – ${GEN1_DEBUG_NOTE}`;
@@ -286,7 +298,7 @@ function actionButton(d, item, labeled) {
   const unstored = item.key === "auth_enabled" && state === "on" && !d.password_set;
   if (unstored) text += " – " + t("password not stored in this app");
   if (item.key === "cloud" && state === "on") text += " – " + (d.cloud_connected ? t("connected to the Shelly cloud") : t("not connected at the moment"));
-  if (item.key === "ble" && state === "on" && d.ble_proxy) text += " – " + t("used by Home Assistant as Bluetooth proxy");
+  if (item.key === "ble" && (state === "on" || state === "auto") && d.ble_proxy) text += " – " + t("used by Home Assistant as Bluetooth proxy");
   const url = item.link ? webUrl(d) : null;
   const node = item.link && url && state !== "unsupported" ? el("a") : el("button");
   node.className = `act s-${state}${item.alert ? " alert" : ""}${unstored || (item.warn && state === "on") ? " c-warn" : ""}`;
@@ -294,6 +306,8 @@ function actionButton(d, item, labeled) {
   node.append(icon(item.icon)); if (labeled) node.append(el("span", item.label));
   if (node.tagName === "A") {   // opens the device web UI (root, no route probing)
     node.href = url; node.target = "_blank"; node.rel = "noopener noreferrer";
+  } else if (state === "auto") {   // Bluetooth of firmware 2.0+: explanation only, no switch
+    node.onclick = () => notePopup(item.icon, item.label, t("Automatic"), BLE_AUTO_NOTE + (d.ble_proxy ? " " + BLE_PROXY_NOTE : ""), "auto");
   } else if (state === "unsupported" || gen1Ap || (item.link && !url)) {
     // aria-disabled keeps hover/focus/tap for the explanation
     node.setAttribute("aria-disabled", "true");
@@ -598,8 +612,9 @@ function tableHead() {
   return box("thead", null, tr);
 }
 /** One device card (table with header) – or nothing if it has no rows. */
-function deviceCard(title, rows, head, headExtra) {
+function deviceCard(title, rows, head, headExtra, section) {
   const card = el("div", null, "card"), h = el("div", null, "card-head");
+  card.dataset.section = section;
   h.append(...(head || []), el("h2", `${title} · ${rows.length}`), el("span", null, "spacer"), ...(headExtra || []));
   const tbody = el("tbody");
   for (const d of sortRows(rows)) {
@@ -612,9 +627,21 @@ function deviceCard(title, rows, head, headExtra) {
     tbody.append(tr);
   }
   const table = el("table", null, "dev-table"); table.append(tableHead(), tbody);
-  card.append(h, table);
+  card.append(h, box("div", "dev-scroll", table));
   return card;
 }
+// Wide screens (issue #20): the table keeps the CSS widths of its shown columns plus room for
+// the device name and scrolls sideways inside its card instead of cutting off the right columns
+const WIDE = matchMedia("(min-width:701px)"), DEVICE_MIN = 220;
+/** Minimum width of every device table from its laid-out columns (fixed widths + name). */
+function fitTables() {
+  if (!WIDE.matches) return;
+  for (const table of document.querySelectorAll("#dev-cards .dev-table")) {
+    const name = table.querySelector("thead th.c-device");
+    if (name) table.style.setProperty("--dev-min", `${table.offsetWidth - name.offsetWidth + DEVICE_MIN}px`);
+  }
+}
+WIDE.addEventListener("change", fitTables);
 // Kinds of the Shellys of other integrations and where they are updated
 const OTHER_KINDS = {blu_gateway: "BLU TRV", bluetooth: "BLU (Bluetooth)", zha: "Zigbee (ZHA)", zigbee2mqtt: "Zigbee2MQTT",
   mqtt: "MQTT", matter: "Matter"};
@@ -665,7 +692,7 @@ export function renderDevices() {
   for (const [key, title] of SECTIONS) {
     const list = bySection.get(key);
     if (!list.length) continue;
-    if (key !== "updates" && key !== "beta") { cards.push(deviceCard(title, list)); continue; }
+    if (key !== "updates" && key !== "beta") { cards.push(deviceCard(title, list, null, null, key)); continue; }
     // "Updates Available" and "Beta Updates" each have their own selection and button:
     // one dialog never mixes stable and beta versions
     const sel = list.filter(d => ok.has(d.id)), mine = sel.filter(d => selected.has(d.id));
@@ -677,7 +704,7 @@ export function renderDevices() {
     all.onchange = () => { for (const d of sel) all.checked ? selected.add(d.id) : selected.delete(d.id); render(true); };
     const go = el("button", t("Review & install ({n})", {n: mine.length}), "primary"); go.disabled = !mine.length;
     go.onclick = () => openInstall(mine);
-    cards.push(deviceCard(title, list, [all], [go]));
+    cards.push(deviceCard(title, list, [all], [go], key));
   }
   if (others.length && ["all", "others"].includes(ui.devFilter)) cards.push(othersCard(others));
   if (!cards.length) cards.push(box("div", "card", el("div", s.devices.length || (s.others || []).length ? t("No devices match.") :
@@ -687,7 +714,17 @@ export function renderDevices() {
   if (s.devices.length) cards.unshift(securityStrip(found));
   const start = gettingStartedCard(); if (start) cards.unshift(start);
   listingLine(s, cards);
+  // A new rendering keeps where each card was scrolled sideways
+  const scrolled = new Map([...document.querySelectorAll("#dev-cards .card[data-section]")]
+    .map(c => [c.dataset.section, c.querySelector(".dev-scroll")?.scrollLeft || 0]));
   $("dev-cards").replaceChildren(...cards);
+  fitTables();
+  for (const c of cards) {
+    const left = scrolled.get(c.dataset?.section), scroll = c.querySelector?.(".dev-scroll");
+    if (!left || !scroll) continue;
+    scroll.scrollLeft = left;
+    if (scroll.scrollLeft) scroll.dataset.restored = "1";   // its scroll event leaves an open row menu open
+  }
 }
 // ---- CSV export
 // Toolbar icon (wide screens, before "Columns"): saves the list as shown – search, filter
@@ -883,4 +920,8 @@ export function closeRowMenu(refocus) {
 }
 document.addEventListener("click", e => { if (!rowmenu.hidden && !rowmenu.contains(e.target) && !e.target.closest("td.c-menu")) closeRowMenu(); });
 document.addEventListener("keydown", e => { if (e.key === "Escape") { closeRowMenu(true); hideTip(); } });
-addEventListener("scroll", closeRowMenu, true);
+// Scrolling closes the menu – not the restored sideways position of a new rendering (see renderDevices)
+addEventListener("scroll", e => {
+  if (e.target instanceof HTMLElement && e.target.dataset.restored) { delete e.target.dataset.restored; return; }
+  closeRowMenu(e);
+}, true);

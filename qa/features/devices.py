@@ -2,7 +2,15 @@
 (demo "features" on 8805)."""
 
 from features.base import (
-    OVERFLOW_JS, check, dialog, filter_entries, menu_items, pick_filter, refresh_state, tip_text, wait_until,
+    OVERFLOW_JS,
+    check,
+    dialog,
+    filter_entries,
+    menu_items,
+    pick_filter,
+    refresh_state,
+    tip_text,
+    wait_until,
 )
 
 
@@ -163,7 +171,9 @@ def _action_popups(c):
     for name, label, pill, text in (("Garden plug", "Websocket debug log", "Not supported", "no websocket debug log"),
                                     ("Garden plug", "Access point", "Not available", "Not available on Gen1"),
                                     ("Kitchen light", "Power-on action", "Not available", "no switchable output"),
-                                    ("Terrace", "Access point", "Not supported", "not supported")):
+                                    ("Terrace", "Access point", "Not supported", "not supported"),
+                                    # firmware 2.0+: Bluetooth switched by the Shelly itself, no switch
+                                    ("Attic fan", "Bluetooth", "Automatic", "has no Bluetooth switch")):
         t, strip, body, _buttons = _popup(f, icon_of(name, label))
         check(f"{case}: note of {label} ({name}) with status strip", t == label and strip and strip["pill"] == pill and text in body,
               f"{t} {strip} {body[:120]}")
@@ -203,6 +213,11 @@ def _access_point_form(c, body):
     case, f, page, out = c.case, c.f, c.page, c.out
     save = f.locator("#dlg-btns button").last
     ssid = f.locator("#dlg-body .field input[type=text]").first
+    # The tick shows the real state: the access point is off, so it opens unticked, fields hidden
+    tick = f.locator("#dlg-body label", has_text="Access point on").locator("input")
+    check(f"{case}: access point form opens unticked while off", not tick.is_checked() and ssid.is_hidden())
+    tick.check()
+    body = f.locator("#dlg-body").inner_text()
     check(f"{case}: access point form with its sections", all(x in body for x in ("Network name (SSID)", "Protect with a password",
           "Open – no password", "Range extender")) and ssid.input_value() == "ShellyPlus1-A8032AB636EC", body[:300])
     check(f"{case}: access point: Save needs a password", save.is_disabled())
@@ -405,6 +420,49 @@ def _columns(c):
     f.locator("#cols-devices .sort-item", has_text="Reset columns").click()
     check(f"{case}: Reset columns – column back, no dot", f.locator("#dev-cards th.c-gen").first.is_visible() and not dot())
     page.keyboard.press("Escape")
+    _narrow_table(c)
+
+
+SCROLL_JS = """() => { const s = document.querySelector('#dev-cards .dev-scroll'), r = e => e.getBoundingClientRect();
+  return {wide: matchMedia('(min-width:701px)').matches, client: s.clientWidth, scroll: s.scrollWidth, left: s.scrollLeft,
+    name: Math.round(r(s.querySelector('th.c-device')).width), overflow: getComputedStyle(s).overflowX}; }"""
+
+
+def _narrow_table(c):
+    """Narrow window (issue #20): the table keeps its column widths plus 220 px for the name and
+    scrolls sideways inside the card; a new rendering keeps the scroll position."""
+    case, f, page = c.case, c.f, c.page
+    size = page.viewport_size
+    wide = f.evaluate(SCROLL_JS)
+    check(f"{case}: wide window – the device table does not scroll", wide["scroll"] <= wide["client"], str(wide))
+    page.set_viewport_size({"width": 860, "height": size["height"]})
+    narrow = f.evaluate(SCROLL_JS)
+    if narrow["wide"]:   # embedded in a narrow frame the phone tiles may apply: nothing to scroll then
+        check(f"{case}: narrow window – the table scrolls sideways, the name keeps 220 px",
+              narrow["overflow"] == "auto" and narrow["scroll"] > narrow["client"] and narrow["name"] == 220, str(narrow))
+        f.evaluate("() => { document.querySelector('#dev-cards .dev-scroll').scrollLeft = 120; }")
+        btn = f.locator('#view-devices .tb-extra .tool-btn[aria-label="Columns"]')
+        btn.click()
+        f.locator('#cols-devices .sort-item[data-col="ntp"]').click()
+        more = f.evaluate(SCROLL_JS)
+        check(f"{case}: narrow window – an added column widens the table, the scroll position stays",
+              more["scroll"] > narrow["scroll"] and more["left"] == 120 and more["name"] == 220, str(more))
+        f.locator("#cols-devices .sort-item", has_text="Reset columns").click()
+        page.keyboard.press("Escape")
+        # Scrolled to the menu column, the row menu stays open through a new rendering
+        f.evaluate("() => { const s = document.querySelector('#dev-cards .dev-scroll'); s.scrollLeft = s.scrollWidth; }")
+        page.wait_for_timeout(300)   # the scroll event passes before the menu opens
+        f.locator("#dev-cards .card[data-section] td.c-menu button").first.click()
+        f.wait_for_selector("#rowmenu button")
+        before = f.evaluate(SCROLL_JS)["left"]
+        # A new rendering without a click (that would close the menu): the search field's input event
+        f.evaluate("() => document.getElementById('dev-search').dispatchEvent(new Event('input'))")
+        page.wait_for_timeout(300)
+        after = f.evaluate(SCROLL_JS)
+        check(f"{case}: narrow window – a new rendering keeps the sideways position and the open row menu",
+              before > 0 and after["left"] == before and f.locator("#rowmenu").is_visible(), f"{before} {after}")
+        page.keyboard.press("Escape")
+    page.set_viewport_size(size)
 
 
 def _sections(c):
@@ -608,8 +666,9 @@ STEPS = [
      "attempts": None, "rssi": None},
     {"step": "precheck", "n": 3, "of": 6, "seconds": 24, "usual": 5, "late": True, "give_up": 60, "attempt": 3,
      "attempts": 5, "rssi": -84},
-    {"step": "install", "n": 4, "of": 6, "seconds": 3, "usual": 30, "late": False, "give_up": 60, "attempt": None,
-     "attempts": None, "rssi": -62},
+    # Second pass of a two-step update: "Installing again …", the progress of the first pass ignored
+    {"step": "install", "n": 4, "of": 6, "seconds": 40, "usual": 150, "late": False, "give_up": 180, "attempt": None,
+     "attempts": None, "rssi": None, "second_pass": True},
     {"step": "verify", "n": 6, "of": 6, "seconds": 34, "usual": 30, "late": True, "give_up": 90, "attempt": None,
      "attempts": None, "rssi": None},
 ]
@@ -618,7 +677,8 @@ STEPS = [
 def _install_steps(c):
     """Status pill of a running installation: the step as text, blue with a spinner,
     yellow while it takes longer than usual; the tooltip (phones: the device details)
-    explains the step, the time, the limit, the Wi-Fi signal and the versions."""
+    explains the step, the time, the limit, the Wi-Fi signal and the versions. The second pass of
+    a two-step update reads "Installing again …" without a percentage and adds its line."""
     case, f, page, out, width = c.case, c.f, c.page, c.out, c.width
     names = []
 
@@ -640,7 +700,7 @@ def _install_steps(c):
     # The demo has three ready devices: the first three steps are shown
     texts = [p[0] for p in pills.values()]
     check(f"{case}: install steps – pill texts", len(texts) >= 3
-          and texts == ["Backup …", "Waiting for device …", "Installing 42 %", "Verifying …"][:len(texts)], str(pills))
+          and texts == ["Backup …", "Waiting for device …", "Installing again …", "Verifying …"][:len(texts)], str(pills))
     late = [("p-late" in p[1]) for p in pills.values()]
     check(f"{case}: install steps – yellow only when late, spinner", late == [False, True, False, True][:len(late)]
           and all("p-step" in p[1] and p[2] == 1 for p in pills.values()), str(pills))
@@ -660,6 +720,17 @@ def _install_steps(c):
             "No answer for 24 s – longer than expected (usually under 5 s)",
             "Attempt 3 of 5 · the app gives up after 60 s", "Wi-Fi signal at the start: −84 dBm (weak)", "Target: ")), tip)
         page.screenshot(path=out / f"{case}-install-steps-tip.png")
+        page.mouse.move(0, 0)
+        f.locator("#dev-cards tr", has_text=names[2]).first.locator(".status-cell .pill").hover()
+        wait_until(lambda: "two-step" in (tip_text(f) or ""))
+        tip = tip_text(f) or ""
+        lines = tip.split("\n")
+        check(f"{case}: install steps – second pass lines in order", len(lines) >= 5 and lines[:2] == [
+            "Step 4 of 6: the Shelly installs the update a second time (two-step update)",
+            "Running for 40 s (usually under 150 s)"]
+            and lines[2].startswith("Two-step update: the Shelly restarted on ")
+            and lines[2].endswith(" and installs the update again. Do not switch it off.")
+            and lines[3].startswith("Installed: ") and lines[4].startswith("Target: "), tip)
         page.mouse.move(0, 0)
     else:
         waiting.click()

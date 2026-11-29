@@ -476,6 +476,17 @@ async def test_bluetooth_leaves_out_devices_without_the_switch(mgr, net, actions
     assert run["left_out"] == [{"device": "Kitchen", "reason": "no Bluetooth switch"}]
 
 
+async def test_bluetooth_leaves_out_devices_with_automatic_bluetooth(mgr, net, actions):
+    """Firmware 2.0+ switches Bluetooth itself: the run leaves the device out and says why."""
+    await mgr.scan()
+    mgr.devices[A]["ble"] = "auto"
+    item = mgr.create_schedule(schedule_data(action="ble_on", devices=[A]), "alice")
+    await run_jobs(mgr, item["next"])
+    run = mgr.events.entries[-1]
+    assert run["left_out"] == [{"device": "Kitchen", "reason": "Bluetooth automatic (firmware 2.0+, no switch)"}]
+    assert actions["write"] == []
+
+
 async def test_missed_run_and_waiting_for_running_work(mgr, net, actions, monkeypatch):
     """Missed by the app: logged as missed only. Due while an installation runs: waits
     up to RUN_WAIT_S, then missed."""
@@ -620,7 +631,8 @@ async def test_http_schedules_crud_and_run_now(client, mgr, net, actions):
     changed = mgr.events.entries[-1]
     assert changed["event"] == "changed" and "Switched off" in changed["changes"]
     assert (await client.post("/api/schedules/ffffffffffff", json=schedule_data(), headers=hdr)).status == 404
-    assert (await client.post(f"/api/schedules/{sid}/run", json={}, headers=hdr)).status == 400
+    r = await client.post(f"/api/schedules/{sid}/run", json={}, headers=hdr)
+    assert r.status == 400 and await r.text() == "Confirmation incomplete"
     mgr.reserve_check("all")
     assert (await client.post(f"/api/schedules/{sid}/run", json={"confirm": True}, headers=hdr)).status == 409
     mgr.progress = None
@@ -629,7 +641,8 @@ async def test_http_schedules_crud_and_run_now(client, mgr, net, actions):
     for _ in range(20):
         await asyncio.sleep(0)
     assert mgr.events.entries[-1]["event"] == "run" and len(actions["restart"]) == 3
-    assert (await client.post(f"/api/schedules/{sid}/delete", json={}, headers=hdr)).status == 400
+    r = await client.post(f"/api/schedules/{sid}/delete", json={}, headers=hdr)
+    assert r.status == 400 and await r.text() == "Confirmation incomplete"
     assert (await client.post(f"/api/schedules/{sid}/delete", json={"confirm": True}, headers=hdr)).status == 200
     assert mgr.schedules == [] and mgr.events.entries[-1]["event"] == "deleted"
 
