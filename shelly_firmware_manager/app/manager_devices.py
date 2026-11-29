@@ -13,6 +13,7 @@ from typing import Any
 
 import aiohttp
 import shelly
+from credentials import MAX_GEN1_PASSWORD, max_password, validate_password
 from manager_core import (
     ACTIVITY_RELOADING,
     BATTERY_FROM_DEVICE,
@@ -54,6 +55,8 @@ BULK_TEXTS = {
     BULK_UNPROTECTED: "Not password protected",
     BULK_UNSTORED: "Store the current password first",
 }
+# Refusal of a password for several devices that include a Gen1 device (the text of the dialog's own check)
+GEN1_TOO_LONG = "Gen1 devices accept 1–50 characters – choose a shorter password or leave the Gen1 devices out."
 
 # Settings returned after a change (the device dialogs show what the device stored)
 SETTINGS_ANSWER = (
@@ -460,7 +463,9 @@ class DeviceSettings(Transfers):
         credential. Exception: a Gen2+ Shelly.SetAuth refused at sign-in (wrong stored
         password, or the device blocks sign-ins) was not executed and is not verified –
         each further signed request would count as one more failed attempt on the
-        device. Results are logged – never the password or hash."""
+        device. Results are logged – never the password or hash. A password longer than
+        the generation accepts (Gen1: 50 characters) is refused before the device is
+        contacted."""
         if mode not in PASSWORD_MODES:
             raise ValueError("Unknown password action")
         if confirm is not True:
@@ -478,6 +483,8 @@ class DeviceSettings(Transfers):
                 self.events.add("password", device=name, action="forgotten", user=user)
             return {"protected": dev.get("auth_enabled")}
         gen, origin, realm = dev["gen"], dev["origin"], dev.get("shelly_id")
+        if mode in ("store", "enable", "change"):
+            validate_password(password, max_password(gen))  # refused before the device is contacted
         # A full check leaves the device listed meanwhile (second registry entry, issue #19)
         self.password_actions[device_id] = self.password_actions.get(device_id, 0) + 1
         try:
@@ -551,7 +558,8 @@ class DeviceSettings(Transfers):
         max_parallel_installs; a failure on one device does not stop the others,
         devices the action does not fit or that are busy are skipped.
         Returns one result per device: {"id", "name", "result": ok|error|skipped,
-        "action", "message"}."""
+        "action", "message"}. A password longer than 50 characters is refused as a whole
+        while a chosen device is Gen1 (as the dialog checks it)."""
         if mode not in BULK_MODES:
             raise ValueError("Unknown password action")
         if confirm is not True:
@@ -567,6 +575,8 @@ class DeviceSettings(Transfers):
         if not all(isinstance(i, str) and i in self.devices for i in device_ids):
             raise ValueError("Unknown device in the selection")
         ids = list(dict.fromkeys(device_ids))
+        if len(password) > MAX_GEN1_PASSWORD and any(self.devices[i].get("gen") == 1 for i in ids):
+            raise ValueError(GEN1_TOO_LONG)
         slots = asyncio.Semaphore(int(self.options.get("max_parallel_installs", 5)))
 
         async def one(device_id: str) -> dict[str, Any]:

@@ -5,6 +5,30 @@
 Release candidate. The device list shows why an action is not possible right now, and
 the Security strip names devices whose state is unknown.
 
+Changes in rc2
+
+Changed
+- Check now, Run now of a schedule, Back up now of the Backups tab and Try again in the
+  device details are greyed out with the reason while something blocks them.
+- Install at: the form refuses a time in the past or more than 7 days ahead with a red
+  line; a device removed from Home Assistant cannot be scheduled.
+- Security strip: devices never read, not reachable at their last check or ignored also
+  count under "Unknown".
+- Header: the tooltip of the check cycle says "due since" while an automatic check waits
+  for its start.
+- The refusals while other work runs (installation, check, reload, restore, restart,
+  store import, backup run, schedule run) are translated.
+
+Fixed
+- Restart from the device row: a full check waits for the end of the restart instead of
+  clearing "Restarting"; a single check is refused meanwhile.
+- A scheduled installation due during a restore or a restart from the app waits for its
+  end instead of failing.
+- A stored version offered without the answer of the Shelly server is no longer offered
+  after a check that could not reach the device, and blocks a downgrade of that device.
+- Device password: a Gen1 password longer than 50 characters is refused before the device
+  is contacted.
+
 Changes in rc1
 
 Changed

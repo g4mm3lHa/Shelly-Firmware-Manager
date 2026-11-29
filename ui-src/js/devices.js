@@ -29,8 +29,8 @@ const asleep = d => d.status === "asleep";
 // installation kept in the updates card until the next full check or a check of the
 // device), retry (a failed installation, or a stored version offered while the Shelly
 // update server could not be asked, keeps its file: "Install" offers it again) and the
-// blocker codes install_blocker, edit_blocker, menu_blocker and downgrade_blocker
-// (null: possible; see blockerText).
+// blocker codes install_blocker, edit_blocker, menu_blocker, downgrade_blocker,
+// plan_blocker and probe_blocker (null: possible; see blockerText).
 const justUpdated = d => d.status_shown === "updated";
 // A running downgrade is no offered update: the device stays in its section, the row
 // shows "installed → target" with the tag "Downgrade"
@@ -39,14 +39,19 @@ const downgrading = d => d.status_shown === "downgrading";
 const shownStatus = d => downgrading(d) ? "installing" : d.status_shown;
 /** True while the provided update of the device can be installed now (Install, selection). */
 export const installable = d => !!d && !d.install_blocker;
-// Texts of the blocker codes of the server (the reason of a greyed-out control)
+// Texts of the blocker codes of the server (the reason of a greyed-out control, also of Check now, Run now,
+// Back up now and Try again)
 const BLOCKER_TEXTS = {installing: () => t("Installation is running"), checking: () => t("Device is being checked"),
   reloading: () => t("Device info is being reloaded"), restoring: () => t("A backup is being restored"),
   restarting: () => t("The Shelly is restarting"), not_checked: () => t("Device has not been checked successfully yet"),
   scanning: () => t("Check in progress"), schedule_running: s => t("Schedule “{name}” is running", {name: s.schedule_running}),
   download_base: s => (s.download_base && s.download_base.message) || t("Download base URL is not set"), ignored: () => t("Device is ignored"),
   gen1_disabled: () => t("Gen1 updates are disabled in the settings"), not_provided: () => t("Not provided for this device anymore"),
-  planned: (s, d) => t("Install at {time}", {time: d.planned ? d.planned.at_text : "–"})};
+  planned: (s, d) => t("Install at {time}", {time: d.planned ? d.planned.at_text : "–"}),
+  removed: () => t("“Install at” is not possible: the device was removed from Home Assistant"),
+  store_fallback: () => t("A stored version is offered without the answer of the Shelly update server – check the device again first"),
+  first_start: () => t("Not before the first-start question is answered (import a firmware store or skip it)"),
+  store_import: () => t("Store import in progress"), backup_running: () => t("A backup run is in progress")};
 /** Text of a blocker code of the server ("" for none). */
 export function blockerText(code, d, s = ui.state || {}) {
   if (!code) return "";
@@ -329,9 +334,11 @@ function actionStrip(d, labeled) {
 /** Ignored devices: additional yellow marker next to the status, no function. */
 const ignoredPill = d => d.ignored ? el("span", t("Ignored"), "pill p-ignored") : null;
 // Tooltip of the "Removed" marker: still reachable at the last address or not (unknown
-// until the device was tried there)
+// until the device was tried there); the reachable one names what the server refuses for a
+// removed device (backup, ignore, Install at)
 const REMOVED_TIPS = {
-  true: t("Removed from Home Assistant / the Shelly integration, but still reachable at its last address. All actions stay available; “Check now” only tests whether it still answers."),
+  true: t("Removed from Home Assistant / the Shelly integration, but still reachable at its last address.") + " " +
+    t("It is not backed up any more, cannot be ignored and “Install at” is not possible. “Check now” only tests whether it still answers."),
   false: t("Removed from Home Assistant / the Shelly integration and no longer reachable. “Check now” only tests whether it answers again."),
   null: t("Removed from Home Assistant / the Shelly integration. “Check now” only tests whether it still answers.")};
 /** Removed devices: yellow marker next to the status (like "Ignored"), tooltip also on touch. */
@@ -838,13 +845,20 @@ function openRowMenu(d, anchor) {
     if (later && later !== blocked) items.push(el("div", t("Not available – {reason}", {reason: later}), "menu-hint"));
     add(t("Cancel scheduled installation"), () => cancelPlan(d), true);
   }
+  // "Install at" of the installation dialog is not offered for this device: the reason below "Install update" (plan_blocker)
+  if (d.plan_blocker && installable(d)) items.push(el("div", blockerText(d.plan_blocker, d, s), "menu-hint"));
   // Downgrade to a stored older version – Gen2+ only, also up to date / ignored devices,
   // and only while the option "Allow downgrades" is on (else the entry is not shown).
   // Disabled (no dialog) while no older version is stored or something blocks it; a
-  // scheduled installation blocks it like "Install": disabled with the hint below it
+  // scheduled installation blocks it like "Install", a stored version offered without the
+  // update server's answer until the next check: disabled with the hint below it
   if (d.gen >= 2 && s.allow_downgrade && d.planned) {
     add(t("Downgrade"), () => {}, false); items.push(el("div", t("Cancel the scheduled installation first"), "menu-hint"));
-  } else if (d.gen >= 2 && s.allow_downgrade) add(t("Downgrade"), () => openDowngrade(d), !d.downgrade_blocker && d.downgrades > 0);
+  } else if (d.gen >= 2 && s.allow_downgrade) {
+    add(t("Downgrade"), () => openDowngrade(d), !d.downgrade_blocker && d.downgrades > 0);
+    // A stored version offered without the update server's answer: the next check decides first
+    if (d.downgrade_blocker === "store_fallback") items.push(el("div", blockerText(d.downgrade_blocker, d, s), "menu-hint"));
+  }
   // Group 2: the device itself
   items.push(el("hr"));
   add(t("Device details"), () => showStatus(d), true);

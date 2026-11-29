@@ -390,7 +390,8 @@ if scenario == "public":  # an installation started before (device progress show
 if scenario == "busy":
     ids = list(m.devices)
     m.progress = {"kind": "all", "total": 25, "done": 18, "errors": 2, "phase": "devices"}
-    m.activity.update({ids[18]: "checking", ids[19]: "downloading", ids[17]: "server", ids[16]: "restarting"})
+    m.activity.update({ids[18]: "checking", ids[19]: "downloading", ids[17]: "server"})
+    m.restarting[ids[16]] = asyncio.Event()
     m.activity.update(dict.fromkeys(ids[20:], "waiting"))
 
 if diagnosis:

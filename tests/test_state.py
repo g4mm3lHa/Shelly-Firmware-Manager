@@ -81,6 +81,16 @@ def test_no_shared_password_fallback(tmp_path):
     assert creds.auth_for(A, 2) is None and creds.auth_for(A, 1) is None
 
 
+def test_password_length_per_generation():
+    """A Gen1 Shelly takes at most 50 characters, Gen2+ up to 128."""
+    assert Credentials.candidate(1, None, "x" * 50).password == "x" * 50
+    with pytest.raises(ValueError, match="1–50 characters"):
+        Credentials.candidate(1, None, "x" * 51)
+    assert Credentials.candidate(2, "shellyplus1-aa", "x" * 128).realm == "shellyplus1-aa"
+    with pytest.raises(ValueError, match="1–128 characters"):
+        Credentials.candidate(2, "shellyplus1-aa", "x" * 129)
+
+
 def test_log_limit_trims_once_and_keeps_limit(tmp_path):
     """Initial trim to the newest 1000; a configured 3000 survives a restart."""
     path = tmp_path / "events.json"

@@ -46,6 +46,17 @@ def test_catch_up_collapses_and_keeps_cadence():
     assert schedule.status(state | {"last_date": None}, ts("2026-11-06T12:00:00+01:00"), BERLIN)[0] is None
 
 
+def test_next_run_names_the_due_time_while_a_check_is_due():
+    """While a check is due the next run is the time of its due date, the same at every call (stable state);
+    after the attempt it is the following date."""
+    state = {"days": 7, "time": "02:45", "anchor": "2026-11-07", "last_date": None}
+    now = ts("2026-11-29T12:00:00+01:00")
+    assert schedule.next_run(state, now, BERLIN) == ts("2026-11-28T02:45:00+01:00")
+    assert schedule.next_run(state, now + 90, BERLIN) == ts("2026-11-28T02:45:00+01:00")
+    state["last_date"] = "2026-11-28"
+    assert schedule.next_run(state, now, BERLIN) == ts("2026-12-05T02:45:00+01:00")
+
+
 def test_dst_gap_runs_at_first_valid_instant():
     """2026-03-29 02:30 does not exist in Berlin: run at 03:00 CEST, next day normal."""
     assert schedule.instant(date(2026, 3, 29), "02:30", BERLIN) == ts("2026-03-29T03:00:00+02:00")

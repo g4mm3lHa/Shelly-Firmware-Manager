@@ -3,9 +3,10 @@
 // installation, "Try again" for a device that did not answer, the text for a bug ticket
 // and the comparison after an update.
 import {
-  $, api, attachTip, box, checkLine, closeModal, copyText, devUrl, el, field, fmt, guarded, icon, message, messageBody, modal, modelGen, section, t, tn,
-  toast, ui, valueList,
+  $, api, attachTip, box, checkLine, closeModal, copyText, devUrl, el, field, fmt, guarded, icon, message, messageBody, modal, modelGen, section, setTip, t,
+  tn, toast, ui, valueList,
 } from "./core.js";
+import {blockerText} from "./devices.js";
 import {lang} from "./i18n.js";
 import {load, render, showView} from "./main.js";
 import {serverText} from "./server-texts.js";
@@ -162,19 +163,39 @@ export function gettingStartedCard() {
 // and "Try again" (address, port and answer of the device, nothing stored; no automatic
 // new attempt).
 const PROBE_TITLES = {address: t("Address"), device: t("Device")};
+/** Why "Try again" is not possible for the device now ("" if it is). */
+const probeReason = d => blockerText(d.probe_blocker, d);
+/** Grey out a "Try again" button with the reason, or enable it. */
+function markProbe(button, d) {
+  const reason = probeReason(d);
+  button.disabled = !!reason; setTip(button, reason ? t("Not available – {reason}", {reason}) : "");
+}
+/** New state: every open "Try again" that is not running follows the probe_blocker of its device. */
+export function syncProbeButtons(s) {
+  for (const button of document.querySelectorAll("button[data-probe]")) {
+    const d = (s.devices || []).find(x => x.id === button.dataset.probe);
+    if (d && !button.dataset.running) markProbe(button, d);
+  }
+}
 /** Block below the head of the device details. */
 export function unreachableBlock(d) {
   const again = el("button", null, "icon-text sm"); again.type = "button"; again.append(icon("restart"), el("span", t("Try again")));
   const note = el("span", t("Checks the address, port 80 and the answer time. No automatic new attempt."), "sub");
   const result = box("ul", "prechk probe-res"); result.hidden = true;
+  // Greyed out with the reason while work runs on the device (probe_blocker of the server), kept current by
+  // syncProbeButtons on every new state; a click checks the current state again
+  again.dataset.probe = d.id; markProbe(again, d);
   again.onclick = async () => {
-    again.disabled = true; note.hidden = true; result.hidden = false;
+    const now = probeReason(((ui.state || {}).devices || []).find(x => x.id === d.id) || d);
+    if (now) { result.hidden = false; result.replaceChildren(checkLine("err", t("Try again"), t("Not available – {reason}", {reason: now}))); return; }
+    again.disabled = true; again.dataset.running = "1"; note.hidden = true; result.hidden = false;
     result.replaceChildren(checkLine("run", PROBE_TITLES.address, t("Asking Home Assistant …")), checkLine("wait", t("Port"), null), checkLine("wait", PROBE_TITLES.device, null));
     try {
       const r = await api(`${devUrl(d)}/probe`, {});
       result.replaceChildren(probeLine("address", r.address), probeLine("port", r.port), probeLine("device", r.device));
     } catch (e) { result.replaceChildren(checkLine("err", t("Try again"), e.message)); }
-    again.disabled = false;
+    delete again.dataset.running;
+    markProbe(again, ((ui.state || {}).devices || []).find(x => x.id === d.id) || d);
   };
   return box("div", "unreach", el("p", t("The device did not answer. Home Assistant may still show it as available.")),
     el("div", t("Common causes"), "unreach-title"),

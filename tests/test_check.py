@@ -118,12 +118,39 @@ async def test_battery_device_not_reachable_is_asleep(mgr, net):
     assert mgr.devices[B]["status"] == manager_core.STATUS_ERROR
 
 
-def test_asleep_device_keeps_store_fallback_file():
-    """A stored version offered for a manual installation stays held while the battery
-    device sleeps, like after any failed check."""
-    dev = {"file": "x.zip", "status": manager_core.STATUS_ASLEEP, "store_fallback": True}
-    assert manager_core.holds_file(dev)
-    assert not manager_core.holds_file({**dev, "store_fallback": False})
+@pytest.mark.parametrize("failure", ["unreachable", "asleep", "address"])
+async def test_failed_check_drops_the_store_fallback(mgr, net, monkeypatch, failure):
+    """A stored version offered without the server's answer ends with the next check: a
+    check that fails before the server is asked (an error answer, a battery device asleep,
+    no usable address) leaves the device without an offer, showing its error – no Install,
+    no approval; the stored file stays."""
+    name, sha = store(mgr, "Plus1", "1.6.0")
+    net.offer_error = shelly.ShellyError("408, 'Request Timeout'")
+    if failure == "asleep":
+        net.battery.add(B)
+    await mgr.scan()  # B: 1.5.0, stored 1.6.0 offered for a manual installation
+    dev = mgr.devices[B]
+    assert dev["store_fallback"] is True and mgr.approval_matches(B, sha)
+    if failure == "unreachable":
+        net.unreachable.add(B)
+    elif failure == "asleep":
+        net.asleep.add(B)
+    else:
+
+        async def no_address(_url):
+            raise shelly_net.AddressError(shelly_net.ADDRESS_UNRESOLVED, "Host name hall.local could not be resolved")
+
+        monkeypatch.setattr(shelly_net, "resolve_device_origin", no_address)
+    await mgr.check_device(B)
+    expected = manager_core.STATUS_ASLEEP if failure == "asleep" else manager_core.STATUS_ERROR
+    assert dev["status"] == expected and "store_fallback" not in dev
+    assert (dev["file"], dev["sha256"], dev["offer_version"], dev["offer_source"]) == (None, None, None, None)
+    assert not manager_core.holds_file(dev) and not mgr.approval_matches(B, sha)
+    view = next(d for d in mgr.public_state()["devices"] if d["id"] == B)
+    assert view["install_blocker"] == manager_core.BLOCK_NOT_PROVIDED and view["retry"] is False
+    asleep = failure == "asleep"
+    assert view["section"] == (manager_core.SECTION_ASLEEP if asleep else manager_core.SECTION_ATTENTION)
+    assert name in mgr.firmware  # the stored file itself stays
 
 
 async def test_single_check_of_a_removed_device(mgr, net):
@@ -205,6 +232,54 @@ async def test_cancel_clears_activity(mgr, net):
     with pytest.raises(asyncio.CancelledError):
         await task
     assert mgr.activity == {} and mgr.progress is None and not mgr.checking
+
+
+async def test_full_check_waits_for_a_restart_from_the_app(mgr, net):
+    """A device restarted from the app is checked by the full check only once the restart
+    ended (the row keeps "Restarting" meanwhile); its single check is refused until then."""
+    await mgr.scan()
+    mgr.restarting[A] = asyncio.Event()
+    with pytest.raises(ShellyError, match="restarting"):
+        mgr.reserve_check("device", A)
+    mgr.devices[A].pop("last_check")
+    scan = asyncio.create_task(mgr.scan())
+    await asyncio.sleep(0.2)  # the other devices are checked meanwhile
+    assert not scan.done() and "last_check" not in mgr.devices[A] and "last_check" in mgr.devices[B]
+    assert next(d for d in mgr.public_state()["devices"] if d["id"] == A)["activity"] == "restarting"
+    mgr.restarting.pop(A).set()
+    await scan
+    assert "last_check" in mgr.devices[A]
+
+
+async def test_full_check_waits_for_a_restart_started_while_the_device_waits(mgr, net, monkeypatch):
+    """A restart from the row of a device still waiting for its turn in the full check: the
+    check reaches it only after the restart ended, the others go on meanwhile."""
+    monkeypatch.setattr(manager_checks, "CHECK_PARALLEL", 1)
+    await mgr.scan()
+    for dev in mgr.devices.values():
+        dev.pop("last_check", None)
+    net.gate = asyncio.Event()
+    scan = asyncio.create_task(mgr.scan())
+    await asyncio.sleep(0.05)  # C (checked first, by name) holds the only slot, B and A wait for it
+    assert mgr.activity.get(C) == manager_core.ACTIVITY_CHECKING
+    assert mgr.activity.get(B) == manager_core.ACTIVITY_WAITING and mgr.edit_blocker(B) is None
+    mgr.restarting[B] = asyncio.Event()  # restarted from its row meanwhile
+    net.gate.set()
+    await asyncio.sleep(0.2)  # B gives the slot back: A is checked meanwhile
+    assert not scan.done() and "last_check" not in mgr.devices[B] and "last_check" in mgr.devices[A]
+    mgr.restarting.pop(B).set()
+    await scan
+    assert "last_check" in mgr.devices[B]
+
+
+async def test_check_goes_on_when_a_restart_never_ends(mgr, net, monkeypatch):
+    """A restart whose end is never reported holds the check back at most RESTART_END_S."""
+    monkeypatch.setattr(manager_core, "RESTART_END_S", 0.01)
+    await mgr.scan()
+    mgr.restarting[A] = asyncio.Event()
+    mgr.devices[A].pop("last_check")
+    await asyncio.wait_for(mgr.scan(), 2)
+    assert "last_check" in mgr.devices[A]
 
 
 async def test_cancel_during_download_leaves_no_file(mgr, net):

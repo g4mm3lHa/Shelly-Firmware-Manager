@@ -5,6 +5,7 @@ import {
 } from "./core.js";
 import {load} from "./main.js";
 import {connectionCheckLine} from "./diagnosis.js";
+import {blockerText} from "./devices.js";
 
 // ---------------------------------------------------------------- Installation
 /** Changelog versions as nodes: category tags, security highlighted, model entries marked. */
@@ -144,15 +145,25 @@ const BETA_WARNING = t("Beta firmware: a pre-release version of Shelly for testi
 // "Install at": once, at most 7 days ahead, in the time zone of Home Assistant
 const PLAN_DAYS = 7;
 const isoDay = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-/** "YYYY-MM-DD" of a time (ms) in the time zone of Home Assistant – the server checks the
- *  chosen date there; the browser's own date if the zone is unknown to the browser. */
-function haDay(ms) {
+/** "YYYY-MM-DDTHH:MM" of a time (ms) in the time zone of Home Assistant – the form of "Install at" the server
+ *  checks there; the browser's own time if the zone is unknown to the browser. */
+function haStamp(ms) {
   const zone = ui.state && ui.state.schedule ? ui.state.schedule.timezone : undefined;
   try {
-    const parts = new Intl.DateTimeFormat("en-US", {timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit"}).formatToParts(new Date(ms));
+    const parts = new Intl.DateTimeFormat("en-US", {timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit",
+      hour: "2-digit", minute: "2-digit", hourCycle: "h23"}).formatToParts(new Date(ms));
     const part = type => (parts.find(x => x.type === type) || {}).value;
-    return `${part("year")}-${part("month")}-${part("day")}`;
-  } catch (e) { return isoDay(new Date(ms)); }
+    return `${part("year")}-${part("month")}-${part("day")}T${part("hour")}:${part("minute")}`;
+  } catch (e) { const d = new Date(ms); return `${isoDay(d)}T${pad(d.getHours())}:${pad(d.getMinutes())}`; }
+}
+/** "YYYY-MM-DD" of a time (ms) in the time zone of Home Assistant. */
+const haDay = ms => haStamp(ms).slice(0, 10);
+/** Why the server refuses an "Install at" time "YYYY-MM-DDTHH:MM" ("" if it takes it): it must lie after now and
+ *  at most PLAN_DAYS ahead, both in the time zone of Home Assistant (the texts of the server). */
+function planWindow(when) {
+  const now = Date.now();
+  if (when <= haStamp(now)) return t("Install at: choose a time in the future");
+  return when > haStamp(now + PLAN_DAYS * 86400000) ? t("Install at: at most 7 days ahead") : "";
 }
 /** Confirmation dialog: one device with all details, several as an overview; approval
  *  bound to the SHA-256. Section "Start" (above the changelog): now, or "Install at" a
@@ -212,9 +223,17 @@ export function openInstall(devs) {
   const day = input("date", {min: haDay(today), max: haDay(today + PLAN_DAYS * 86400000), value: haDay(today + 86400000)});
   const clock = input("time", {value: "03:00"});
   day.setAttribute("aria-label", t("Date")); clock.setAttribute("aria-label", t("Time"));
+  // "Install at" is not offered while the server names a reason for a device (plan_blocker); the reason stands below the fields
+  const unplannable = devs.filter(d => d.plan_blocker);
+  at.disabled = unplannable.length > 0;
+  const planNote = unplannable.length ? el("p", unplannable.map(d => (devs.length === 1 ? "" : `${d.name}: `) + blockerText(d.plan_blocker, d))
+    .join(" "), "hint pc-sub") : null;
   const atHint = el("p", tn(devs.length, "Your approval is stored for this file (SHA-256).", "Your approval is stored for these files (SHA-256).") + " " +
     t("At that time (time zone of Home Assistant) the app installs without asking again – only if the device still runs the version shown here and the file is still provided. Otherwise nothing is installed and the log names the reason. You can cancel it in the Schedules tab or the device menu."), "hint pc-sub");
-  content.push(section(t("Start"), box("div", "modes inst-start", nowLabel, atLabel, box("div", "sub-check inst-when", day, clock)), atHint), ...changelogs);
+  // The time is outside the window the server takes (red line under the fields, the server's texts)
+  const windowLine = el("p", "", "bad"); windowLine.hidden = true; windowLine.setAttribute("role", "alert");
+  content.push(section(t("Start"), box("div", "modes inst-start", nowLabel, atLabel, box("div", "sub-check inst-when", day, clock)),
+    planNote, atHint, windowLine), ...changelogs);
   const [betaAck, betaLabel] = checkbox(t("I understand that beta firmware is a pre-release and may contain bugs."), false, "beta-ack");
   if (betas.length) content.push(betaLabel);
   const restartHint = el("p", "", "hint"); content.push(restartHint);
@@ -238,8 +257,11 @@ export function openInstall(devs) {
     }}], "chip");
   const go = $("dlg-btns").lastChild;
   const sync = () => {
-    go.disabled = (unverified.length > 0 && !ack.checked) || (betas.length > 0 && !betaAck.checked) || (at.checked && !(day.value && clock.value));
+    const outside = at.checked && day.value && clock.value ? planWindow(`${day.value}T${clock.value}`) : "";
+    go.disabled = (unverified.length > 0 && !ack.checked) || (betas.length > 0 && !betaAck.checked) ||
+      (at.checked && !(day.value && clock.value)) || !!outside;
     atHint.hidden = !at.checked; day.disabled = clock.disabled = !at.checked;
+    windowLine.textContent = outside; windowLine.hidden = !outside;
     go.textContent = at.checked ? t("Approve & schedule") : retry && restart.checked ? t("Restart & install") : t("Approve installation");
     restartHint.textContent = at.checked ? tn(devs.length, "The device restarts during the installation – at the chosen time.", "The devices restart during the installation – at the chosen time.")
       : tn(devs.length, "The device restarts during the installation.", "The devices restart during the installation.");

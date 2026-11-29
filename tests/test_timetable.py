@@ -257,6 +257,40 @@ async def test_waiting_plan_lapses_or_is_cancelled(mgr, net, updating, monkeypat
     assert mgr.devices[A]["version"] == "1.4.0" and mgr.events.entries[-1]["event"] == "plan_cancelled"
 
 
+@pytest.mark.parametrize("work", ["restoring", "restarting"])
+async def test_plan_waits_for_a_restore_or_a_restart_then_installs(mgr, net, updating, monkeypatch, work):
+    """Due while a backup is restored to the device or the device restarts from the app: the
+    plan stays planned and installs once that work ended."""
+    monkeypatch.setattr(manager_schedules, "RUN_WAIT_POLL_S", 0.01)
+    await mgr.scan()
+    at = mgr.plan_install(A, mgr.devices[A]["sha256"], soon(), "alice")
+    if work == "restoring":
+        mgr.restoring.add(A)
+    else:
+        mgr.restarting[A] = asyncio.Event()
+    mgr.start_due(at)
+    await asyncio.sleep(0.03)
+    assert mgr.devices[A].get("planned") and mgr.devices[A]["version"] == "1.4.0"
+    mgr.restoring.discard(A)
+    mgr.restarting.pop(A, None)
+    await asyncio.gather(*list(mgr._timetable_tasks))
+    assert mgr.devices[A]["version"] == "1.5.0" and "planned" not in mgr.devices[A]
+
+
+async def test_plan_lapses_after_waiting_for_a_restore(mgr, net, updating, monkeypatch):
+    """A restore that is still running after RUN_WAIT_S lets the plan lapse with the reason, nothing installed."""
+    monkeypatch.setattr(manager_schedules, "RUN_WAIT_S", 0.05)
+    monkeypatch.setattr(manager_schedules, "RUN_WAIT_POLL_S", 0.01)
+    await mgr.scan()
+    at = mgr.plan_install(A, mgr.devices[A]["sha256"], soon(), "alice")
+    mgr.restoring.add(A)
+    await run_jobs(mgr, at)
+    entry = mgr.events.entries[-1]
+    assert entry["event"] == "plan_lapsed"
+    assert entry["detail"].startswith("a backup was being restored to the device for more than")
+    assert mgr.devices[A]["version"] == "1.4.0" and "planned" not in mgr.devices[A]
+
+
 async def test_plan_lapses_when_the_device_changed(mgr, net, updating):
     """Another version on the device at the time: nothing is installed, the plan
     lapses with the reason (log warning and notification)."""
@@ -343,6 +377,22 @@ async def test_plan_refused_for_a_wrong_approval_or_time(mgr, net):
         mgr.plan_install(A, "0" * 64, soon(), "alice")
     with pytest.raises(ValueError):
         mgr.plan_install(A, mgr.devices[A]["sha256"], "2020-01-01T03:00", "alice")
+
+
+async def test_plan_refused_for_a_removed_device(client, mgr, net):
+    """A device removed from Home Assistant can be installed now but not scheduled: the state names the
+    reason (plan_blocker), plan_install and the API refuse "at" with its text, nothing is planned."""
+    await mgr.scan()
+    sha = mgr.devices[A]["sha256"]
+    mgr.devices[A]["removed"] = int(time.time())
+    view = next(d for d in mgr.public_state()["devices"] if d["id"] == A)
+    assert view["plan_blocker"] == manager_core.BLOCK_REMOVED and view["install_blocker"] is None
+    with pytest.raises(shelly.ShellyError):
+        mgr.plan_install(A, sha, soon(), "alice")
+    r = await client.post(f"/api/devices/{A}/install", json={"sha256": sha, "confirm": True, "at": soon()},
+                          headers={"X-CSRF-Token": client.csrf})
+    assert r.status == 409 and await r.text() == manager_core.BLOCKER_TEXTS[manager_core.BLOCK_REMOVED]
+    assert "planned" not in mgr.devices[A]
 
 
 async def test_http_install_at_cancel_and_install_now(client, mgr, net, monkeypatch):

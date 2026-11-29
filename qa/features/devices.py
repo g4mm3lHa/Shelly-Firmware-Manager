@@ -85,6 +85,34 @@ def _security_strip(c):
           counts and all(t["n"] and int(t["n"]) > 0 for t in counts)
           and {t["label"] for t in counts} <= {"Unprotected", "Cloud", "Access point", "Debug log", "Unknown"}, str(tiles))
     check(f"{case}: security strip – names hidden on phones only", all(t["shown"] == (c.width > 700) for t in counts), str(tiles))
+    # Stale values (state faked): an ignored and an unreachable device with the cloud on count only in "Unknown"
+    page, fake = c.page, {"stale": True}
+
+    def state(route):
+        headers = {k: v for k, v in route.request.headers.items() if k.lower() != "if-none-match"}
+        s = route.fetch(headers=headers).json()
+        for d in s["devices"]:
+            d["cloud"] = False
+            if d["name"] in ("Kitchen light", "Hall"):
+                d.update(cloud=True, settings_at=1, auth_enabled=True, settings_error=None, status="current", removed=None,
+                         ignored=fake["stale"] and d["name"] == "Hall", unreachable=fake["stale"] and d["name"] == "Kitchen light")
+        route.fulfill(json=s)
+
+    def count(label):
+        return f.evaluate("""label => { const t = [...document.querySelectorAll('.sec-strip .sec-tile')]
+          .find(t => t.querySelector('.sec-label').textContent === label && !t.classList.contains('zero'));
+          return t ? Number(t.querySelector('.sec-n').textContent) : 0; }""", label)
+
+    page.route("**/api/state", state)
+    refresh_state(page, f)
+    stale = (count("Cloud"), count("Unknown"))
+    fake["stale"] = False
+    refresh_state(page, f)
+    known = (count("Cloud"), count("Unknown"))
+    check(f"{case}: security strip – ignored and unreachable devices count only in Unknown",
+          stale[0] == 0 and known[0] == 2 and stale[1] == known[1] + 2, f"stale {stale}, known {known}")
+    page.unroute("**/api/state")
+    refresh_state(page, f)
 
 
 def _popup(f, opener):
@@ -512,7 +540,8 @@ def _sections(c):
             pill.tap()   # a second tap hides it
         return text
     reach, gone = removed_tip("Sauna"), removed_tip("Dryer")
-    check(f"{case}: Removed tooltip – still reachable", reach.startswith("Removed from Home Assistant / the Shelly integration, but still reachable"), reach)
+    check(f"{case}: Removed tooltip – still reachable", reach.startswith("Removed from Home Assistant / the Shelly integration, but still reachable")
+          and "All actions stay available" not in reach and "backed up" in reach and "Install at" in reach, reach)
     check(f"{case}: Removed tooltip – no longer reachable", gone.startswith("Removed from Home Assistant / the Shelly integration and no longer reachable"), gone)
     page.mouse.move(1, 1)
     # No usable address: message instead of the IP, the reason below the name on wide screens
@@ -611,6 +640,11 @@ def _next_steps(c):
           f.locator("#dlg-btns button", has_text="Approve installation").is_enabled())
     c.page.screenshot(path=c.out / f"{case}-install-store-fallback.png")
     f.locator("#dlg-btns button", has_text="Cancel").click()
+    items = dict(menu_items(f, "Entrance"))
+    hints = f.locator("#rowmenu .menu-hint").all_inner_texts()
+    check(f"{case}: store fallback blocks the downgrade with the hint", items.get("Downgrade") is True
+          and any("without the answer of the Shelly update server" in h for h in hints), f"{items} {hints}")
+    f.evaluate("() => document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape'}))")
     step = card.locator("tr", has_text="Heat pump")
     step.locator("button.install").click()
     d = dialog(f)

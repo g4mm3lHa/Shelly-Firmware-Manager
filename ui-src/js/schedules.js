@@ -7,6 +7,7 @@ import {
   $, api, box, cell, checkbox, closeModal, collator, confirmDialog, deviceChoice, el, formError, icon, iconButton, input, message, modal, radio, section, t,
   toast, ui,
 } from "./core.js";
+import {blockerText} from "./devices.js";
 import {cancelPlan} from "./install.js";
 import {areaChoice} from "./overview.js";
 
@@ -66,6 +67,14 @@ function lastLine(last) {
 /** Cell of a row; on phones a labelled line of the tile (data-label). */
 const schCell = (label, cls, ...nodes) => cell("sch-c " + cls, label, ...nodes);
 const head = (cls, labels) => box("div", `sch-row sch-head ${cls}`, ...labels.map(([text, c]) => el("div", text, "sch-c " + c)));
+/** "Run now" of a schedule: greyed out with the reason while something blocks a run (run_blocker of the server). */
+function runButton(s) {
+  const reason = blockerText((ui.state || {}).run_blocker);
+  const label = t("Run “{name}” now", {name: s.name});
+  const b = iconButton("play", reason ? t("Not available – {reason}", {reason}) : label, () => runNow(s));
+  b.disabled = !!reason; b.setAttribute("aria-label", label);
+  return b;
+}
 /** All user-editable fields of a schedule (what the server expects when saving). */
 const fields = s => ({name: s.name, on: s.on, action: s.action, pause: s.pause ?? PAUSE_DEFAULT, time: s.time, repeat: s.repeat, devices: s.devices});
 
@@ -92,7 +101,7 @@ function scheduleRow(s) {
     schCell(t("Next run"), "sch-next", el("span", s.on && s.next_text ? s.next_text : "–", "nowrap")),
     schCell(t("Last run"), "sch-last", ...last),
     schCell("", "sch-btns",
-      iconButton("play", t("Run “{name}” now", {name: s.name}), () => runNow(s)),
+      runButton(s),
       iconButton("pencil", t("Edit “{name}”", {name: s.name}), () => openSchedule(s)),
       iconButton("delete", t("Delete “{name}”", {name: s.name}), () => deleteSchedule(s), "red")));
   row.dataset.key = s.id;   // the keyboard focus stays in this row when the list is redrawn
