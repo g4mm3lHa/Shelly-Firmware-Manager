@@ -14,11 +14,9 @@ from typing import Any
 import aiohttp
 import shelly
 from manager_core import (
-    ACTIVITY_CHECKING,
-    ACTIVITY_DOWNLOADING,
     ACTIVITY_RELOADING,
-    ACTIVITY_SERVER,
     BATTERY_FROM_DEVICE,
+    BLOCKER_TEXTS,
     STATUS_AVAILABLE,
     STATUS_CURRENT,
     STATUS_INSTALLING,
@@ -46,6 +44,16 @@ log = logging.getLogger("sfm.manager")
 PASSWORD_MODES = ("store", "enable", "change", "remove", "forget")
 
 BULK_MODES = ("store", "set")  # several devices: store the existing password, or set one (enable or change)
+
+# Why a password action for several devices leaves a device out (besides the BLOCK_* codes)
+BULK_UNKNOWN = "unknown_state"  # the protection state of the device is not known
+BULK_UNPROTECTED = "not_protected"  # "store": the device has no password
+BULK_UNSTORED = "not_stored"  # "set" on a protected device: its current password is not stored
+BULK_TEXTS = {
+    BULK_UNKNOWN: "Protection state unknown – reload device info",
+    BULK_UNPROTECTED: "Not password protected",
+    BULK_UNSTORED: "Store the current password first",
+}
 
 # Settings returned after a change (the device dialogs show what the device stored)
 SETTINGS_ANSWER = (
@@ -100,26 +108,18 @@ class DeviceSettings(Transfers):
             dev["settings_error"] = {"message": unexpected_text(err), "severity": "error"}
             return False
         dev.pop("settings_error", None)
+        dev["settings_at"] = int(time.time())
         return True
 
     def _settings_device(self, device_id: str) -> Device:
-        """Device whose settings may be read/changed now (reachable; not installing,
-        reloading, restoring or being checked – in a full check also while it waits for
-        the Shelly update server or downloads its firmware)."""
-        dev = self.devices[device_id]
-        if device_id in self.installing or dev.get("status") == STATUS_INSTALLING:
-            raise ShellyError("Installation in progress – please try again afterwards")
-        if device_id in self.device_checks or self.activity.get(device_id) in (
-            ACTIVITY_CHECKING, ACTIVITY_SERVER, ACTIVITY_DOWNLOADING
-        ):
-            raise ShellyError("Device is being checked – please try again afterwards")
-        if device_id in self.reloading:
-            raise ShellyError("Device info is being reloaded – please try again in a moment")
-        if device_id in self.restoring:
-            raise ShellyError("A backup is being restored – please try again afterwards")
-        if not dev.get("origin") or not dev.get("gen"):
-            raise ShellyError("Device has not been checked successfully yet")
-        return dev
+        """Device whose settings may be read/changed now (edit_blocker: reachable; not
+        installing, checked – in a full check also while it waits for the Shelly update
+        server or downloads its firmware –, reloading, restoring or restarting). Raises
+        ShellyError with the text of the reason otherwise."""
+        blocker = self.edit_blocker(device_id)
+        if blocker:
+            raise ShellyError(BLOCKER_TEXTS[blocker])
+        return self.devices[device_id]
 
     async def refresh_settings(self, device_id: str) -> dict[str, Any]:
         """Read the current settings directly from the Shelly (before editing)."""
@@ -129,8 +129,22 @@ class DeviceSettings(Transfers):
         )
         dev.update(settings)
         dev.pop("settings_error", None)
+        dev["settings_at"] = int(time.time())
         self.save()
         return settings
+
+    async def read_protection(self, device_id: str) -> dict[str, Any]:
+        """Read the password protection live from the Shelly before the password dialog
+        opens (/shelly, no authentication): {"protected": True | False | None (not
+        reported), "password_set"}. The value replaces the one of the last check (the lock
+        icon shows it too). A Gen2+ answer of another Shelly at the address is refused."""
+        dev = self._settings_device(device_id)
+        state = await shelly.protection_status(self.session, dev["origin"])
+        if (dev.get("gen") or 1) >= 2 and not state.same_device(dev.get("shelly_id"), dev.get("mac")):
+            raise ShellyError("Another Shelly answers at this address – check the device again")
+        dev["auth_enabled"] = state.enabled
+        self.save()
+        return {"protected": state.enabled, "password_set": self.credentials.has_device_password(device_id)}
 
     async def reload_device(self, device_id: str) -> dict[str, str | None]:
         """Reload Device Info: identity, installed firmware and the settings/feature
@@ -487,28 +501,39 @@ class DeviceSettings(Transfers):
             self.events.add("password", device=name, action=action, user=user, stored=False)
         return result
 
-    def bulk_password_step(self, device_id: str, mode: str) -> tuple[str | None, str]:
-        """What a multi-device password action does on one device: (single-device
-        mode, "") or (None, reason why the device is skipped). "set" enables the
-        protection of an unprotected device and changes the password of a protected
-        one whose current password is stored (the app needs it to change)."""
-        dev = self.devices.get(device_id)
-        if dev is None:
-            return None, "Unknown device"
-        try:
-            self._settings_device(device_id)
-        except ShellyError as err:
-            return None, str(err)
-        protected = dev.get("auth_enabled")
+    def bulk_step(self, device_id: str, mode: str) -> tuple[str | None, str | None]:
+        """What a multi-device password action (BULK_MODES) does on one device:
+        (single-device mode, None) or (None, code why it is skipped: a BLOCK_* code of
+        edit_blocker, or a BULK_* code). "set" enables the protection of an unprotected
+        device and changes the password of a protected one whose current password is
+        stored (the app needs it to change). The state of every device carries it for
+        both modes (bulk_steps); the run checks it again per device."""
+        blocker = self.edit_blocker(device_id)
+        if blocker:
+            return None, blocker
+        protected = self.devices[device_id].get("auth_enabled")
         if protected is None:
-            return None, "Protection state unknown – reload device info"
+            return None, BULK_UNKNOWN
         if mode == "store":
-            return ("store", "") if protected else (None, "Not password protected")
+            return ("store", None) if protected else (None, BULK_UNPROTECTED)
         if not protected:
-            return "enable", ""
+            return "enable", None
         if not self.credentials.has_device_password(device_id):
-            return None, "Store the current password first"
-        return "change", ""
+            return None, BULK_UNSTORED
+        return "change", None
+
+    def bulk_steps(self, device_id: str) -> dict[str, dict[str, str | None]]:
+        """bulk_step of the device for every mode: {mode: {"action", "blocker"}}."""
+        steps = {mode: self.bulk_step(device_id, mode) for mode in BULK_MODES}
+        return {mode: {"action": action, "blocker": code} for mode, (action, code) in steps.items()}
+
+    def bulk_password_step(self, device_id: str, mode: str) -> tuple[str | None, str]:
+        """bulk_step with the reason as text: (single-device mode, "") or (None, why the
+        device is skipped)."""
+        if device_id not in self.devices:
+            return None, "Unknown device"
+        action, code = self.bulk_step(device_id, mode)
+        return (action, "") if action else (None, BULK_TEXTS.get(code or "", BLOCKER_TEXTS.get(code or "", "")))
 
     async def set_passwords(
         self,

@@ -462,6 +462,8 @@ class Checks(Backups):
             batteries = self._with_duplicates(await self._battery_devices())
             self._readopt_removed(entries)
             await self._apply_areas(entries)
+            for device_id in self.devices:  # the updates/beta cards keep their devices until they are checked
+                self.keep_section(device_id)
             for dev in self.devices.values():  # A full check ends the "just updated" display
                 dev.pop("updated", None)  # and the retry of a failed installation
                 dev.pop("after_update", None)  # and the comparison after the update
@@ -791,6 +793,7 @@ class Checks(Backups):
             return ok
         finally:
             self.activity.pop(device_id, None)
+            self.kept_sections.pop(device_id, None)  # the result decides the section from now on
 
     async def _attempt_check(
         self, device_id: str, dev: Device, configuration_url: str | None, offers: OfferTasks

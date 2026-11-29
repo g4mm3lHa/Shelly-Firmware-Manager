@@ -472,6 +472,16 @@ async def demo_refresh(device_id):
 m.refresh_settings = demo_refresh
 
 
+async def demo_protection(device_id):
+    """Password protection of the password dialog from the stored value (refusals of the app stay)."""
+    dev = m._settings_device(device_id)
+    if dev.get("unreachable"):
+        raise ShellyError("Device not reachable")
+    return {"protected": dev.get("auth_enabled"), "password_set": m.credentials.has_device_password(device_id)}
+
+m.read_protection = demo_protection
+
+
 async def wrap(_request):
     """Same-origin page embedding the UI like the HA panel does."""
     return web.Response(text='<!doctype html><html><body style="margin:0"><iframe src="/ui/" '

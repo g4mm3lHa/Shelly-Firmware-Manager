@@ -6,8 +6,11 @@ import asyncio
 import datetime
 import json
 import re
+import time
+from types import SimpleNamespace
 
 import data_paths
+import manager_installs
 import shelly
 import shelly_cloud
 import web_firmware
@@ -148,6 +151,27 @@ async def test_state_etag_304(client, mgr):
     mgr.devices[A]["name"] = "Renamed"
     r3 = await client.get("/api/state", headers={"If-None-Match": tag})
     assert r3.status == 200 and r3.headers["ETag"] != tag
+
+
+async def test_state_etag_ignores_running_step_seconds(client, mgr, monkeypatch):
+    """During an installation step only the running seconds grow: same ETag (304), while the
+    body still carries them; a new sign of life of the step (seconds from 0 again) and the
+    turn to "late" change the ETag."""
+    await mgr.scan()
+    mgr._set_step(A, "verify", give_up=90)
+    r1 = await client.get("/api/state")
+    tag, step = r1.headers["ETag"], next(d for d in (await r1.json())["devices"] if d["id"] == A)["install_step"]
+    assert step["step"] == "verify" and step["seconds"] == 0
+    start = mgr.install_steps[A]["quiet"]
+    monkeypatch.setattr(manager_installs, "time", SimpleNamespace(monotonic=lambda: start + 5.5, time=time.time))
+    assert (await client.get("/api/state", headers={"If-None-Match": tag})).status == 304
+    body = await (await client.get("/api/state")).json()
+    assert next(d for d in body["devices"] if d["id"] == A)["install_step"]["seconds"] == 5
+    mgr.install_steps[A]["quiet"] = start + 3   # an answer: the seconds start again
+    assert (await client.get("/api/state", headers={"If-None-Match": tag})).status == 200
+    mgr.install_steps[A]["quiet"] = start
+    monkeypatch.setattr(manager_installs, "time", SimpleNamespace(monotonic=lambda: start + 35.5, time=time.time))
+    assert (await client.get("/api/state", headers={"If-None-Match": tag})).status == 200   # late: the pill turns yellow
 
 
 async def test_static_cache_only_for_current_version(client):

@@ -116,7 +116,7 @@ function hostPortNote(o) {
 function portHint(value, portInput) {
   const host = portInput && !portInput.disabled ? portInput.value.trim() : "";
   if (!/^\d{1,5}$/.test(host)) return "";
-  let url = null;
+  let url;
   try { url = new URL(value); } catch (e) { return ""; }
   if (!/^https?:$/.test(url.protocol)) return "";
   const port = url.port || (url.protocol === "https:" ? "443" : "80");

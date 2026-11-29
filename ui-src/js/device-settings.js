@@ -36,10 +36,11 @@ export function featureStrip(iconName, label, tone, pill) {
 /** Strip of an on/off switch; onTone = colour while it is on (action column colours). */
 const switchStrip = (iconName, label, on, onTone) => featureStrip(iconName, label, on ? onTone : "off", on ? t("On") : t("Off"));
 
-/** Read the live settings, then continue with next(live); errors are shown. */
-async function withLive(d, title, next) {
+/** Read the live settings (or what part names, e.g. the password protection), then
+ *  continue with next(live); errors are shown. */
+async function withLive(d, title, next, part = "settings/refresh") {
   modal(title, [el("p", t("Reading current values from the Shelly …"), "hint")], [{text: t("Cancel")}]);
-  try { next(await api(`${devUrl(d)}/settings/refresh`, {})); }
+  try { next(await api(`${devUrl(d)}/${part}`, {})); }
   catch (e) { message(title, e.message, "error"); }
 }
 /** Send changes; quiet = close the dialog on success unless a restart is required.
@@ -156,14 +157,15 @@ export function editAccessPoint(d) {
   withLive(d, title, live => {
     const conf = live.ap_config;
     if (typeof live.ap !== "boolean" || !conf) { message(title, t("This device does not offer an access point switch.")); return; }
-    const protectedNow = live.ap && conf.open === false, error = formError();
-    // The tick shows the real state (live test 3.13.2): off = unticked, the fields appear once ticked
+    const protectedNow = live.ap && conf.open === false, openNow = live.ap && conf.open === true, error = formError();
+    // The tick shows the real state: off = unticked, the fields appear once ticked
     const [enable, enableLabel] = checkbox(t("Access point on"), live.ap);
     const ssid = input("text", {value: conf.ssid || "", maxLength: 29, autocomplete: "off", spellcheck: false});
-    // Security: a running protected access point keeps its password unless changed
+    // Security: a running protected access point keeps its password unless changed; a
+    // running open one shows "Open" chosen (the state of the device)
     const options = protectedNow ? [["keep", t("Keep the current password")], ["password", t("Set a new password")], ["open", t("Open – no password")]]
       : [["password", t("Protect with a password")], ["open", t("Open – no password")]];
-    const radios = options.map(([value, text], i) => radio("ap-security", text, i === 0, value));
+    const radios = options.map(([value, text], i) => radio("ap-security", text, openNow ? value === "open" : i === 0, value));
     // Longer than the limit on purpose: a pasted password that is too long stays whole and
     // keeps Save disabled instead of being cut silently
     const password = input("password", {autocomplete: "new-password", maxLength: 128});
@@ -201,7 +203,9 @@ export function editAccessPoint(d) {
         if (form.security === "open") form.accept_open = accept.checked;
         if (conf.range_extender != null && extender.checked !== conf.range_extender) form.range_extender = extender.checked;
       }
-      const same = enable.checked === live.ap && (!enable.checked || (form.security === "keep" && !("ssid" in form) && !("range_extender" in form)));
+      // Unchanged: the same switch and, while on, the protection it has (kept, or open while open), name and extender
+      const kept = form.security === "keep" || (openNow && form.security === "open");
+      const same = enable.checked === live.ap && (!enable.checked || (kept && !("ssid" in form) && !("range_extender" in form)));
       if (same) { message(title, t("Nothing changed.")); return; }
       saveSettings(d, title, {ap_config: form}, true, error);
     }}]);
@@ -280,8 +284,24 @@ function passwordModes(d) {
   if (d.password_set) modes.push("forget");
   return modes;
 }
-export function editPassword(d) {
-  const title = `${t("Device password")} – ${d.name}`, modes = passwordModes(d);
+/** Password dialog: the protection is read live from the Shelly first (the list may show
+ *  the state of the last check). A device that does not answer keeps a stored password
+ *  forgettable: the dialog then offers "forget" only, with the reason of the failed read. */
+export async function editPassword(d) {
+  const title = `${t("Device password")} – ${d.name}`;
+  modal(title, [el("p", t("Reading current values from the Shelly …"), "hint")], [{text: t("Cancel")}]);
+  let live;
+  try { live = await api(`${devUrl(d)}/password/state`, {}); }
+  catch (e) {
+    if (d.password_set) passwordDialog({...d, auth_enabled: null}, title, e.message); else message(title, e.message, "error");
+    return;
+  }
+  passwordDialog({...d, auth_enabled: live.protected, password_set: live.password_set}, title);
+}
+/** The dialog with the protection read just before (d: the device with that state);
+ *  unread: why the protection could not be read (then only "forget" is offered). */
+function passwordDialog(d, title, unread) {
+  const modes = unread ? ["forget"] : passwordModes(d);
   const [pw, pw2] = [0, 0].map(() => input("password", {autocomplete: "new-password", maxLength: d.gen === 1 ? 50 : 128}));
   const pwField = field(t("Password (user “admin”)"), pw), pw2Field = field(t("Repeat password"), pw2);
   const hint = el("p", null, "hint"), radios = el("div", null, "modes"), storage = el("div");
@@ -313,7 +333,8 @@ export function editPassword(d) {
   modal(title, [
     featureStrip("lock", t("Password protection"), tone, d.auth_enabled === true ? t("Protected") : d.auth_enabled === false ? t("Not protected") : t("Unknown")),
     valueList([[t("Stored in this app"), d.password_set ? t("yes") : t("no")]]),   // the protection state is in the strip
-    radios, hint, pwField, pw2Field, storage, error.line],
+    unread ? warnBox([t("The protection could not be read ({error}): only the password stored in this app can be deleted.", {error: unread})]) : null,
+    radios, hint, pwField, pw2Field, storage, error.line].filter(Boolean),
   [{text: t("Cancel")}, {text: t("Continue"), kind: "primary", action: () => {
     const mode = radios.querySelector("input:checked").value, m = PASSWORD_MODES[mode], password = pw.value;
     if (m.input && !password) { error.show(t("No password entered.")); return; }
@@ -345,13 +366,16 @@ function passwordConfirm(d, title, mode, password, keep) {
 // password is stored; other devices are greyed out with the reason.
 const BULK_TITLE = t("Device passwords");
 const BULK_MODES = [["store", t("Store the existing device password in this app")], ["set", t("Set password (enable protection or change it)")]];
-/** [step text, fits] of a device for the action (mirrors the server check). */
+// What the action does on a device, as the server names it per device (bulk_step: action
+// or the code why the device is skipped); the run checks it again per device
+const BULK_ACTIONS = {store: () => t("test and store"), enable: () => t("enable protection"), change: () => t("change password")};
+const BULK_SKIPS = {unknown_state: () => t("state unknown – reload device info"), not_protected: () => t("not protected"),
+  not_stored: () => t("store the current password first")};
+/** [step text, fits] of a device for the action. */
 function bulkStep(d, mode) {
-  if (!d.ip || !d.gen || d.installing || d.status === "installing" || d.activity) return [t("busy or not reachable – try again later"), false];
-  if (d.auth_enabled == null) return [t("state unknown – reload device info"), false];
-  if (mode === "store") return d.auth_enabled ? [t("test and store"), true] : [t("not protected"), false];
-  if (!d.auth_enabled) return [t("enable protection"), true];
-  return d.password_set ? [t("change password"), true] : [t("store the current password first"), false];
+  const step = (d.bulk_step || {})[mode] || {};
+  if (step.action) return [(BULK_ACTIONS[step.action] || (() => step.action))(), true];
+  return [(BULK_SKIPS[step.blocker] || (() => t("busy or not reachable – try again later")))(), false];
 }
 /** First step: action, devices, password (+ repeat), storage choice. */
 export function bulkPasswords() {

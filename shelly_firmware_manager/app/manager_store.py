@@ -28,6 +28,15 @@ import shelly_cloud
 import store_transfer
 from changelog import marked
 from manager_core import (
+    BLOCK_DOWNGRADE_GEN1,
+    BLOCK_DOWNGRADE_OFF,
+    BLOCK_DOWNLOAD_BASE,
+    BLOCK_INSTALLING,
+    BLOCK_NOT_CHECKED,
+    BLOCK_PLANNED,
+    BLOCK_SCANNING,
+    BLOCK_SCHEDULE,
+    BLOCKER_TEXTS,
     DOWNLOAD_BASE_MESSAGES,
     SOURCE_DOWNLOAD,
     SOURCE_IMPORT,
@@ -652,31 +661,43 @@ class FirmwareStore(ManagerCore):
             (v for v in self.downgrade_versions(device_id) if hmac.compare_digest(str(v["sha256"]), sha)), None
         )
 
-    def downgrade_blocker(self, device_id: str) -> str | None:
-        """Why no downgrade can be started for the device now, else None: Gen1,
-        DOWNGRADE_OFF while the option allow_downgrade is off, DOWNGRADE_PLANNED while an
-        installation of the device is scheduled, and while the device is installed,
-        checked or reloaded or was never checked successfully (no address, build or MAC)."""
+    def downgrade_block(self, device_id: str) -> str | None:
+        """Why no downgrade can be started for the device now (BLOCK_* code), else None:
+        Gen1, the option allow_downgrade off, a scheduled installation of the device, the
+        full check or a schedule run, the download base URL, work on the device
+        (device_busy) and a device never checked successfully (no address, build or MAC)."""
         dev = self.devices[device_id]
         if (dev.get("gen") or 1) < 2:
-            return "Downgrades are not offered for Gen1 devices"
+            return BLOCK_DOWNGRADE_GEN1
         if not self.allow_downgrade:
-            return DOWNGRADE_OFF
+            return BLOCK_DOWNGRADE_OFF
         if dev.get("planned"):
-            return DOWNGRADE_PLANNED
+            return BLOCK_PLANNED
         if self.checking:
-            return "Check in progress – please try again afterwards"
+            return BLOCK_SCANNING
+        if self.schedule_running is not None:
+            return BLOCK_SCHEDULE
         if self.download_base_issue:
-            return DOWNLOAD_BASE_MESSAGES[self.download_base_issue]
-        if device_id in self.installing or dev.get("status") == STATUS_INSTALLING:
-            return "Installation for this device is already running"
-        if device_id in self.reloading:
-            return "Device info is being reloaded – please try again in a moment"
-        if device_id in self.device_checks:
-            return "Device is being checked – please try again afterwards"
+            return BLOCK_DOWNLOAD_BASE
+        busy = self.device_busy(device_id)
+        if busy:
+            return busy
         if not dev.get("origin") or not dev.get("build") or not dev.get("mac"):
-            return "Device has not been checked successfully yet"
+            return BLOCK_NOT_CHECKED
         return None
+
+    def downgrade_blocker(self, device_id: str) -> str | None:
+        """downgrade_block as text (the version list and the refusal of a downgrade)."""
+        code = self.downgrade_block(device_id)
+        texts = {
+            BLOCK_DOWNGRADE_GEN1: "Downgrades are not offered for Gen1 devices",
+            BLOCK_DOWNGRADE_OFF: DOWNGRADE_OFF,
+            BLOCK_PLANNED: DOWNGRADE_PLANNED,
+            BLOCK_SCHEDULE: f"Schedule “{self.schedule_running}” is running – please try again afterwards",
+            BLOCK_DOWNLOAD_BASE: DOWNLOAD_BASE_MESSAGES.get(self.download_base_issue or "", ""),
+            BLOCK_INSTALLING: "Installation for this device is already running",
+        }
+        return None if code is None else texts.get(code) or BLOCKER_TEXTS[code]
 
     # ----------------------------------------------------------------------------- Shared with the transfers
 

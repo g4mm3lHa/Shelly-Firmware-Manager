@@ -1,0 +1,198 @@
+"""The rules the device list displays (codes per device in api/state): what may be
+installed, edited or started from the row menu now, the shown status and section, and
+the steps of the multi-device password action – one rule on the server, the UI only
+shows it."""
+
+import manager_core
+import pytest
+import shelly
+from conftest import A, B
+from helpers import store
+
+
+def csrf_headers(client):
+    return {"X-CSRF-Token": client.csrf}
+
+
+def view(mgr, device_id):
+    """The device as api/state delivers it."""
+    return next(d for d in mgr.public_state()["devices"] if d["id"] == device_id)
+
+
+async def test_checked_devices_name_their_status_section_and_blockers(mgr):
+    """A: update provided (Ready), B: up to date – nothing blocks A; B has nothing to install."""
+    await mgr.scan()
+    a, b = view(mgr, A), view(mgr, B)
+    assert (a["status_shown"], a["section"], a["has_update"], a["retry"]) == ("ready", "updates", True, False)
+    assert a["install_blocker"] is None and a["edit_blocker"] is None and a["menu_blocker"] is None
+    assert a["settings_at"] and a["downgrade_blocker"] is None
+    assert (b["status_shown"], b["section"], b["has_update"]) == ("up-to-date", "up_to_date", False)
+    assert b["install_blocker"] == manager_core.BLOCK_NOT_PROVIDED
+
+
+@pytest.mark.parametrize(
+    ("work", "install", "edit", "menu"),
+    [
+        ("scanning", "scanning", None, "scanning"),
+        ("schedule", "schedule_running", None, None),
+        ("installing", "installing", "installing", "installing"),
+        ("device_check", "checking", "checking", "checking"),
+        ("server", "checking", "checking", "checking"),
+        # its turn in the full check has not come yet (the full check itself blocks as "scanning")
+        ("waiting", None, None, None),
+        ("reloading", "reloading", "reloading", "reloading"),
+        ("restoring", "restoring", "restoring", "restoring"),
+        ("restarting", "restarting", "restarting", "restarting"),
+        ("ignored", "ignored", None, None),
+        ("download_base", "download_base", None, None),
+        ("planned", "planned", None, None),
+    ],
+)
+async def test_work_on_the_device_or_the_app_blocks_with_its_code(mgr, work, install, edit, menu):
+    await mgr.scan()
+    dev = mgr.devices[A]
+    if work == "scanning":
+        mgr.progress = {"kind": "all", "total": 0, "done": 0, "errors": 0, "phase": "queued"}
+    elif work == "schedule":
+        mgr.schedule_running = "Night"
+    elif work == "installing":
+        mgr.installing.add(A)
+    elif work == "device_check":
+        mgr.device_checks[A] = "queued"
+    elif work in ("server", "waiting", "restarting"):
+        mgr.activity[A] = work
+    elif work == "reloading":
+        mgr.reloading.add(A)
+    elif work == "restoring":
+        mgr.restoring.add(A)
+    elif work == "ignored":
+        dev["ignored"] = True
+    elif work == "download_base":
+        mgr.download_base = None
+    elif work == "planned":
+        dev["planned"] = {"at": 1, "sha256": dev.get("sha256")}
+    a = view(mgr, A)
+    assert (a["install_blocker"], a["edit_blocker"], a["menu_blocker"]) == (install, edit, menu)
+    if work != "waiting" and work != "ignored":  # a downgrade is also offered for ignored devices
+        assert a["downgrade_blocker"] == (install if work != "device_check" else "checking")
+
+
+async def test_gen1_device_is_not_installable_while_gen1_updates_are_off(mgr):
+    await mgr.scan()
+    mgr.devices[A]["gen"] = 1
+    mgr.gen1_enabled = False
+    assert view(mgr, A)["install_blocker"] == manager_core.BLOCK_GEN1
+
+
+async def test_never_reached_device_cannot_be_edited(mgr):
+    await mgr.scan()
+    mgr.devices[A].pop("origin")
+    assert view(mgr, A)["edit_blocker"] == manager_core.BLOCK_NOT_CHECKED
+
+
+async def test_install_api_follows_install_blocker(client, mgr):
+    """The API refuses what the UI shows as blocked, with the server text of the code."""
+    await mgr.scan()
+    sha = mgr.devices[A]["sha256"]
+    mgr.activity[A] = manager_core.ACTIVITY_RESTARTING
+    r = await client.post(
+        f"/api/devices/{A}/install", json={"sha256": sha, "confirm": True}, headers=csrf_headers(client)
+    )
+    assert r.status == 409 and await r.text() == manager_core.BLOCKER_TEXTS[manager_core.BLOCK_RESTARTING]
+    mgr.activity.clear()
+    mgr.devices[A]["ignored"] = True
+    r = await client.post(
+        f"/api/devices/{A}/install", json={"sha256": sha, "confirm": True}, headers=csrf_headers(client)
+    )
+    assert r.status == 409 and await r.text() == "Device is ignored – resume it first"
+
+
+async def test_a_device_in_the_updates_card_stays_there_while_it_is_checked(mgr):
+    """The check resets the markers that put a device into the updates card (updated, a
+    failed installation …): the device stays there until its check ends."""
+    await mgr.scan()
+    dev = mgr.devices[B]
+    dev["updated"] = True  # B was just updated: kept in "Updates available"
+    assert view(mgr, B)["section"] == "updates" and view(mgr, B)["status_shown"] == "updated"
+    mgr.reserve_check("device", B)
+    dev.pop("updated")  # what the check does at its start
+    assert view(mgr, B)["section"] == "updates"
+    mgr._end_device_check(B)
+    assert view(mgr, B)["section"] == "up_to_date"
+
+
+async def test_full_check_keeps_the_updates_card_until_it_ends(mgr):
+    await mgr.scan()
+    mgr.devices[B]["updated"] = True
+    seen = []
+    real = mgr._check_entry
+
+    async def spy(*args, **kwargs):
+        seen.append(view(mgr, B)["section"])
+        return await real(*args, **kwargs)
+
+    mgr._check_entry = spy
+    await mgr.scan()
+    assert seen and set(seen) == {"updates"} and view(mgr, B)["section"] == "up_to_date"
+
+
+async def test_downgrade_of_an_updated_device_keeps_the_updates_card(mgr, net, monkeypatch, quick_install):
+    """A device kept in the updates card after its update stays there while it downgrades."""
+    await mgr.scan()
+    mgr.devices[B]["updated"] = True
+    _name, sha = store(mgr, "Plus1", "1.4.0")
+    seen = []
+
+    async def trigger(_session, _gen, origin, _url, _auth=None):
+        v = view(mgr, B)
+        seen.append((v["section"], v["status_shown"], v["has_update"]))
+        device = net.by_origin(origin)
+        net.devices[device] = (*net.devices[device][:2], "1.4.0", "1.5.0")
+
+    monkeypatch.setattr(shelly, "trigger_update", trigger)
+    assert await mgr.install(B, sha, "alice", downgrade=True) is True
+    assert seen == [("updates", "downgrading", False)]
+
+
+async def test_bulk_steps_per_mode(mgr):
+    await mgr.scan()
+    dev = mgr.devices[A]
+    dev["auth_enabled"] = False
+    assert view(mgr, A)["bulk_step"] == {
+        "store": {"action": None, "blocker": "not_protected"},
+        "set": {"action": "enable", "blocker": None},
+    }
+    dev["auth_enabled"] = True
+    assert view(mgr, A)["bulk_step"]["set"] == {"action": None, "blocker": "not_stored"}
+    assert view(mgr, A)["bulk_step"]["store"] == {"action": "store", "blocker": None}
+    dev["auth_enabled"] = None
+    assert view(mgr, A)["bulk_step"]["set"]["blocker"] == "unknown_state"
+    mgr.activity[A] = manager_core.ACTIVITY_RESTARTING
+    assert view(mgr, A)["bulk_step"]["store"]["blocker"] == "restarting"
+    assert mgr.bulk_password_step(A, "store") == (None, manager_core.BLOCKER_TEXTS["restarting"])
+
+
+async def test_password_state_reads_the_protection_live(client, mgr, monkeypatch):
+    """The password dialog reads the protection before it opens (CSRF like every POST);
+    another Shelly at the address and a device that restarts are refused."""
+    await mgr.scan()
+    answer = {"id": mgr.devices[A]["shelly_id"]}
+
+    async def status(_session, _origin):
+        return shelly.Protection(True, answer["id"], answer["id"])
+
+    monkeypatch.setattr(shelly, "protection_status", status)
+    mgr.devices[A]["auth_enabled"] = None
+    url = f"/api/devices/{A}/password/state"
+    assert (await client.post(url, json={})).status == 403
+    r = await client.post(url, json={}, headers=csrf_headers(client))
+    assert r.status == 200
+    body = await r.json()
+    assert body == {"protected": True, "password_set": False} and mgr.devices[A]["auth_enabled"] is True
+    answer["id"] = "shellyplus1-ffffffffffff"
+    r = await client.post(url, json={}, headers=csrf_headers(client))
+    assert r.status >= 400 and "Another Shelly answers at this address" in await r.text()
+    answer["id"] = mgr.devices[A]["shelly_id"]
+    mgr.activity[A] = manager_core.ACTIVITY_RESTARTING
+    r = await client.post(url, json={}, headers=csrf_headers(client))
+    assert r.status >= 400 and await r.text() == manager_core.BLOCKER_TEXTS["restarting"]
