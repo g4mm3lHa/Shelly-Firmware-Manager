@@ -552,7 +552,7 @@ button.cell-link:disabled{color:inherit;opacity:1}
   td.c-ip,td.c-firmware{font-variant-numeric:tabular-nums}
   td.c-status .status-cell{justify-content:center}
   td.c-action .act-strip{margin:0 auto}
-  /* Narrow windows (issue #20): the table keeps the widths of its shown columns plus room for
+  /* Narrow windows: the table keeps the widths of its shown columns plus room for
      the name (--dev-min, set by devices.js) and scrolls sideways inside the card; thin bar in
      the line colour, visible while there is more to scroll */
   .dev-scroll{overflow-x:auto;padding-top:4px;margin-top:-4px}   /* room for the focus ring of the column heads */

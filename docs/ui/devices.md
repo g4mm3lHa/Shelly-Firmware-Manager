@@ -29,8 +29,8 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   installation, no usable address), Not Checked (never checked, Gen1 skipped while Gen1
   updates are off; status pill "Not checked" for both), Up-To-Date, Asleep, Ignored,
   Removed, then the read-only card "Other Shellys". The server names the section
-  (`section`); the UI keeps its rule that a device stays in the updates card while it
-  is checked. Card titles in Title Case ("Not Checked"); the header checkbox and
+  (`section`) and keeps a device in the updates or beta card while it is checked
+  (`shown_section`); the UI only shows it. Card titles in Title Case ("Not Checked"); the header checkbox and
   "Review & install" only in the updates card; the header checkbox is hidden (place
   kept) while the card has no installable device (live test 3.12.0-rc2).
 - **Removed (3.8.0, mockup `3.8.0/04`):** yellow "Removed" pill next to the status (like

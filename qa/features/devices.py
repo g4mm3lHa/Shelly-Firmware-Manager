@@ -467,7 +467,7 @@ SCROLL_JS = """() => { const s = document.querySelector('#dev-cards .dev-scroll'
 
 
 def _narrow_table(c):
-    """Narrow window (issue #20): the table keeps its column widths plus 220 px for the name and
+    """Narrow window: the table keeps its column widths plus 220 px for the name and
     scrolls sideways inside the card; a new rendering keeps the scroll position."""
     case, f, page = c.case, c.f, c.page
     size = page.viewport_size

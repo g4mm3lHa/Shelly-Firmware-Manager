@@ -179,7 +179,6 @@ class Installs(Checks):
     def install_block_text(self, code: str) -> str:
         """Text of an install_blocker code for the refusal of the API."""
         texts = {
-            BLOCK_INSTALLING: "Installation for this device is already running",
             BLOCK_SCHEDULE: f"Schedule “{self.schedule_running}” is running – please try again afterwards",
             BLOCK_IGNORED: "Device is ignored – resume it first",
             BLOCK_DOWNLOAD_BASE: DOWNLOAD_BASE_MESSAGES.get(self.download_base_issue or "", ""),

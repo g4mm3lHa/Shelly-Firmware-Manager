@@ -2,7 +2,7 @@
 // websocket debug log, password, restart; passwords of several devices in one step.
 import {
   api, box, checkbox, closeModal, collator, confirmDialog, devUrl, el, field, formError, gateButton, guarded, icon, input,
-  message, messageBody, modal, radio, section, t, tn, ui, valueList, warnBox, webUrl,
+  message, messageBody, modal, modalOpen, radio, section, t, tn, ui, valueList, warnBox, webUrl,
 } from "./core.js";
 import {load} from "./main.js";
 
@@ -36,12 +36,20 @@ export function featureStrip(iconName, label, tone, pill) {
 /** Strip of an on/off switch; onTone = colour while it is on (action column colours). */
 const switchStrip = (iconName, label, on, onTone) => featureStrip(iconName, label, on ? onTone : "off", on ? t("On") : t("Off"));
 
-/** Read the live settings (or what part names, e.g. the password protection), then
- *  continue with next(live); errors are shown. */
-async function withLive(d, title, next, part = "settings/refresh") {
-  modal(title, [el("p", t("Reading current values from the Shelly …"), "hint")], [{text: t("Cancel")}]);
-  try { next(await api(`${devUrl(d)}/${part}`, {})); }
-  catch (e) { message(title, e.message, "error"); }
+/** Show the reading dialog; returns a test whether it is still open (a dialog closed or
+ *  replaced meanwhile must not reopen when the answer arrives). */
+function reading(title) {
+  const wait = el("p", t("Reading current values from the Shelly …"), "hint");
+  modal(title, [wait], [{text: t("Cancel")}]);
+  return () => wait.isConnected && modalOpen();
+}
+/** Read the live settings, then continue with next(live); errors are shown. */
+async function withLive(d, title, next) {
+  const open = reading(title);
+  let live;
+  try { live = await api(`${devUrl(d)}/settings/refresh`, {}); }
+  catch (e) { if (open()) message(title, e.message, "error"); return; }
+  if (open()) next(live);
 }
 /** Send changes; quiet = close the dialog on success unless a restart is required.
  *  error: the formError of the form the changes come from (the error stays there). */
@@ -289,14 +297,15 @@ function passwordModes(d) {
  *  forgettable: the dialog then offers "forget" only, with the reason of the failed read. */
 export async function editPassword(d) {
   const title = `${t("Device password")} – ${d.name}`;
-  modal(title, [el("p", t("Reading current values from the Shelly …"), "hint")], [{text: t("Cancel")}]);
+  const open = reading(title);
   let live;
   try { live = await api(`${devUrl(d)}/password/state`, {}); }
   catch (e) {
+    if (!open()) return;
     if (d.password_set) passwordDialog({...d, auth_enabled: null}, title, e.message); else message(title, e.message, "error");
     return;
   }
-  passwordDialog({...d, auth_enabled: live.protected, password_set: live.password_set}, title);
+  if (open()) passwordDialog({...d, auth_enabled: live.protected, password_set: live.password_set}, title);
 }
 /** The dialog with the protection read just before (d: the device with that state);
  *  unread: why the protection could not be read (then only "forget" is offered). */

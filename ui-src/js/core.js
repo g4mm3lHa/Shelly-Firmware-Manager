@@ -18,7 +18,7 @@ export const ui = {state: null, firmware: [], firmwareTotal: 0, firmwareFree: nu
   backups: null,        // lists of the Backups tab (api/backups); null until fetched
   logsUnreadFrom: null, // Logs tab open: mark of the newest entry read before it was opened
   logsLoaded: 0,        // time of the last log fetch (0 = fetch at the next refresh)
-  stateAt: 0};          // time the state body arrived (running seconds count on from it)
+  stateAt: 0};          // time the shown state body arrived (running seconds count on from it)
 export const selected = new Set();       // device IDs ticked for a (multi) installation
 export const openDetails = new Set();    // keys of expanded <details>, kept across re-renders
 
@@ -112,6 +112,7 @@ export async function uploadFile(file, path = "api/firmware/upload", onProgress)
   return answer;
 }
 let stateTag = null, committed = null;   // ETag of the last 200 and the state it belongs to
+const arrived = new WeakMap();   // state body -> time it arrived
 /** Device state; conditional request: an unchanged state (304) reuses the last one (the
  *  running seconds of an installation step do not change its ETag: see stepSeconds). The
  *  status messages of the devices and the reason of the download base URL arrive in
@@ -123,10 +124,16 @@ export async function getState() {
   if (!r.ok) throw await httpError(r);
   const s = await r.json();
   stateTag = r.headers.get("ETag"); committed = s;
-  ui.stateAt = Date.now();
+  arrived.set(s, Date.now());
   for (const d of s.devices || []) d.message = serverText(d.message);
   if (s.download_base) s.download_base.message = serverText(s.download_base.message);
   return s;
+}
+/** Take over a state from getState: the running seconds count on from the arrival of
+ *  that body (a body that was not taken over leaves the time of the shown one). */
+export function takeState(s) {
+  if (s !== ui.state) ui.stateAt = arrived.get(s) ?? Date.now();
+  ui.state = s;
 }
 /** Create an element with optional text (always textContent) and class. */
 export function el(tag, text, cls) { const e = document.createElement(tag); if (text != null) e.textContent = String(text); if (cls) e.className = cls; return e; }
