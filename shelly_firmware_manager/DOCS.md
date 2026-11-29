@@ -165,7 +165,8 @@ good once all three are done.
 
 **Check now** checks all devices; the header shows the last check and the schedule.
 Search, the **Filter** icon, sorting and a column chooser help with larger
-installations; sort order and columns are kept per browser. The download icon left of
+installations; sort order and columns are kept per browser. In a narrow window (tablet,
+open Home Assistant sidebar) the table scrolls sideways inside its card. The download icon left of
 the column chooser (desktop) saves the list as shown – search and filters applied – as
 a CSV file (semicolon, UTF-8): name, Shelly name, area, model, generation, IP, firmware,
 available version, status and last check.

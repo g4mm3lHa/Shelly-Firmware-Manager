@@ -11,6 +11,12 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   icon, pill "Automatic", one sentence), no switch. Ignored: own group, yellow "Ignored" label, no install until
   resumed; name, IP, firmware and icons dimmed (70 %), status and "Ignored" at full
   strength (2026-11-22, L3).
+- **Narrow windows (issue #20, 3.13.2, owner 2026-11-29, mockup `3.13.2-geraeteliste`):**
+  from 701 px the table keeps the CSS widths of its shown columns plus 220 px for
+  "Device" (measured after rendering, `--dev-min`) and scrolls sideways inside its card
+  (cards, header and toolbar stay); thin bar in the line colour, visible while there is
+  more to scroll; a new rendering keeps the scroll position. Phone tiles below 701 px
+  unchanged.
 - **Columns (2026-11-22):** round icon at the right end
   of the toolbar (desktop only); popover like sort and filter: title "Columns", one entry
   per data column with ✓ while shown (a click keeps the popover open), "Reset columns"

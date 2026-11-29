@@ -612,8 +612,9 @@ function tableHead() {
   return box("thead", null, tr);
 }
 /** One device card (table with header) – or nothing if it has no rows. */
-function deviceCard(title, rows, head, headExtra) {
+function deviceCard(title, rows, head, headExtra, section) {
   const card = el("div", null, "card"), h = el("div", null, "card-head");
+  card.dataset.section = section;
   h.append(...(head || []), el("h2", `${title} · ${rows.length}`), el("span", null, "spacer"), ...(headExtra || []));
   const tbody = el("tbody");
   for (const d of sortRows(rows)) {
@@ -626,9 +627,21 @@ function deviceCard(title, rows, head, headExtra) {
     tbody.append(tr);
   }
   const table = el("table", null, "dev-table"); table.append(tableHead(), tbody);
-  card.append(h, table);
+  card.append(h, box("div", "dev-scroll", table));
   return card;
 }
+// Wide screens (issue #20): the table keeps the CSS widths of its shown columns plus room for
+// the device name and scrolls sideways inside its card instead of cutting off the right columns
+const WIDE = matchMedia("(min-width:701px)"), DEVICE_MIN = 220;
+/** Minimum width of every device table from its laid-out columns (fixed widths + name). */
+function fitTables() {
+  if (!WIDE.matches) return;
+  for (const table of document.querySelectorAll("#dev-cards .dev-table")) {
+    const name = table.querySelector("thead th.c-device");
+    if (name) table.style.setProperty("--dev-min", `${table.offsetWidth - name.offsetWidth + DEVICE_MIN}px`);
+  }
+}
+WIDE.addEventListener("change", fitTables);
 // Kinds of the Shellys of other integrations and where they are updated
 const OTHER_KINDS = {blu_gateway: "BLU TRV", bluetooth: "BLU (Bluetooth)", zha: "Zigbee (ZHA)", zigbee2mqtt: "Zigbee2MQTT",
   mqtt: "MQTT", matter: "Matter"};
@@ -679,7 +692,7 @@ export function renderDevices() {
   for (const [key, title] of SECTIONS) {
     const list = bySection.get(key);
     if (!list.length) continue;
-    if (key !== "updates" && key !== "beta") { cards.push(deviceCard(title, list)); continue; }
+    if (key !== "updates" && key !== "beta") { cards.push(deviceCard(title, list, null, null, key)); continue; }
     // "Updates Available" and "Beta Updates" each have their own selection and button:
     // one dialog never mixes stable and beta versions
     const sel = list.filter(d => ok.has(d.id)), mine = sel.filter(d => selected.has(d.id));
@@ -691,7 +704,7 @@ export function renderDevices() {
     all.onchange = () => { for (const d of sel) all.checked ? selected.add(d.id) : selected.delete(d.id); render(true); };
     const go = el("button", t("Review & install ({n})", {n: mine.length}), "primary"); go.disabled = !mine.length;
     go.onclick = () => openInstall(mine);
-    cards.push(deviceCard(title, list, [all], [go]));
+    cards.push(deviceCard(title, list, [all], [go], key));
   }
   if (others.length && ["all", "others"].includes(ui.devFilter)) cards.push(othersCard(others));
   if (!cards.length) cards.push(box("div", "card", el("div", s.devices.length || (s.others || []).length ? t("No devices match.") :
@@ -701,7 +714,15 @@ export function renderDevices() {
   if (s.devices.length) cards.unshift(securityStrip(found));
   const start = gettingStartedCard(); if (start) cards.unshift(start);
   listingLine(s, cards);
+  // A new rendering keeps where each card was scrolled sideways
+  const scrolled = new Map([...document.querySelectorAll("#dev-cards .card[data-section]")]
+    .map(c => [c.dataset.section, c.querySelector(".dev-scroll")?.scrollLeft || 0]));
   $("dev-cards").replaceChildren(...cards);
+  fitTables();
+  for (const c of cards) {
+    const left = scrolled.get(c.dataset?.section), scroll = c.querySelector?.(".dev-scroll");
+    if (left && scroll) scroll.scrollLeft = left;
+  }
 }
 // ---- CSV export
 // Toolbar icon (wide screens, before "Columns"): saves the list as shown – search, filter

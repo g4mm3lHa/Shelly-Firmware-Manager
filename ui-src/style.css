@@ -552,6 +552,15 @@ button.cell-link:disabled{color:inherit;opacity:1}
   td.c-ip,td.c-firmware{font-variant-numeric:tabular-nums}
   td.c-status .status-cell{justify-content:center}
   td.c-action .act-strip{margin:0 auto}
+  /* Narrow windows (issue #20): the table keeps the widths of its shown columns plus room for
+     the name (--dev-min, set by devices.js) and scrolls sideways inside the card; thin bar in
+     the line colour, visible while there is more to scroll */
+  .dev-scroll{overflow-x:auto}
+  table:where(.dev-table){width:max(100%,var(--dev-min,0px))}
+  .dev-scroll::-webkit-scrollbar{height:6px}
+  .dev-scroll::-webkit-scrollbar-thumb{background:var(--line);border-radius:3px}
+  .dev-scroll::-webkit-scrollbar-track{background:transparent;margin:0 16px}
+  @supports not selector(::-webkit-scrollbar){.dev-scroll{scrollbar-width:thin;scrollbar-color:var(--line) transparent}}
 }
 /* Battery device marker after the name; IP of a sleeping battery device dimmed */
 .battery{display:inline-flex;flex:none;color:var(--secondary-text-color)}

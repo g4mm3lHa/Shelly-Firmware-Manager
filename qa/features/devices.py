@@ -420,6 +420,36 @@ def _columns(c):
     f.locator("#cols-devices .sort-item", has_text="Reset columns").click()
     check(f"{case}: Reset columns – column back, no dot", f.locator("#dev-cards th.c-gen").first.is_visible() and not dot())
     page.keyboard.press("Escape")
+    _narrow_table(c)
+
+
+SCROLL_JS = """() => { const s = document.querySelector('#dev-cards .dev-scroll'), r = e => e.getBoundingClientRect();
+  return {wide: matchMedia('(min-width:701px)').matches, client: s.clientWidth, scroll: s.scrollWidth, left: s.scrollLeft,
+    name: Math.round(r(s.querySelector('th.c-device')).width), overflow: getComputedStyle(s).overflowX}; }"""
+
+
+def _narrow_table(c):
+    """Narrow window (issue #20): the table keeps its column widths plus 220 px for the name and
+    scrolls sideways inside the card; a new rendering keeps the scroll position."""
+    case, f, page = c.case, c.f, c.page
+    size = page.viewport_size
+    wide = f.evaluate(SCROLL_JS)
+    check(f"{case}: wide window – the device table does not scroll", wide["scroll"] <= wide["client"], str(wide))
+    page.set_viewport_size({"width": 860, "height": size["height"]})
+    narrow = f.evaluate(SCROLL_JS)
+    if narrow["wide"]:   # embedded in a narrow frame the phone tiles may apply: nothing to scroll then
+        check(f"{case}: narrow window – the table scrolls sideways, the name keeps 220 px",
+              narrow["overflow"] == "auto" and narrow["scroll"] > narrow["client"] and narrow["name"] == 220, str(narrow))
+        f.evaluate("() => { document.querySelector('#dev-cards .dev-scroll').scrollLeft = 120; }")
+        btn = f.locator('#view-devices .tb-extra .tool-btn[aria-label="Columns"]')
+        btn.click()
+        f.locator('#cols-devices .sort-item[data-col="ntp"]').click()
+        more = f.evaluate(SCROLL_JS)
+        check(f"{case}: narrow window – an added column widens the table, the scroll position stays",
+              more["scroll"] > narrow["scroll"] and more["left"] == 120 and more["name"] == 220, str(more))
+        f.locator("#cols-devices .sort-item", has_text="Reset columns").click()
+        page.keyboard.press("Escape")
+    page.set_viewport_size(size)
 
 
 def _sections(c):
