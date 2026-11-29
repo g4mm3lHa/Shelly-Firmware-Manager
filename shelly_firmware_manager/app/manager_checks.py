@@ -673,6 +673,7 @@ class Checks(Backups):
                 self.credentials.remove(entry["id"])
                 continue
             entries[entry["id"]] = entry
+        self._merge_duplicates(entries)
 
         def label(i: str) -> str:
             """Sort key: the name shown in HA (user-given name first)."""
@@ -680,6 +681,61 @@ class Checks(Backups):
 
         order = sorted(entries, key=label)
         return {i: entries[i] for i in order}
+
+    def _merge_duplicates(self, entries: dict[str, dict[str, Any]]) -> None:
+        """Home Assistant may list the same Shelly twice (two registry entries with the same
+        MAC address, e.g. after a firmware changed the device ID). Such entries become one
+        device, silently (issue #19): the entry the app already lists is kept (with its
+        stored data, password and schedules; of several the one checked successfully
+        last), else the one Home Assistant changed last. The other entry is removed from
+        entries and, if listed, from the devices; its stored password moves to the kept
+        entry if that has none, and its schedules follow the kept entry. Only the MAC
+        address is compared, never the address (a wrong configuration may give several
+        real devices one address); entries without a MAC stay as they are."""
+        groups: dict[str, list[str]] = {}
+        for device_id, entry in entries.items():
+            mac = _registry_mac(entry)
+            if mac is not None:
+                groups.setdefault(mac, []).append(device_id)
+        for ids in groups.values():
+            if len(ids) < 2:
+                continue
+
+            def rank(i: str) -> tuple[bool, float, float, str]:
+                """Listed first, then last successful check, then last change in Home Assistant."""
+                dev = self.devices.get(i)
+                entry = entries[i]
+                changed = entry.get("modified_at") or entry.get("created_at") or 0
+                return (
+                    dev is not None,
+                    float(dev.get("last_success") or 0) if dev else 0.0,
+                    float(changed) if isinstance(changed, int | float) else 0.0,
+                    i,
+                )
+
+            keep = max(ids, key=rank)
+            for other in ids:
+                if other == keep:
+                    continue
+                busy = other in self.installing or other in self.device_checks or other in self.reloading
+                if other in self.devices and (busy or other in self.restoring):
+                    continue  # both stay listed until a check when nothing runs on it
+                entries.pop(other)
+                if other not in self.devices:
+                    continue
+                self.devices.pop(other)
+                try:
+                    if self.credentials.has_device_password(keep):
+                        self.credentials.remove(other)
+                    else:
+                        self.credentials.rename(other, keep)
+                except ShellyError as err:
+                    log.warning("Stored password of a second registry entry not moved: %s", err)
+                self._moved_device(other, keep)
+                log.info(
+                    "%s: Home Assistant lists this Shelly twice (same MAC address) – shown once",
+                    self._entry_name(entries[keep]),
+                )
 
     async def _check_entry(
         self,
