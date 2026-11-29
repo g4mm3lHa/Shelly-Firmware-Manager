@@ -2,23 +2,8 @@
 
 ## 3.13.2
 
-Release candidate. Fixes for Shelly firmware 2.x (two-step update, HTTPS, sign-in block,
-access point, removed settings) and fewer requests to Home Assistant and the Shellys.
-
-Changes in rc3
-
-Fixed
-- Bluetooth on firmware 2.0 and later: shown as automatic instead of not supported (the
-  Shelly has no switch any more and turns it on itself); Home Assistant's Bluetooth proxy
-  is detected there too.
-- Devices: a Shelly that Home Assistant lists twice (same MAC address) is shown and
-  checked once instead of twice (#19).
-- Devices table: in a narrow window (tablet, open Home Assistant sidebar) the table
-  scrolls sideways inside its card instead of cutting off the right columns (#20).
-- Access point form: the tick shows the current state; while the access point is off the
-  form opens unticked.
-
-Changes in rc1
+Released 2026-11-29. Fixes for Shelly firmware 2.x (two-step update, HTTPS, sign-in
+block, access point, Bluetooth, removed settings) and fewer requests to Home Assistant.
 
 Changed
 - Installation (Gen2+): a Shelly that comes back on its old version during a two-step
@@ -38,8 +23,16 @@ Fixed
   still binds it to its 2.2.0 device ID; "Change password" moves it to the current ID.
 - Access point form: a refused open access point after a password, and other refused
   values (code -103), get a readable text.
+- Access point form: the tick shows the current state; while the access point is off the
+  form opens unticked.
 - Comparison after an update: settings the new firmware dropped are listed apart and no
   longer count as changed.
+- Bluetooth on firmware 2.0 and later: shown as automatic instead of not supported (no
+  switch any more, the Shelly turns it on itself); the Bluetooth proxy is detected too.
+- Devices: a Shelly that Home Assistant lists twice (same MAC address) is shown and
+  checked once instead of twice.
+- Devices table: in a narrow window (tablet, open Home Assistant sidebar) the table
+  scrolls sideways inside its card instead of cutting off the right columns.
 
 ## 3.13.1
 
