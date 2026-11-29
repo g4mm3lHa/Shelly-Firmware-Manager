@@ -54,12 +54,20 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
 - "Install update" only for Ready (or a failed installation or a store fallback), not
   ignored, no check running. Red "Install" button next to the status (table and phone
   tiles; on phones the size of the status pill, 26 px).
+- **The server decides, the UI shows:** per device the state carries the shown status,
+  the section and why an action is not possible now (`install_blocker`, `edit_blocker`,
+  `menu_blocker`, `downgrade_blocker`, `bulk_step`); the same rule refuses the API call.
+  While a device is installed, checked, reloaded, restored or restarted its action icons,
+  the NTP cell, the pencil and Restart are greyed out with "Not available – <reason>" in
+  the tooltip; the row menu greys out its entries with the reason below them. "Install
+  now" of a scheduled installation follows the install rule (only the plan may block).
 - A confirmed installation keeps the device in "Updates available" as "Updated", an
   unconfirmed one with the status "Unconfirmed" (both: no checkbox, same indentation;
   not after a downgrade); a **failed installation** stays there as "Error" **with
   checkbox and Install** (marker `install_failed`, file stays provided; not after a
   failed downgrade); the result of a single check of the device or a full check decides
-  afterwards – while the check runs the device stays in the card (UI `shownUpdates`).
+  afterwards – while the check runs the device stays in the card (server field
+  `section`; also after a page reload).
 - **Activity pills (2026-11-24, mockup `design-modern/H3`, decisions P1–P3):** while the
   check of a device waits for the Shelly update server: "Shelly server …" with spinner,
   blue, yellow 5 s after the page first saw the wait, until error or success. After
@@ -74,13 +82,14 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   Sort order, hidden columns and column order are kept per browser (localStorage);
   start: device name ascending.
 - **Filter (3.8.0, mockup `3.8.0/03`):** popover of the filter icon (see common.md
-  "Toolbar"): All, Updates, Attention, Not checked, Up-To-Date, Unprotected, Asleep,
-  Ignored, Removed, Other Shellys – the order of the sections (Unprotected after
-  Up-To-Date, Asleep directly above Ignored); counts respect the search. A filter shows
+  "Toolbar"): All, Updates, Beta updates, Scheduled, Attention, Not checked, Up-To-Date,
+  Unprotected, Cloud on, Access point on, Debug log on, Unknown, On hold, Asleep,
+  Ignored, Removed, Other Shellys – the order of the sections (the security filters
+  after Up-To-Date, Asleep directly above Ignored); counts respect the search. A filter shows
   only its section(s); Unprotected keeps the rows in their sections. Tooltips: Attention,
   Not checked, Asleep, Removed ("Devices removed from Home Assistant / the Shelly
   integration"), Other Shellys. "Unprotected" = `auth_enabled` false on the device
-  (unknown does not count); filter only, no action. Spelling "Up-To-Date" like the
+  (unknown does not count, see "Security"); filter only, no action. Spelling "Up-To-Date" like the
   status label.
 - **Host name column (3.8.0, mockup `3.8.0/05`):** optional column "Host name" (between
   "Last update" and "NTP" in the Columns menu); phones: row "Host name" in the details.
@@ -106,6 +115,11 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   2026-11-26), "?" unknown; the popup's status strip uses the same colour.
 - Lock green = protected and password stored in the app, yellow = protected without
   stored password, else grey.
+- **Time of the values (Q4, approved 2026-11-29):** the tooltips of the action icons (not
+  of greyed-out "not supported" ones) end with a line "Read: <date time>" (when the
+  settings were last read from the device: check, reload, dialog, read-back); a sleeping
+  battery device shows "Last known value · read: <date time>". The icons themselves stay
+  as they are.
 - Access point (MDI "access-point"), actions (link icon) and schedules red while
   active.
 - **Websocket debug log** (MDI "bug", Gen2+, `debug_ws`: read from `Shelly.GetConfig`
@@ -144,7 +158,10 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   "8 to 63 characters. Sent to the Shelly only – this app does not store it.") and "Open – no password" (red
   warning "Open access point." and the tick "I accept the risk of an open access point");
   a running protected access point offers "Keep the current password" (preselected), "Set
-  a new password", "Open – no password". "More options": "Range extender" only if the
+  a new password", "Open – no password"; a running open access point has "Open – no
+  password" chosen (the state of the device; Save needs the risk tick as for every open
+  access point), and Save without a change reads "Nothing changed." (Q1, mockup
+  `3.13.3-istzustand/mockup-ap-formular.png`, approved 2026-11-29). "More options": "Range extender" only if the
   device reports it. Hint "Only the access point is changed; …". "Save" stays disabled
   without a password of 8 to 63 characters (the Shelly refuses others; the server checks
   it too, live test 3.13.0-rc1) or the accepted risk; the app checks nothing else, a
@@ -273,8 +290,11 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
 - **Security (C5, 9 a; rc2 changes approved 2026-11-24):** narrow strip "Security" above the
   cards (below "Getting started"): counters Unprotected (lock), Cloud, Access point, Debug log
   (short names; the filter entries keep "Cloud on", "Access point on", "Debug log on"), each
-  only while above 0 (an active filter keeps its tile); unknown states do not count; all 0:
-  one green check tile "No findings". Phones (≤ 700 px): symbol and number only, the name in
+  only while above 0 (an active filter keeps its tile). A device whose settings could not be
+  read (`settings_error`) or a sleeping battery device counts in none of them but in the last
+  tile "Unknown" ("!" icon, same style; filter entry "Unknown" after "Debug log on"; Q3, mockup
+  `3.13.3-istzustand/mockup-security-streifen.png`, approved 2026-11-29); all 0, "Unknown"
+  too: one green check tile "No findings". Phones (≤ 700 px): symbol and number only, the name in
   the tooltip (variant A). A click sets the filter, a second click
   clears it (tile marked while active). Filter entries "Access point on" and "Debug log on"
   after "Cloud on".

@@ -46,7 +46,7 @@ def firmware_store(browser, out):
             icons = f.locator(".fw-row .actions button[aria-label^='Downgrade to']").count()
             check(f"{case}: downgrade off – no downgrade icon", icons == 0, str(icons))
             ctx.close()
-        ctx, page, f, errors = open_page(browser, FEATURES, width, scheme, embedded, ignore=("/upload/confirm",))
+        ctx, page, f, errors = open_page(browser, FEATURES, width, scheme, embedded, ignore=("/upload/confirm", "/password/state"))
 
         c = SimpleNamespace(case=case, f=f, page=page, out=out, width=width, index=index, last=last)
         _device_list(c)

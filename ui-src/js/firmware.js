@@ -24,7 +24,7 @@ function setFirmwareSort(value) { fwSort = value; saveLocal("firmware", fwSort);
 const fwSortControl = sortControl(FW_SORT_FIELDS, setFirmwareSort);
 $("fw-sort").replaceWith(fwSortControl.node);
 /** Sort value of a card (its files, newest first): newest version, total size, latest storage date. */
-const CARD_VALUES = {type: (type, files) => type, version: (type, files) => files[0].version || "",
+const CARD_VALUES = {type: type => type, version: (type, files) => files[0].version || "",
   size: (type, files) => files.reduce((sum, f) => sum + (f.size || 0), 0),
   stored: (type, files) => Math.max(...files.map(f => f.downloaded || 0))};
 /** Compare two cards [type, files] by the chosen field; ties by firmware ID. */
@@ -132,10 +132,10 @@ const INTERMEDIATE_TIP = t("Intermediate version: required step before newer fir
  *  usual installation dialog (same conditions as "Install update" in the Devices tab). */
 function firmwareDevice(entry) {
   const s = ui.state || {devices: []}, d = s.devices.find(x => x.id === entry.id);
-  const blocker = installBlocker(d, s), go = el("button", t("Install"), "danger small");
+  const blocker = installBlocker(d), go = el("button", t("Install"), "danger small");
   go.disabled = !!blocker; setTip(go, blocker || t("Install this firmware on the device"));
   go.setAttribute("aria-label", t("Install on {name}", {name: entry.name}));
-  go.onclick = () => { if (d && installable(d, ui.state)) openInstall([d]); };
+  go.onclick = () => { if (installable(d)) openInstall([d]); };
   return box("li", null, el("span", entry.name), go);
 }
 /** Dialog with the changelog kept with a stored firmware (nothing is requested

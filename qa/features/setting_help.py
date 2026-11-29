@@ -2,6 +2,8 @@
 of the card Display, the two save areas, the dialog "Unsaved changes" and the language
 change on the Settings tab (demo "idle" on 8801)."""
 
+from playwright.sync_api import Error as PlaywrightError
+
 from features.base import IDLE, OVERFLOW_JS, check, dialog, open_page, tip_text, wait_until
 
 ROOT_COLOR = "() => [document.documentElement.dataset.baseColor, getComputedStyle(document.documentElement).getPropertyValue('--primary-color').trim()]"
@@ -206,9 +208,12 @@ def _restart_to_tab(case, page, f):
         if not posted:
             route.continue_()
             return
-        answer = route.fetch().json()
-        answer["start_id"] = "restarted"
-        route.fulfill(json=answer)
+        try:
+            answer = route.fetch().json()
+            answer["start_id"] = "restarted"
+            route.fulfill(json=answer)
+        except PlaywrightError:  # the page navigated away (the restart) while the poll was routed
+            pass
 
     page.route("**/api/settings", settings)
     page.route("**/api/state", state)

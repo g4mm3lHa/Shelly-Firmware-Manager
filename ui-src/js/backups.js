@@ -68,7 +68,7 @@ const jobRunning = s => !!(s && ((s.backup_job && !s.backup_job.finished) || (s.
  *  else. A failed request (app restarting, session renewed) is repeated. */
 async function follow(node, draw) {
   for (;;) {
-    let s = null;
+    let s;
     try { s = await api("api/state"); } catch (e) { s = null; }
     if (!node.isConnected || !modalOpen()) return;
     if (s && draw(s)) return;

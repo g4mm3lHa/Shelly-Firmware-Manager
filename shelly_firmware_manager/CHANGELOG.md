@@ -1,5 +1,33 @@
 # Changelog
 
+## 3.13.3
+
+Release candidate. The device list shows why an action is not possible right now, and
+the Security strip names devices whose state is unknown.
+
+Changes in rc1
+
+Changed
+- Devices: while a device is installed, checked, reloaded, restored or restarted, its
+  action icons and row menu entries are greyed out with the reason.
+- Devices: Install, Install now, Downgrade and the password action of several devices
+  follow the rules of the app itself; a blocked action is shown before its dialog.
+- Security strip: devices whose settings could not be read and sleeping battery devices
+  count under a new "Unknown" tile (also a filter); "No findings" only without them.
+- Action icons: the tooltip names when the settings were last read from the device; a
+  sleeping battery device shows its last known value.
+- Password dialog: reads the protection state from the Shelly when it opens.
+- Devices: a running installation no longer redraws the list every few seconds; the
+  seconds of its step count on in the browser.
+
+Fixed
+- Access point form: an access point that is on and open opens with "Open – no
+  password" chosen; saving it unchanged reports that nothing changed.
+- Install now of a scheduled installation during a restore or a schedule run is refused
+  instead of dropping the plan without installing.
+- Devices: a device in "Updates available" stays there while it is checked again, also
+  after a page reload, and while a just updated device is downgraded.
+
 ## 3.13.2
 
 Released 2026-11-29. Fixes for Shelly firmware 2.x (two-step update, HTTPS, sign-in

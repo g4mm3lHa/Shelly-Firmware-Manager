@@ -72,7 +72,12 @@ as the UI change). Read when you change a dialog, the toolbar, card heads or too
   box to update the password in the HA Shelly integration. The yellow "Keep the
   password safe …" warning stays. Value list under the strip: only "Stored in this app"
   (the protection state stands in the strip, 2026-11-22). Storing an existing password:
-  button "Test & store".
+  button "Test & store". The dialog reads the protection live from the Shelly when it
+  opens ("Reading current values from the Shelly …" like the other device dialogs; one
+  request to `/shelly` without credentials); strip and modes follow that value, not the
+  one of the last check (Q2, approved 2026-11-29). Without an answer a stored password
+  can still be deleted: the dialog then offers only "forget", with the reason in a yellow
+  box and the strip "Unknown".
 - Phones (2026-11-19): `#dlg-body` top padding 12 px; warning toast as wide as its
   text, at most the width minus 16 px on each side.
 

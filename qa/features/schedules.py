@@ -76,7 +76,7 @@ def _downgrade_view(c):
         for d in s["devices"]:
             if d["name"] == "Hall":
                 d.update(status="installing", downgrade=True, target="1.3.1", ota_progress=60, installing=True,
-                         section="up_to_date", message="Downgrade started")
+                         section="up_to_date", message="Downgrade started", status_shown="downgrading", has_update=False)
         route.fulfill(json=s)
 
     page.route("**/api/state", state)

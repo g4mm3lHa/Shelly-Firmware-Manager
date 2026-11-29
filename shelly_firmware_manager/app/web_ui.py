@@ -78,6 +78,25 @@ def asset_version() -> str:
     return digest.hexdigest()[:16]
 
 
+def state_tag(state: dict[str, Any], body: str, marks: dict[str, float]) -> str:
+    """ETag of api/state: a hash of the body, but without the running seconds of an
+    installation step (install_step.seconds grow every second while nothing else
+    changes). marks: per device the start of the step's quiet time (a new sign of life
+    resets it, so the seconds start again from 0 and the tag changes); the step itself,
+    its position and "late" still count."""
+    steps = [d for d in state["devices"] if d.get("install_step")]
+    if steps:
+        quiet = {
+            **state,
+            "devices": [
+                {**d, "install_step": {**d["install_step"], "seconds": marks.get(d["id"])}} if d in steps else d
+                for d in state["devices"]
+            ],
+        }
+        body = json.dumps(quiet, separators=(",", ":"))
+    return '"' + hashlib.sha256(body.encode()).hexdigest()[:32] + '"'
+
+
 # Red "(beta)" next to the app title (phones inside Home Assistant: above the header
 # pills) for a pre-release version only; a final version never shows it
 BETA_MARK = '<sup class="beta">(beta)</sup>'
@@ -157,9 +176,13 @@ def build_ui_app(mgr: Manager, ingress_ip: str = INGRESS_PROXY_IP, app_version: 
         part of it on purpose (IP column, link to the web interface of the device).
 
         Conditional: the ETag is a hash of the body; a matching If-None-Match gets an
-        empty 304, so an unchanged state is neither sent nor parsed by the UI."""
-        body = json.dumps(mgr.public_state(), separators=(",", ":"))
-        etag = '"' + hashlib.sha256(body.encode()).hexdigest()[:32] + '"'
+        empty 304, so an unchanged state is neither sent nor parsed by the UI. The running
+        seconds of an installation step do not count (state_tag): the UI counts on from the
+        time it received them, the list is drawn anew only on a real change (also a new sign
+        of life of the step, which starts its seconds again)."""
+        state = mgr.public_state()
+        body = json.dumps(state, separators=(",", ":"))
+        etag = state_tag(state, body, {key: step["quiet"] for key, step in mgr.install_steps.items()})
         if request.headers.get("If-None-Match") == etag:
             return web.Response(status=304, headers={"ETag": etag})
         return web.Response(text=body, content_type="application/json", headers={"ETag": etag})
@@ -191,6 +214,7 @@ def build_ui_app(mgr: Manager, ingress_ip: str = INGRESS_PROXY_IP, app_version: 
     app.router.add_post("/api/devices/{id}/settings", devices.settings_change)
     app.router.add_post("/api/devices/{id}/restart", devices.restart)
     app.router.add_post("/api/devices/{id}/password", devices.device_password)
+    app.router.add_post("/api/devices/{id}/password/state", devices.password_state)
     app.router.add_post("/api/devices/{id}/ignore", devices.ignore)
     app.router.add_post("/api/devices/{id}/reload", devices.reload_device)
     app.router.add_post("/api/devices/{id}/forget", devices.forget_device)

@@ -17,7 +17,8 @@ export const ui = {state: null, firmware: [], firmwareTotal: 0, firmwareFree: nu
   devFilter: "all", fwFilter: "all", logFilter: "all", rendered: "",
   backups: null,        // lists of the Backups tab (api/backups); null until fetched
   logsUnreadFrom: null, // Logs tab open: mark of the newest entry read before it was opened
-  logsLoaded: 0};       // time of the last log fetch (0 = fetch at the next refresh)
+  logsLoaded: 0,        // time of the last log fetch (0 = fetch at the next refresh)
+  stateAt: 0};          // time the state body arrived (running seconds count on from it)
 export const selected = new Set();       // device IDs ticked for a (multi) installation
 export const openDetails = new Set();    // keys of expanded <details>, kept across re-renders
 
@@ -110,16 +111,19 @@ export async function uploadFile(file, path = "api/firmware/upload", onProgress)
   }
   return answer;
 }
-let stateTag = null;
-/** Device state; conditional request: an unchanged state (304) reuses the last one. The
+let stateTag = null, committed = null;   // ETag of the last 200 and the state it belongs to
+/** Device state; conditional request: an unchanged state (304) reuses the last one (the
+ *  running seconds of an installation step do not change its ETag: see stepSeconds). The
  *  status messages of the devices and the reason of the download base URL arrive in
  *  English and are translated here once, for every place that shows them. */
 export async function getState() {
+  stateTag = stateTag && ui.state === committed ? stateTag : null;   // the last 200 was not taken over: ask unconditionally
   const r = await fetch("api/state", stateTag && ui.state ? {headers: {"If-None-Match": stateTag}} : {});
   if (r.status === 304) return ui.state;
   if (!r.ok) throw await httpError(r);
-  stateTag = r.headers.get("ETag");
   const s = await r.json();
+  stateTag = r.headers.get("ETag"); committed = s;
+  ui.stateAt = Date.now();
   for (const d of s.devices || []) d.message = serverText(d.message);
   if (s.download_base) s.download_base.message = serverText(s.download_base.message);
   return s;
@@ -336,7 +340,7 @@ export async function copyText(text) {
   const focused = document.activeElement;
   (dlg.open ? dlg : document.body).append(helper);
   helper.focus(); helper.select(); helper.setSelectionRange(0, text.length);
-  let ok = false;
+  let ok;
   try { ok = document.execCommand("copy"); } catch (e) { ok = false; }
   helper.remove(); if (focused instanceof HTMLElement) focused.focus();
   return ok;

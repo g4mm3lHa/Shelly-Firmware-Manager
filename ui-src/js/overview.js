@@ -79,16 +79,26 @@ export function areaChoice(name, devices, label, chosen) {
 
 // ---------------------------------------------------------------- Security
 // Narrow strip above the device cards: counters of no password protection, cloud, access
-// point and websocket debug log switched on, each only while it is above 0 (unknown states
-// do not count); all 0: one green check "No findings". Tiles carry a short name (phones:
-// symbol and number only, the name in the tooltip); the filter entries keep the long one.
-// A click sets the matching filter of the list, a second click clears it.
+// point and websocket debug log switched on, each only while it is above 0. A device whose
+// settings could not be read at its last check or reload (settings_error) or a sleeping
+// battery device shows its last known values: it counts in none of them but in "Unknown".
+// "No findings" (green check) only while every counter, "Unknown" too, is 0.
+// Tiles carry a short name (phones: symbol and number only, the name in the tooltip); the
+// filter entries keep the long one. A click sets the matching filter of the list, a second
+// click clears it.
+/** True while the security state of a device is not known: not read at the last check or reload, or asleep. */
+const securityUnknown = d => !!d.settings_error || d.status === "asleep";
+/** A known security state of a device passes the test. */
+const known = test => d => !securityUnknown(d) && test(d);
 /** [key, filter name, tile name, icon, test, tooltip] of each counter. */
 export const SECURITY_ITEMS = [
-  ["unprotected", t("Unprotected"), t("Unprotected"), "lock", d => d.auth_enabled === false, t("Devices without password protection: anyone in the network can switch and change them.")],
-  ["cloud", t("Cloud on"), t("Cloud"), "cloud", d => d.cloud === true, t("Devices with the Shelly cloud switched on.")],
-  ["ap", t("Access point on"), t("Access point"), "ap", d => d.ap === true, t("Devices whose own Wi-Fi access point is switched on.")],
-  ["debug", t("Debug log on"), t("Debug log"), "bug", d => d.debug_ws === true, t("Devices with the websocket debug log switched on.")],
+  ["unprotected", t("Unprotected"), t("Unprotected"), "lock", known(d => d.auth_enabled === false),
+    t("Devices without password protection: anyone in the network can switch and change them.")],
+  ["cloud", t("Cloud on"), t("Cloud"), "cloud", known(d => d.cloud === true), t("Devices with the Shelly cloud switched on.")],
+  ["ap", t("Access point on"), t("Access point"), "ap", known(d => d.ap === true), t("Devices whose own Wi-Fi access point is switched on.")],
+  ["debug", t("Debug log on"), t("Debug log"), "bug", known(d => d.debug_ws === true), t("Devices with the websocket debug log switched on.")],
+  ["unknown", t("Unknown"), t("Unknown"), "alert", securityUnknown,
+    t("Devices whose settings could not be read at the last check, and sleeping battery devices: their security state is not known.")],
 ];
 /** The strip "Security" for the devices (search applied). */
 export function securityStrip(devices) {

@@ -19,68 +19,55 @@ import {SECURITY_ITEMS, anyArea, areaFilterNode, areaMatch, saveCsv, securityStr
 // Gen1 updates are disabled are both shown as "Not checked"
 const STATUS_LABELS = {"up-to-date": t("Up-To-Date"), available: t("Available"), ready: t("Ready"), queued: t("Queued"),
   installing: t("Installing"), unconfirmed: t("Unconfirmed"), error: t("Error"), unregistered: t("Not checked"), skipped: t("Not checked"),
-  updated: t("Updated"), asleep: t("Asleep"), scheduled: t("Scheduled")};
+  updated: t("Updated"), asleep: t("Asleep"), scheduled: t("Scheduled"), downgrading: t("Downgrading")};
 // Battery device (detected from the device while it was awake) that did not answer the last check
 const asleep = d => d.status === "asleep";
-// A device with a confirmed or unconfirmed installation stays in the "Updates
-// available" card (without checkbox) until the next full check or a single check of
-// this device; a confirmed one is shown as "Updated", an unconfirmed one keeps its status
-const installedRecently = d => !!d.updated && ["up-to-date", "unconfirmed"].includes(d.status);
-// A failed installation also stays there until that check – with checkbox and
-// "Install" for a retry (its file stays provided); so does a stored version offered
-// for a manual installation while the Shelly update server could not be asked
-const failedInstall = d => d.status === "error" && !!(d.install_failed || d.store_fallback);
-const justUpdated = d => installedRecently(d) && d.status === "up-to-date";
-// An approved installation waiting for its time ("Install at") shows "Scheduled" in place of "Ready"
-const shownStatus = d => d.planned && d.status === "ready" && !d.installing ? "scheduled" :
-  d.installing && d.status === "ready" ? "queued" : justUpdated(d) ? "updated" : d.status;
-// A running downgrade is no offered update: the device stays in its section (the updates
-// card too, see listedUpdate), the row shows "installed → target" with the tag "Downgrade"
-const downgrading = d => !!d.downgrade && d.status === "installing";
-const hasUpdate = d => !downgrading(d) && ["available", "ready", "installing"].includes(d.status);
-// Ignored devices are not installable until they are resumed; nothing is installable
-// while the download base URL is missing or not usable; a scheduled
-// installation is started from the row menu ("Install now") only
-export const installable = (d, s) => !d.planned && (d.status === "ready" || failedInstall(d)) && !d.installing && !d.ignored && !s.scanning && !d.activity &&
-  !(s.download_base && s.download_base.issue);
-/** Why "Install" is not possible for a device right now (tooltip of the disabled button). */
-export function installBlocker(d, s) {
-  if (!d) return t("Device is not known anymore");
-  if (d.installing || d.status === "installing") return t("Installation is running");
-  if (s.scanning) return t("Check in progress");
-  if (d.activity) return d.activity === "restarting" ? t("The Shelly is restarting") : t("Device is being checked");
-  if (d.ignored) return t("Device is ignored");
-  if (s.download_base && s.download_base.issue) return s.download_base.message || t("Download base URL is not set");
-  return d.status === "ready" || failedInstall(d) ? null : t("Not provided for this device anymore");
+// The server names per device what the list shows and what is possible now:
+// status_shown ("scheduled" for an approved installation waiting for its time ("Install
+// at"), "queued", "updated", "downgrading", else the status), has_update (an offered
+// update, not a running downgrade), installed_recently (a confirmed or unconfirmed
+// installation kept in the updates card until the next full check or a check of the
+// device), retry (a failed installation, or a stored version offered while the Shelly
+// update server could not be asked, keeps its file: "Install" offers it again) and the
+// blocker codes install_blocker, edit_blocker, menu_blocker and downgrade_blocker
+// (null: possible; see blockerText).
+const justUpdated = d => d.status_shown === "updated";
+// A running downgrade is no offered update: the device stays in its section, the row
+// shows "installed → target" with the tag "Downgrade"
+const downgrading = d => d.status_shown === "downgrading";
+/** Shown status for labels and pill colours: a downgrade runs like an installation. */
+const shownStatus = d => downgrading(d) ? "installing" : d.status_shown;
+/** True while the provided update of the device can be installed now (Install, selection). */
+export const installable = d => !!d && !d.install_blocker;
+// Texts of the blocker codes of the server (the reason of a greyed-out control)
+const BLOCKER_TEXTS = {installing: () => t("Installation is running"), checking: () => t("Device is being checked"),
+  reloading: () => t("Device info is being reloaded"), restoring: () => t("A backup is being restored"),
+  restarting: () => t("The Shelly is restarting"), not_checked: () => t("Device has not been checked successfully yet"),
+  scanning: () => t("Check in progress"), schedule_running: s => t("Schedule “{name}” is running", {name: s.schedule_running}),
+  download_base: s => (s.download_base && s.download_base.message) || t("Download base URL is not set"), ignored: () => t("Device is ignored"),
+  gen1_disabled: () => t("Gen1 updates are disabled in the settings"), not_provided: () => t("Not provided for this device anymore"),
+  planned: (s, d) => t("Install at {time}", {time: d.planned ? d.planned.at_text : "–"})};
+/** Text of a blocker code of the server ("" for none). */
+export function blockerText(code, d, s = ui.state || {}) {
+  if (!code) return "";
+  return BLOCKER_TEXTS[code] ? BLOCKER_TEXTS[code](s, d || {}) : code;
 }
-// A downgrade needs a reached Gen2+ device, no check/installation, no scheduled
-// installation and a valid download URL
-const downgradable = (d, s) => d.gen >= 2 && !!d.ip && !d.planned && !d.installing && d.status !== "installing" && !s.scanning &&
-  d.activity !== "reloading" && !(s.download_base && s.download_base.issue);
-// Settings can be read/changed once the device was reached and while it is not updating or reloading
-const editable = d => !!d.ip && !!d.gen && !d.installing && d.status !== "installing" && d.activity !== "reloading" &&
-  d.activity !== "restarting";
+// Settings can be read and changed (also restart and password) while edit_blocker names
+// nothing: the device was reached and no installation, check, reload, restore or restart
+// runs on it; a greyed-out control names the reason in its tooltip
+const editable = d => !d.edit_blocker;
+/** Tooltip line of a greyed-out settings control: the reason; "" while editable. */
+const blockedLine = d => d.edit_blocker ? "\n" + t("Not available – {reason}", {reason: blockerText(d.edit_blocker, d)}) : "";
+/** Why "Install" is not possible for a device right now (tooltip of the disabled button); "" while possible. */
+export const installBlocker = d => d ? blockerText(d.install_blocker, d) : t("Device is not known anymore");
 
 // ---- Sections and filters
 // Sections of the device list in their order; the server names the section of every
 // device (field "section"), the read-only card "Other Shellys" follows them
 const SECTIONS = [["updates", t("Updates Available")], ["beta", t("Beta Updates")], ["attention", t("Attention")], ["not_checked", t("Not Checked")],
   ["up_to_date", t("Up-To-Date")], ["asleep", t("Asleep")], ["ignored", t("Ignored")], ["removed", t("Removed")]];
-// Devices shown in "Updates available" at the last render (kept there while checked)
-const shownUpdates = new Set();
-// A device listed in the updates card stays there while it is checked again (its markers
-// are reset by the check) or downgraded; the result decides at the next render without activity
-const listedUpdate = d => hasUpdate(d) || shownStatus(d) === "queued" || installedRecently(d) || failedInstall(d) ||
-  ((!!d.activity || downgrading(d)) && shownUpdates.has(d.id));
-/** Section of a device: removed and ignored by their marker, then the updates card – or
- *  the beta card for a beta version – (also while checked, see listedUpdate), else the
- *  section named by the server. */
-function sectionOf(d) {
-  if (d.removed) return "removed";
-  if (d.ignored) return "ignored";
-  if (["updates", "beta"].includes(d.section) || listedUpdate(d)) return d.beta ? "beta" : "updates";
-  return SECTIONS.some(([key]) => key === d.section) ? d.section : "not_checked";
-}
+/** Section of a device as the server names it (a device in the updates card stays there while it is checked). */
+const sectionOf = d => SECTIONS.some(([key]) => key === d.section) ? d.section : "not_checked";
 // Filter entries (popover of the toolbar) in the order of the sections; "Unprotected":
 // devices without password protection set on the device (filter only, the user acts per
 // device in the filtered list; an unknown state does not count); "Other Shellys": only
@@ -91,6 +78,8 @@ const inSection = key => d => sectionOf(d) === key;
 const held = d => !!(d.hold && d.hold.version);
 const holdTip = d => t("{version} was built on {built} ({age}). New versions are offered after {days} days (Settings → Checks): from {until}.",
   {version: d.hold.version, built: d.hold.built, age: daysAgo(d.hold.built), days: ui.state.offer_after_days, until: d.hold.until});
+/** Test of a counter of the strip "Security". */
+const securityTest = key => SECURITY_ITEMS.find(item => item[0] === key)[4];
 const FILTERS = [
   ["all", t("All"), () => true],
   ["updates", t("Updates"), inSection("updates")],
@@ -99,9 +88,10 @@ const FILTERS = [
   ["attention", t("Attention"), inSection("attention"), t("Devices with an error, an unconfirmed installation or no usable address")],
   ["not_checked", t("Not checked"), inSection("not_checked"), t("Devices never checked, and Gen1 devices while Gen1 updates are disabled")],
   ["up_to_date", t("Up-To-Date"), inSection("up_to_date")],
-  ["unprotected", t("Unprotected"), d => d.auth_enabled === false],
-  ["cloud", t("Cloud on"), d => d.cloud === true, t("Devices with the Shelly cloud switched on")],
-  // Access point and websocket debug log on: also set by the strip "Security"
+  // Same tests as the strip "Security" (a device with an unknown state counts in "Unknown" only)
+  ["unprotected", t("Unprotected"), securityTest("unprotected")],
+  ["cloud", t("Cloud on"), securityTest("cloud"), t("Devices with the Shelly cloud switched on")],
+  // Access point and websocket debug log on, unknown state: also set by the strip "Security"
   ...SECURITY_ITEMS.slice(2).map(([key, label, , , fn, tip]) => [key, label, fn, tip]),
   ["hold", t("On hold"), held, t("Devices with a new version that is not offered yet (Settings → Checks → “Offer updates only after”)")],
   ["asleep", t("Asleep"), inSection("asleep"), t("Battery devices that did not answer the last check")],
@@ -146,9 +136,12 @@ function stepLabel(d) {
   if (s.second_pass) return t("Installing again …");
   return (downgrading(d) ? t("Downgrading") : t("Installing")) + (typeof d.ota_progress === "number" ? ` ${d.ota_progress} %` : "");
 }
+/** Running seconds of the step: the server's value plus the time since the state arrived
+ *  (an unchanged state is not sent again while only the seconds grow). */
+const stepSeconds = s => s.seconds + Math.max(0, Math.floor((Date.now() - ui.stateAt) / 1000));
 /** Lines of the tooltip and the device details for the running step. */
 function stepLines(d) {
-  const s = d.install_step, vars = {seconds: s.seconds, usual: s.usual};
+  const s = d.install_step, vars = {seconds: stepSeconds(s), usual: s.usual};
   const lines = [t("Step {n} of {of}: {what}", {n: s.n, of: s.of, what: (STEP_TEXTS[s.step] || (() => s.step))(d)})];
   if (!s.late) lines.push(t("Running for {seconds} s (usually under {usual} s)", vars));
   else if (s.step === "install") lines.push(t("No progress for {seconds} s – longer than expected (usually under {usual} s)", vars));
@@ -198,7 +191,7 @@ function showStatus(d) {
   const head = d.install_step ? box("div", "dstatus", el("p", stepLines(d).join("\n"), "dmsg lines"), stepPill(d, "span")) :
     box("div", "dstatus", el("p", unreachable ? t("Not reachable") : d.message || "", "dmsg" + (bad ? " bad" : "")),
       el("span", STATUS_LABELS[key] || d.status, "pill p-" + (key || "").replace(/[^a-z]/g, "")));
-  const provided = hasUpdate(d) || failedInstall(d);
+  const provided = d.has_update || d.retry;
   modal(d.name, [head, unreachable ? unreachableBlock(d) : null,
     section(t("Firmware"), valueList([[t("Installed"), d.version],
       [t("Available"), held(d) ? t("{version} · on hold until {until}", {version: d.hold.version, until: d.hold.until}) :
@@ -213,7 +206,7 @@ function showStatus(d) {
     backupsSection(d)].filter(Boolean),
     // Ready (and installable): red button right of Close opens the existing install dialog
     [{text: t("Details for a bug ticket"), action: () => openReport(d)}, {text: t("Close")},
-      ...(installable(d, ui.state) ? [{text: t("Install update"), kind: "danger", action: () => openInstall([d])}] : [])]);
+      ...(installable(d) ? [{text: t("Install update"), kind: "danger", action: () => openInstall([d])}] : [])]);
   $("dlg-btns").firstChild.classList.add("dlg-left");
 }
 const AOP_NOTE = t("Power-on action: not available – this device has no switchable output.");
@@ -249,7 +242,7 @@ function aopButton(d, labeled) {
   }
   if (labeled) b.append(el("span", t("Power-on: {summary}", {summary: aopSummary(outputs)})));
   const text = t("Power-on action – {detail}", {detail: d.settings_error ? t("unknown – {error}", {error: d.settings_error.message}) :
-    outputs.map(o => `${o.name || o.key}: ${aopLabel(o.aop)}`).join(", ")});
+    outputs.map(o => `${o.name || o.key}: ${aopLabel(o.aop)}`).join(", ")}) + readLine(d) + blockedLine(d);
   b.setAttribute("aria-label", `${text} (${d.name})`); attachTip(b, () => text);
   b.disabled = !editable(d); b.onclick = () => editAop(d);
   return b;
@@ -267,7 +260,7 @@ const GEN1_AP_NOTE = t("Not available on Gen1: enabling the access point turns o
 const GEN1_DEBUG_NOTE = t("Gen1 devices have no websocket debug log.");
 const ACTION_ITEMS = [
   {key: "eco", icon: "eco", label: t("Eco mode"), on: t("on"), off: t("off"), edit: d => editEco(d)},
-  {key: "auth_enabled", icon: "lock", label: t("Password protection"), on: t("protected"), off: t("not protected"), edit: d => editPassword(d), always: true},
+  {key: "auth_enabled", icon: "lock", label: t("Password protection"), on: t("protected"), off: t("not protected"), edit: d => editPassword(d)},
   {key: "ap", icon: "ap", label: t("Access point"), on: t("on"), off: t("off"), alert: true, edit: d => editAccessPoint(d)},
   {key: "ble", icon: "ble", label: t("Bluetooth"), on: t("on"), off: t("off"), edit: d => editSwitch(d, "ble")},
   // Shelly cloud: yellow while on (the device is reachable from outside the network)
@@ -277,6 +270,10 @@ const ACTION_ITEMS = [
   // Debug output costs resources and may expose details: yellow while on
   {key: "debug_ws", icon: "bug", label: t("Websocket debug log"), on: t("on"), off: t("off"), warn: true, edit: d => editDebug(d)},
 ];
+/** Second tooltip line of an action icon: when the settings were read from the device (a
+ *  sleeping battery device shows its last known value); "" before the first read. */
+const readLine = d => !d.settings_at ? "" : "\n" + (asleep(d) ? t("Last known value · read: {time}", {time: fmt(d.settings_at)}) :
+  t("Read: {time}", {time: fmt(d.settings_at)}));
 /** State of one feature: "on" | "off" | "unknown" | "unsupported" | "auto" (Bluetooth only). */
 function featureState(d, key) {
   const v = d[key];
@@ -299,6 +296,8 @@ function actionButton(d, item, labeled) {
   if (unstored) text += " – " + t("password not stored in this app");
   if (item.key === "cloud" && state === "on") text += " – " + (d.cloud_connected ? t("connected to the Shelly cloud") : t("not connected at the moment"));
   if (item.key === "ble" && (state === "on" || state === "auto") && d.ble_proxy) text += " – " + t("used by Home Assistant as Bluetooth proxy");
+  if (state !== "unsupported") text += readLine(d);
+  if (!item.link && state !== "unsupported" && state !== "auto" && !gen1Ap) text += blockedLine(d);
   const url = item.link ? webUrl(d) : null;
   const node = item.link && url && state !== "unsupported" ? el("a") : el("button");
   node.className = `act s-${state}${item.alert ? " alert" : ""}${unstored || (item.warn && state === "on") ? " c-warn" : ""}`;
@@ -314,7 +313,7 @@ function actionButton(d, item, labeled) {
     const pill = state === "unsupported" ? t("Not supported") : t("Not available");
     node.onclick = () => notePopup(item.icon, item.label, pill, text);
   } else {
-    node.disabled = !(item.always ? !!d.ip && !!d.gen : editable(d)); node.onclick = () => item.edit(d);
+    node.disabled = !editable(d); node.onclick = () => item.edit(d);
   }
   return node;
 }
@@ -322,7 +321,8 @@ function actionButton(d, item, labeled) {
 function actionStrip(d, labeled) {
   const strip = box("div", labeled ? "act-strip labeled" : "act-strip", aopButton(d, labeled), ...ACTION_ITEMS.map(item => actionButton(d, item, labeled)));
   const r = el("button", null, "act restart"); r.append(icon("restart")); if (labeled) r.append(el("span", t("Restart")));
-  r.setAttribute("aria-label", t("Restart {name}", {name: d.name})); attachTip(r, () => t("Restart")); r.disabled = !editable(d); r.onclick = () => restartDevice(d);
+  r.setAttribute("aria-label", t("Restart {name}", {name: d.name})); attachTip(r, () => t("Restart") + blockedLine(d));
+  r.disabled = !editable(d); r.onclick = () => restartDevice(d);
   strip.append(r);
   return strip;
 }
@@ -371,7 +371,7 @@ function statusCell(d) {
   const key = shownStatus(d);
   // Gen2+ installations report the device's own download progress, then its restart
   const restarting = key === "installing" && d.ota_phase === "restarting";
-  const name = key === "installing" && downgrading(d) ? t("Downgrading") : STATUS_LABELS[key] || key || "–";
+  const name = STATUS_LABELS[d.status_shown] || key || "–";
   const label = restarting ? t("Restarting") : name + (key === "installing" && typeof d.ota_progress === "number" ? ` ${d.ota_progress} %` : "");
   const p = el("button", label, "pill p-" + (key || "").replace(/[^a-z]/g, ""));
   p.onclick = () => showStatus(d); attachTip(p, () => statusText(d));
@@ -382,12 +382,12 @@ function statusCell(d) {
  *  possible (same conditions as "Install update"). Not shown while a check runs for
  *  the device or its installation is queued. */
 function installButton(d) {
-  if (!(d.status === "ready" || failedInstall(d)) || d.activity || d.installing || d.planned) return null;
-  const blocker = installBlocker(d, ui.state), go = el("button", t("Install"), "danger small install");
+  if (!(d.status === "ready" || d.retry) || d.activity || d.installing || d.planned) return null;
+  const blocker = installBlocker(d), go = el("button", t("Install"), "danger small install");
   go.disabled = !!blocker;
   setTip(go, blocker || (d.store_fallback ? t("Install the stored version (not verified by the Shelly update server)") : t("Install the provided update")));
   go.setAttribute("aria-label", t("Install update on {name}", {name: d.name}));
-  go.onclick = () => { if (installable(d, ui.state)) openInstall([d]); };
+  go.onclick = () => { if (installable(d)) openInstall([d]); };
   return go;
 }
 /** Mobile only: expandable details with the controls hidden from the compact card.
@@ -421,18 +421,19 @@ const shortVersion = (d, v) => { const m = d.gen === 1 && GEN1_VERSION_RE.exec(v
 // Each column: label, cell renderer (returns nodes), sort value, fixed = always shown
 const COLUMNS = {
   select: {label: "", fixed: true, cell: d => {
-    if (installedRecently(d)) {   // no selection, but the row keeps the indentation of a checkbox
+    if (d.installed_recently) {   // no selection, but the row keeps the indentation of a checkbox
       const gap = input("checkbox", {disabled: true, className: "ghost", tabIndex: -1}); gap.setAttribute("aria-hidden", "true");
       return [gap];
     }
-    if (!installable(d, ui.state)) return [];
+    if (!installable(d)) return [];
     const cb = input("checkbox", {checked: selected.has(d.id)}); cb.setAttribute("aria-label", t("Select {name}", {name: d.name}));
     cb.onchange = () => { cb.checked ? selected.add(d.id) : selected.delete(d.id); render(true); };
     return [cb];
   }},
   device: {label: t("Device"), sort: d => d.name, cell: d => {
     // Shelly name + pencil: opens the existing Shelly-name dialog (no HA rename)
-    const pen = iconButton("pencil", t("Edit Shelly name of {name}", {name: d.name}), () => editValue(d, "name"), "pen"); pen.disabled = !editable(d);
+    const penLabel = t("Edit Shelly name of {name}", {name: d.name}), pen = iconButton("pencil", penLabel, () => editValue(d, "name"), "pen");
+    pen.disabled = !editable(d); setTip(pen, penLabel + blockedLine(d));
     // Tooltips name both names (mouse hover, touch tap)
     const ha = el("div", d.name, "name"), shellyName = el("span", d.shelly_name || "–");
     attachTip(ha, () => t("Home Assistant device name: {name}", {name: d.name}), true);
@@ -467,7 +468,7 @@ const COLUMNS = {
   }},
   gen: {label: "Gen", sort: d => d.gen, cell: d => [d.gen ?? "–"]},
   firmware: {label: t("Firmware"), sort: d => d.type, cell: d => {
-    const offer = d.offer_version && hasUpdate(d), down = downgrading(d) && d.target;
+    const offer = d.offer_version && d.has_update, down = downgrading(d) && d.target;
     const line = box("div", "nowrap", el("span", shortVersion(d, d.version) || "–"));
     if (offer) line.append(el("span", "→", "arrow"), el("span", shortVersion(d, d.offer_version), "newver"));
     else if (down) line.append(el("span", "→", "arrow"), el("span", d.target, "newver"));
@@ -497,7 +498,7 @@ const COLUMNS = {
   // NTP server: a click opens the NTP dialog of the device (like "NTP server" of the row menu)
   ntp: {label: "NTP", optional: true, sort: d => d.ntp, cell: d => {
     const b = el("button", d.ntp || "–", "cell-link"), label = t("Edit NTP server of {name}", {name: d.name});
-    setTip(b, label); b.setAttribute("aria-label", label); b.disabled = !editable(d); b.onclick = () => editValue(d, "ntp");
+    setTip(b, label + blockedLine(d)); b.setAttribute("aria-label", label); b.disabled = !editable(d); b.onclick = () => editValue(d, "ntp");
     return [b];
   }},
   menu: {label: "", fixed: true, cell: d => [iconButton("dots", t("Actions for {name}", {name: d.name}), e => openRowMenu(d, e.currentTarget))]},
@@ -669,7 +670,7 @@ function othersCard(list) {
  *  rows ("Other Shellys": only that card, "All": every card). */
 export function renderDevices() {
   const s = ui.state, q = searchText($("dev-search"));
-  const ok = new Set(s.devices.filter(d => installable(d, s)).map(d => d.id));
+  const ok = new Set(s.devices.filter(installable).map(d => d.id));
   for (const id of [...selected]) if (!ok.has(id)) selected.delete(id);
   followHostNames(); syncChooser();
   const searched = s.devices.filter(d => matches(q, [d.name, d.shelly_name, d.ip, d.host_name, d.model, d.type, d.area]));
@@ -687,7 +688,6 @@ export function renderDevices() {
   const rows = found.filter(filterFn(ui.devFilter)), bySection = new Map(SECTIONS.map(([key]) => [key, []]));
   shownRows = rows;
   for (const d of rows) bySection.get(sectionOf(d)).push(d);
-  for (const d of s.devices) if (["updates", "beta"].includes(sectionOf(d))) shownUpdates.add(d.id); else shownUpdates.delete(d.id);
   const cards = [];
   for (const [key, title] of SECTIONS) {
     const list = bySection.get(key);
@@ -733,7 +733,7 @@ let shownRows = [];
 /** Save the shown devices as CSV file. */
 function exportCsv() {
   const heads = [t("Name"), t("Shelly name"), t("Area"), t("Model"), t("Generation"), "IP", t("Firmware"), t("Available"), t("Status"), t("Last check")];
-  const lines = sortRows(shownRows).map(d => [d.name, d.shelly_name, d.area, d.model, d.gen, d.ip, d.version, hasUpdate(d) ? d.offer_version : "",
+  const lines = sortRows(shownRows).map(d => [d.name, d.shelly_name, d.area, d.model, d.gen, d.ip, d.version, d.has_update ? d.offer_version : "",
     STATUS_LABELS[shownStatus(d)] || d.status, d.last_check ? fmt(d.last_check) : ""]);
   const now = new Date();
   saveCsv([heads, ...lines], `shelly-devices-${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}.csv`);
@@ -824,18 +824,18 @@ function openRowMenu(d, anchor) {
     const b = el("button", text, cls); b.role = "menuitem"; b.disabled = !enabled;
     b.onclick = () => { closeRowMenu(true); fn(); }; items.push(b);
   };
-  // The full check blocks everything; otherwise only work on this device itself
-  const s = ui.state || {}, running = d.installing || d.status === "installing";
-  const blocked = s.scanning ? s.busy || t("Check in progress") : running ? t("Installation is running") :
-    d.activity ? (d.activity === "reloading" ? t("Device info is being reloaded") :
-      d.activity === "restarting" ? t("The Shelly is restarting") : t("Device is being checked")) : null;
+  // The full check blocks everything; otherwise only work on this device itself (menu_blocker)
+  const s = ui.state || {}, blocked = blockerText(d.menu_blocker, d, s);
   // Group 1: updates
   add(t("Check for updates"), () => checkDevice(d), !blocked);
-  if (installable(d, ui.state)) add(t("Install update"), () => openInstall([d]), true);   // only for Ready
+  if (installable(d)) add(t("Install update"), () => openInstall([d]), true);   // only for Ready
   if (held(d)) add(t("Offer update now"), () => offerNow(d), !blocked);
-  // Scheduled installation: install it now (the usual dialog) or cancel it
+  // Scheduled installation: install it now (the usual dialog; possible while only the plan
+  // blocks the installation, else with the reason below it) or cancel it
   if (d.planned) {
-    add(t("Install now"), () => openInstall([d]), !blocked && !d.activity);
+    const later = d.install_blocker !== "planned" ? blockerText(d.install_blocker, d, s) : "";
+    add(t("Install now"), () => openInstall([d]), !later);
+    if (later && later !== blocked) items.push(el("div", t("Not available – {reason}", {reason: later}), "menu-hint"));
     add(t("Cancel scheduled installation"), () => cancelPlan(d), true);
   }
   // Downgrade to a stored older version – Gen2+ only, also up to date / ignored devices,
@@ -844,7 +844,7 @@ function openRowMenu(d, anchor) {
   // scheduled installation blocks it like "Install": disabled with the hint below it
   if (d.gen >= 2 && s.allow_downgrade && d.planned) {
     add(t("Downgrade"), () => {}, false); items.push(el("div", t("Cancel the scheduled installation first"), "menu-hint"));
-  } else if (d.gen >= 2 && s.allow_downgrade) add(t("Downgrade"), () => openDowngrade(d), downgradable(d, ui.state) && d.downgrades > 0);
+  } else if (d.gen >= 2 && s.allow_downgrade) add(t("Downgrade"), () => openDowngrade(d), !d.downgrade_blocker && d.downgrades > 0);
   // Group 2: the device itself
   items.push(el("hr"));
   add(t("Device details"), () => showStatus(d), true);
@@ -859,7 +859,7 @@ function openRowMenu(d, anchor) {
   add(t("NTP server"), () => editValue(d, "ntp"));
   add(t("Power-on action"), () => editAop(d), can && !!(d.outputs && d.outputs.length));
   add(t("Eco mode"), () => editEco(d), can && typeof d.eco === "boolean");
-  add(d.password_set ? t("Device password (stored)") : t("Device password"), () => editPassword(d), !!d.ip && !!d.gen);
+  add(d.password_set ? t("Device password (stored)") : t("Device password"), () => editPassword(d));
   add(t("Backups"), () => openDeviceBackups(d.id), true);
   // Group 4: ignore – a device removed from Home Assistant cannot be ignored, it can be
   // removed from the list instead
@@ -884,16 +884,19 @@ function checkDevice(d) {
 function offerNow(d) {
   api(`${devUrl(d)}/offer-now`, {}).then(() => load(true)).catch(e => message(t("Offer update now"), e.message, "error"));
 }
+// Marks of a running Reload Device Info until the state of the server names them itself
+const RELOAD_MARKS = {activity: "reloading", install_blocker: "reloading", edit_blocker: "reloading", menu_blocker: "reloading"};
 /** Reload Device Info: device-only read (no firmware lookup), row shows the
- *  loading state, then a short success or warning – no popup. */
+ *  loading state (controls greyed out), then a short success or warning – no popup. */
 async function reloadDevice(d) {
-  const row = ui.state.devices.find(x => x.id === d.id); if (row) { row.activity = "reloading"; render(true); }
+  const row = ui.state.devices.find(x => x.id === d.id), before = row && {...row};
+  if (row) { Object.assign(row, RELOAD_MARKS); render(true); }
   try {
     const r = await api(`${devUrl(d)}/reload`, {});
     r.warning ? toast(`${d.name}: ${r.warning}`, true) : toast(t("{name}: device info reloaded", {name: d.name}));
   } catch (e) { toast(`${d.name}: ${e.message}`, true); }
-  // The state object may be reused for an unchanged (304) answer: undo the local mark
-  if (row && row.activity === "reloading") row.activity = null;
+  // The state object may be reused for an unchanged (304) answer: undo the local marks
+  if (row && row.activity === "reloading") for (const key of Object.keys(RELOAD_MARKS)) row[key] = before[key];
   load(true);
 }
 /** Ignore or resume a device (local only; resuming sends nothing to the device). */

@@ -124,8 +124,7 @@ def section_of(dev: Device) -> str:
         return SECTION_IGNORED
     if dev.get("downgrade") and status in PENDING:
         return str(dev.get("downgrade_from") or SECTION_UP_TO_DATE)
-    recent = dev.get("updated") and status in (STATUS_CURRENT, STATUS_UNCLEAR)
-    if status in (STATUS_AVAILABLE, *PENDING) or recent or holds_file(dev):
+    if status in (STATUS_AVAILABLE, *PENDING) or installed_recently(dev) or holds_file(dev):
         return SECTION_BETA if dev.get("beta") else SECTION_UPDATES
     if status in (STATUS_ERROR, STATUS_UNCLEAR) or dev.get("address_issue"):
         return SECTION_ATTENTION
@@ -134,6 +133,43 @@ def section_of(dev: Device) -> str:
     if status == STATUS_CURRENT:
         return SECTION_UP_TO_DATE
     return SECTION_NOT_CHECKED  # skipped, unregistered (older versions) or no result
+
+
+def installed_recently(dev: Device) -> bool:
+    """A confirmed or unconfirmed installation the device list keeps in the updates card
+    (marker updated) until the next full check or a check of the device."""
+    return bool(dev.get("updated")) and dev.get("status") in (STATUS_CURRENT, STATUS_UNCLEAR)
+
+
+def has_update(dev: Device) -> bool:
+    """An update is offered or provided for the device (available, ready, installing) –
+    not a running downgrade, which installs an older version."""
+    status = dev.get("status")
+    return status in (STATUS_AVAILABLE, *PENDING) and not (dev.get("downgrade") and status in PENDING)
+
+
+def shown_status(dev: Device, installing: bool) -> str | None:
+    """Status the device list shows (installing: the device is in the installation queue
+    or installs): "scheduled" for an approved installation waiting for its time,
+    "queued" for an approved one waiting for its slot, "updated" for a confirmed
+    installation kept in the updates card, "downgrading" for a running downgrade,
+    else the status itself (None: never checked)."""
+    status = dev.get("status")
+    if dev.get("planned") and status == STATUS_READY and not installing:
+        return "scheduled"
+    if installing and status == STATUS_READY:
+        return "queued"
+    if dev.get("updated") and status == STATUS_CURRENT:
+        return "updated"
+    if dev.get("downgrade") and status == STATUS_INSTALLING:
+        return "downgrading"
+    return str(status) if status else None
+
+
+def can_retry(dev: Device) -> bool:
+    """A failed installation (or a stored version offered while the manufacturer's server
+    could not be asked) that keeps its file: "Install" offers it again."""
+    return dev.get("status") == STATUS_ERROR and holds_file(dev)
 
 
 def holds_file(dev: Device) -> bool:
@@ -206,6 +242,36 @@ ACTIVITY_RELOADING = "reloading"  # Reload Device Info is reading the device
 ACTIVITY_SERVER = "server"  # the check waits for the answer of the Shelly update server
 
 ACTIVITY_RESTARTING = "restarting"  # restarted from the app, waiting for its answer
+
+# Why a device cannot be changed, checked or updated right now: one code per reason. The
+# state of every device names it (public_state: edit_blocker, menu_blocker, install_blocker,
+# downgrade_blocker), the UI translates the code; the API refuses with the text below.
+BLOCK_INSTALLING = "installing"  # the device is installed (or waits for its slot)
+BLOCK_CHECKING = "checking"  # the device is checked (single check, or its turn in the full check)
+BLOCK_RELOADING = "reloading"  # Reload Device Info reads the device
+BLOCK_RESTORING = "restoring"  # a backup is being restored to the device
+BLOCK_RESTARTING = "restarting"  # restarted from the app, waiting for its answer
+BLOCK_NOT_CHECKED = "not_checked"  # never reached: no address or generation known
+BLOCK_SCANNING = "scanning"  # the full check runs
+# Further reasons of the installation and the downgrade (texts: Installs.install_block_text,
+# FirmwareStore.downgrade_blocker)
+BLOCK_SCHEDULE = "schedule_running"  # a schedule of the Schedules tab runs
+BLOCK_DOWNLOAD_BASE = "download_base"  # the download base URL is not set or not usable
+BLOCK_IGNORED = "ignored"  # the device is ignored
+BLOCK_GEN1 = "gen1_disabled"  # Gen1 device while Gen1 updates are disabled in the settings
+BLOCK_NOT_PROVIDED = "not_provided"  # no update is provided for the device (anymore)
+BLOCK_PLANNED = "planned"  # an installation of the device is scheduled ("Install at")
+BLOCK_DOWNGRADE_GEN1 = "gen1"  # downgrades are offered for Gen2+ only
+BLOCK_DOWNGRADE_OFF = "off"  # the option "Allow downgrades" is off
+BLOCKER_TEXTS = {
+    BLOCK_INSTALLING: "Installation in progress – please try again afterwards",
+    BLOCK_CHECKING: "Device is being checked – please try again afterwards",
+    BLOCK_RELOADING: "Device info is being reloaded – please try again in a moment",
+    BLOCK_RESTORING: "A backup is being restored – please try again afterwards",
+    BLOCK_RESTARTING: "The Shelly is restarting – please try again in a moment",
+    BLOCK_NOT_CHECKED: "Device has not been checked successfully yet",
+    BLOCK_SCANNING: "Check in progress – please try again afterwards",
+}
 
 PART_PREFIX = ".part-"  # temporary download files (see shelly_cloud._store)
 
@@ -512,6 +578,9 @@ class ManagerCore:
         self.downloads: dict[str, dict[str, Any]] = {}
         self.firmware: dict[str, FirmwareMeta] = {}  # file name -> metadata of the stored firmware
         self.activity: dict[str, str] = {}  # HA device ID -> ACTIVITY_* while a check or restart runs
+        # HA device ID -> section (updates or beta) the device had when its check started: it
+        # stays there until the check of the device ends (shown_section; memory only)
+        self.kept_sections: dict[str, str] = {}
         self.progress: dict[str, Any] | None = None  # running full check: {"kind", "total", "done", "errors", "phase"}
         self.device_checks: dict[str, str] = {}  # HA device ID -> "queued"/"running" (single-device checks)
         self.storage_error: str | None = None  # last failure writing state.json (shown in the UI)
@@ -1183,12 +1252,66 @@ class ManagerCore:
                 raise ShellyError("Installation of this device in progress – please try again afterwards")
             self.device_checks[device_id] = "queued"
             self.activity[device_id] = ACTIVITY_WAITING
+            self.keep_section(device_id)
             return
         if self.device_checks:
             raise ShellyError(f"Not possible – single-device checks running: {len(self.device_checks)}")
         if self.installing:
             raise ShellyError(f"Not possible – installations running: {len(self.installing)}")
         self.progress = {"kind": kind, "total": 0, "done": 0, "errors": 0, "phase": "queued"}
+
+    def keep_section(self, device_id: str) -> None:
+        """A check of the device starts: a device in the updates or beta section stays
+        there until its check ends (the check resets the markers that put it there:
+        "updated", a failed installation, the stored fallback, the beta mark); the
+        result decides afterwards."""
+        section = section_of(self.devices.get(device_id, {}))
+        if section in (SECTION_UPDATES, SECTION_BETA):
+            self.kept_sections[device_id] = section
+
+    def shown_section(self, device_id: str) -> str:
+        """Section of the device list for the UI: section_of, but a device kept by
+        keep_section stays in its section while it is checked (removed and ignored
+        devices still go to their own section)."""
+        section = section_of(self.devices[device_id])
+        if section in (SECTION_REMOVED, SECTION_IGNORED):
+            return section
+        return self.kept_sections.get(device_id, section)
+
+    def device_busy(self, device_id: str) -> str | None:
+        """Work running on this device that leaves no room for another (BLOCK_* code),
+        else None: an installation, a check of the device (queued, or its turn in the
+        full check: Shelly update server, download), Reload Device Info, a restore, a
+        restart from the app. A device that only waits for its turn in the full check
+        is not busy itself."""
+        dev = self.devices.get(device_id, {})
+        activity = self.activity.get(device_id)
+        if device_id in self.installing or dev.get("status") == STATUS_INSTALLING:
+            return BLOCK_INSTALLING
+        if device_id in self.device_checks or activity in (ACTIVITY_CHECKING, ACTIVITY_SERVER, ACTIVITY_DOWNLOADING):
+            return BLOCK_CHECKING
+        if device_id in self.reloading:
+            return BLOCK_RELOADING
+        if device_id in self.restoring:
+            return BLOCK_RESTORING
+        if activity == ACTIVITY_RESTARTING:
+            return BLOCK_RESTARTING
+        return None
+
+    def edit_blocker(self, device_id: str) -> str | None:
+        """Why the settings of the device cannot be read or changed now (BLOCK_* code;
+        also restart, password and backup): device_busy, or the device was never
+        reached (no address or generation). None: possible."""
+        busy = self.device_busy(device_id)
+        if busy:
+            return busy
+        dev = self.devices.get(device_id, {})
+        return None if dev.get("origin") and dev.get("gen") else BLOCK_NOT_CHECKED
+
+    def menu_blocker(self, device_id: str) -> str | None:
+        """Why the device's own work (check, Reload Device Info, Offer update now, Remove
+        from list) cannot start now: the full check runs, or device_busy."""
+        return BLOCK_SCANNING if self.checking else self.device_busy(device_id)
 
     def _reserved(self, kind: str, device_id: str | None = None) -> bool:
         """True if exactly this check was reserved and has not started yet."""
@@ -1227,6 +1350,7 @@ class ManagerCore:
     def _end_check(self) -> None:
         """Clear the memory-only state of a finished or cancelled full check."""
         self.activity.clear()
+        self.kept_sections.clear()
         self.progress = None
         self._scan_user = None
         self._release_check_state()
@@ -1235,6 +1359,7 @@ class ManagerCore:
         """Clear the state of a finished or cancelled single-device check."""
         self.device_checks.pop(device_id, None)
         self.activity.pop(device_id, None)
+        self.kept_sections.pop(device_id, None)
         self._check_users.pop(device_id, None)
         self._release_check_state()
 
