@@ -858,6 +858,19 @@ async def test_backup_run_rates_never_checked_devices_like_their_check(backed):
     assert "not been checked" in findings[mgr.devices[C]["name"]]["detail"] and entry["severity"] == "error"
 
 
+async def test_backup_run_refuses_a_restarting_device(backed, net, shellys):
+    """A device restarting from the app is not read during the reboot: refused with the
+    reason, not counted as unreachable."""
+    mgr = backed
+    mgr.restarting[B] = asyncio.Event()
+    await mgr.run_backups(mgr.reserve_backup_run([A, B]), "alice")
+    (entry,) = backup_events(mgr, "run")
+    findings = {f["device"]: f for f in entry["findings"]}
+    assert findings[mgr.devices[A]["name"]]["result"] == "stored"
+    assert findings[mgr.devices[B]["name"]]["result"] == "refused"
+    assert findings[mgr.devices[B]["name"]]["detail"] == "The Shelly is restarting"
+
+
 async def test_backup_run_names_sleeping_devices_and_an_interruption(backed, net, shellys):
     """A battery device that does not answer is counted as asleep; a run the app stops
     is logged with what was done."""

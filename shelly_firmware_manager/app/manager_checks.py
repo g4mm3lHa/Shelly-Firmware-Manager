@@ -10,7 +10,8 @@ it answers with the next allowed step – a required intermediate version first.
 file of exactly the offered version is used instead of a download only if the offer URL
 names its SHA-256 (or it is the user's own upload). If the server cannot be asked, a
 newer stored version is only offered for a manual installation at the user's risk
-(marker store_fallback). After a confirmed intermediate version the device is checked
+(marker store_fallback, until the next check of the device: a check that fails before it
+asks the server discards it). After a confirmed intermediate version the device is checked
 again at once (see manager_installs). With the option beta_firmware the beta version of
 the same answer is offered instead of the stable one when it is higher – never before a
 required intermediate version, never held back by offer_after_days (marker beta).
@@ -51,6 +52,7 @@ from manager_core import (
     ACTIVITY_WAITING,
     BATTERY_FROM_DEVICE,
     BATTERY_FROM_HA,
+    BLOCKER_TEXTS,
     SOURCE_DOWNLOAD,
     SOURCE_IMPORT,
     SOURCE_UPLOAD,
@@ -462,6 +464,8 @@ class Checks(Backups):
             batteries = self._with_duplicates(await self._battery_devices())
             self._readopt_removed(entries)
             await self._apply_areas(entries)
+            for device_id in self.devices:  # the updates/beta cards keep their devices until they are checked
+                self.keep_section(device_id)
             for dev in self.devices.values():  # A full check ends the "just updated" display
                 dev.pop("updated", None)  # and the retry of a failed installation
                 dev.pop("after_update", None)  # and the comparison after the update
@@ -498,19 +502,43 @@ class Checks(Backups):
         progress = self._progress()
         slots = asyncio.Semaphore(CHECK_PARALLEL)
 
+        async def take_slot(device_id: str) -> None:
+            """Wait for a slot. A restart of the device from the app ends first (restart_end),
+            also one started while the device waited for its slot: the slot is given back
+            meanwhile, so the other devices go on; each restart is waited for once."""
+            waited = None
+            while True:
+                ended = self.restarting.get(device_id)
+                if ended is not None and ended is not waited:
+                    await self.restart_end(device_id)
+                    waited = ended
+                await slots.acquire()
+                current = self.restarting.get(device_id)
+                if current is None or current is waited:
+                    return
+                slots.release()
+
         async def check(device_id: str, entry: dict[str, Any]) -> None:
-            """Check one device within the parallel limit and count the result."""
-            async with slots:
+            """Check one device within the parallel limit and count the result; a device
+            restarted from the app once the restart has ended (take_slot)."""
+            await take_slot(device_id)
+            try:
                 ok = await self._check_entry(device_id, self._entry_name(entry), entry.get("configuration_url"), offers)
+            finally:
+                slots.release()
             if not ok:
                 progress["errors"] += 1
             progress["done"] += 1
 
         async def probe(device_id: str) -> None:
-            """Test one removed device within the parallel limit and count the result."""
-            async with slots:
+            """Test one removed device within the parallel limit and count the result,
+            once a restart of it from the app has ended (take_slot)."""
+            await take_slot(device_id)
+            try:
                 if not await self._probe_removed(device_id, self.devices[device_id]):
                     progress["errors"] += 1
+            finally:
+                slots.release()
             progress["done"] += 1
 
         # TaskGroup: a cancelled check (app stop) cancels every device query
@@ -687,7 +715,7 @@ class Checks(Backups):
     def _merge_duplicates(self, entries: dict[str, dict[str, Any]], full: bool) -> None:
         """Home Assistant may list the same Shelly twice (two registry entries with the same
         MAC address, e.g. after a firmware changed the device ID). Such entries become one
-        device, silently (issue #19): the ID the app already lists is kept (with its stored
+        device, silently: the ID the app already lists is kept (with its stored
         data, password and schedules; of several the one checked successfully last), else
         the one Home Assistant changed last. The kept device keeps the address, name and
         area of its own entry and counts as a battery device if either entry has a battery
@@ -791,6 +819,7 @@ class Checks(Backups):
             return ok
         finally:
             self.activity.pop(device_id, None)
+            self.kept_sections.pop(device_id, None)  # the result decides the section from now on
 
     async def _attempt_check(
         self, device_id: str, dev: Device, configuration_url: str | None, offers: OfferTasks
@@ -854,7 +883,12 @@ class Checks(Backups):
     async def _scan_device(
         self, device_id: str, dev: Device, configuration_url: str | None, offers: OfferTasks
     ) -> None:
-        """Check one device and provide the new firmware if there is one."""
+        """Check one device and provide the new firmware if there is one. A stored version
+        offered without the server's answer ends here (_drop_store_fallback): it is offered
+        again only if this check cannot ask the server either (see _store_fallback); a check
+        that fails before (no usable address, no answer, an error of the device) leaves the
+        device without an offer, showing its error."""
+        self._drop_store_fallback(dev)
         origin = await shelly_net.resolve_device_origin(configuration_url)
         dev.pop("address_issue", None)
         dev.update(origin=origin)
@@ -881,7 +915,6 @@ class Checks(Backups):
             )
             return
 
-        dev.pop("store_fallback", None)  # set again below if it still applies
         dev.pop("step_target", None)
         dev.pop("beta", None)
         dev.pop("hold", None)
@@ -1184,6 +1217,14 @@ class Checks(Backups):
         log.info("%s: beta version %s offered", name, version)
         return {"version": version, "url": url, "steps": "1", "build": source.get("beta_build", ""), "channel": "beta"}
 
+    @staticmethod
+    def _drop_store_fallback(dev: Device) -> None:
+        """Discard a stored version offered without the server's answer (marker
+        store_fallback): the offer and the file it named; the stored file itself stays.
+        Nothing for a device without the marker."""
+        if dev.pop("store_fallback", None):
+            dev.update(offer_version=None, offer_source=None, file=None, sha256=None, size=None, source_url=None)
+
     async def _store_fallback(self, dev: Device, info: dict[str, Any], err: BaseException) -> None:
         """The manufacturer's server could not be asked: a newer stored version –
         imported files included – is offered for a manual installation at the user's
@@ -1325,10 +1366,12 @@ class Checks(Backups):
         device answers, with the times. Nothing is stored or logged and no check is
         started; the device keeps its status until the next check. The device registry
         is read anew (it also refreshes the one single checks reuse). Each step:
-        {"state": "ok" | "error" | "skipped", "text"}."""
+        {"state": "ok" | "error" | "skipped", "text"}. Refused while work runs on the device
+        (device_busy, state field probe_blocker)."""
         dev = self.devices[device_id]
-        if device_id in self.installing or device_id in self.restoring or device_id in self.device_checks:
-            raise ShellyError("The device is busy – please try again afterwards")
+        busy = self.device_busy(device_id)
+        if busy:
+            raise ShellyError(BLOCKER_TEXTS[busy])
         steps: dict[str, dict[str, Any]] = {}
         skipped = {"state": "skipped", "text": "Not tested"}
         origin = None

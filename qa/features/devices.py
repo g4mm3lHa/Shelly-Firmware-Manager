@@ -1,6 +1,8 @@
 """Firmware store suite, devices area: device list, action popups and icons, name tips, battery, layout
 (demo "features" on 8805)."""
 
+import re
+
 from features.base import (
     OVERFLOW_JS,
     check,
@@ -81,8 +83,36 @@ def _security_strip(c):
     counts = [t for t in tiles if not t["zero"]]
     check(f"{case}: security strip – only counts above 0, short names",
           counts and all(t["n"] and int(t["n"]) > 0 for t in counts)
-          and {t["label"] for t in counts} <= {"Unprotected", "Cloud", "Access point", "Debug log"}, str(tiles))
+          and {t["label"] for t in counts} <= {"Unprotected", "Cloud", "Access point", "Debug log", "Unknown"}, str(tiles))
     check(f"{case}: security strip – names hidden on phones only", all(t["shown"] == (c.width > 700) for t in counts), str(tiles))
+    # Stale values (state faked): an ignored and an unreachable device with the cloud on count only in "Unknown"
+    page, fake = c.page, {"stale": True}
+
+    def state(route):
+        headers = {k: v for k, v in route.request.headers.items() if k.lower() != "if-none-match"}
+        s = route.fetch(headers=headers).json()
+        for d in s["devices"]:
+            d["cloud"] = False
+            if d["name"] in ("Kitchen light", "Hall"):
+                d.update(cloud=True, settings_at=1, auth_enabled=True, settings_error=None, status="current", removed=None,
+                         ignored=fake["stale"] and d["name"] == "Hall", unreachable=fake["stale"] and d["name"] == "Kitchen light")
+        route.fulfill(json=s)
+
+    def count(label):
+        return f.evaluate("""label => { const t = [...document.querySelectorAll('.sec-strip .sec-tile')]
+          .find(t => t.querySelector('.sec-label').textContent === label && !t.classList.contains('zero'));
+          return t ? Number(t.querySelector('.sec-n').textContent) : 0; }""", label)
+
+    page.route("**/api/state", state)
+    refresh_state(page, f)
+    stale = (count("Cloud"), count("Unknown"))
+    fake["stale"] = False
+    refresh_state(page, f)
+    known = (count("Cloud"), count("Unknown"))
+    check(f"{case}: security strip – ignored and unreachable devices count only in Unknown",
+          stale[0] == 0 and known[0] == 2 and stale[1] == known[1] + 2, f"stale {stale}, known {known}")
+    page.unroute("**/api/state")
+    refresh_state(page, f)
 
 
 def _popup(f, opener):
@@ -167,6 +197,14 @@ def _action_popups(c):
               return [...document.querySelectorAll('#dlg-body select')].every(s => s.getBoundingClientRect().right <= d.right + 0.5); }""")
             check(f"{case}: Power-on action select inside the dialog", inside)
         f.locator("#dlg-btns button", has_text="Cancel").click()
+    # A Shelly that does not answer the live read: the stored password can still be deleted
+    page.route("**/password/state", lambda route: route.fulfill(status=502, body="Device not reachable"))
+    t, strip, body, buttons = _popup(f, icon_of("Living room", "Password protection"))
+    modes = f.evaluate("() => [...document.querySelectorAll('#dlg-body input[name]')].filter(i => i.type === 'radio').map(i => i.value)")
+    check(f"{case}: password dialog without an answer offers only forget", modes == ["forget"] and strip["pill"] == "Unknown"
+          and "The protection could not be read (Device not reachable)" in body, f"{modes} {strip} {body[:200]}")
+    f.locator("#dlg-btns button", has_text="Cancel").click()
+    page.unroute("**/password/state")
     # Notes of greyed-out icons: strip with the reason
     for name, label, pill, text in (("Garden plug", "Websocket debug log", "Not supported", "no websocket debug log"),
                                     ("Garden plug", "Access point", "Not available", "Not available on Gen1"),
@@ -362,7 +400,7 @@ def _battery(c):
 
 SECTION_TITLES = ["Updates Available", "Beta Updates", "Attention", "Not Checked", "Up-To-Date", "Asleep", "Ignored", "Removed", "Other Shellys"]
 FILTER_LABELS = ["All", "Updates", "Beta updates", "Scheduled", "Attention", "Not checked", "Up-To-Date", "Unprotected", "Cloud on",
-                 "Access point on", "Debug log on", "On hold", "Asleep", "Ignored", "Removed", "Other Shellys"]
+                 "Access point on", "Debug log on", "Unknown", "On hold", "Asleep", "Ignored", "Removed", "Other Shellys"]
 
 
 def _host_names(c):
@@ -429,7 +467,7 @@ SCROLL_JS = """() => { const s = document.querySelector('#dev-cards .dev-scroll'
 
 
 def _narrow_table(c):
-    """Narrow window (issue #20): the table keeps its column widths plus 220 px for the name and
+    """Narrow window: the table keeps its column widths plus 220 px for the name and
     scrolls sideways inside the card; a new rendering keeps the scroll position."""
     case, f, page = c.case, c.f, c.page
     size = page.viewport_size
@@ -502,7 +540,8 @@ def _sections(c):
             pill.tap()   # a second tap hides it
         return text
     reach, gone = removed_tip("Sauna"), removed_tip("Dryer")
-    check(f"{case}: Removed tooltip – still reachable", reach.startswith("Removed from Home Assistant / the Shelly integration, but still reachable"), reach)
+    check(f"{case}: Removed tooltip – still reachable", reach.startswith("Removed from Home Assistant / the Shelly integration, but still reachable")
+          and "All actions stay available" not in reach and "backed up" in reach and "Install at" in reach, reach)
     check(f"{case}: Removed tooltip – no longer reachable", gone.startswith("Removed from Home Assistant / the Shelly integration and no longer reachable"), gone)
     page.mouse.move(1, 1)
     # No usable address: message instead of the IP, the reason below the name on wide screens
@@ -539,7 +578,9 @@ def _sections(c):
 
 def _keep_listed(c):
     """Devices of the updates card stay there while they are checked again (the check
-    resets their markers); phone tiles: the Ignored label as high as the status pill."""
+    resets their markers, the server keeps their section); their settings icons and the
+    row menu are greyed out with the reason; phone tiles: the Ignored label as high as
+    the status pill."""
     case, f, page = c.case, c.f, c.page
     checked = ("Fridge", "Office desk")
 
@@ -548,7 +589,8 @@ def _keep_listed(c):
         state = route.fetch(headers=headers).json()
         for d in state["devices"]:
             if d["name"] in checked:   # what a running single check reports
-                d.update(activity="checking", install_failed=None, updated=None, last_update=None)
+                d.update(activity="checking", install_failed=None, updated=None, last_update=None,
+                         install_blocker="checking", edit_blocker="checking", menu_blocker="checking")
         route.fulfill(json=state)
 
     page.route("**/api/state", checking)
@@ -559,6 +601,14 @@ def _keep_listed(c):
         check(f"{case}: {name} stays in the updates card while checked", row.count() == 1
               and row.locator(".pill").first.inner_text().startswith("Checking"))
     card.locator("tr", has_text="Fridge").screenshot(path=c.out / f"{case}-checking-kept.png")
+    restart = card.locator("tr", has_text="Fridge").first.locator("button.act.restart")
+    tip = restart.get_attribute("data-tip") or ""
+    check(f"{case}: settings icons greyed out while checked", restart.count() == 1 and restart.is_disabled(), tip)
+    items = dict(menu_items(f, "Fridge"))
+    hints = f.locator("#rowmenu .menu-hint").all_inner_texts()
+    check(f"{case}: row menu greyed out with the reason while checked", items.get("Check for updates") is True
+          and items.get("Restart") is True and "Not available – Device is being checked" in hints, f"{items} {hints}")
+    f.evaluate("() => document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape'}))")
     page.unroute("**/api/state")
     refresh_state(page, f)
     if c.width < 700:
@@ -590,6 +640,11 @@ def _next_steps(c):
           f.locator("#dlg-btns button", has_text="Approve installation").is_enabled())
     c.page.screenshot(path=c.out / f"{case}-install-store-fallback.png")
     f.locator("#dlg-btns button", has_text="Cancel").click()
+    items = dict(menu_items(f, "Entrance"))
+    hints = f.locator("#rowmenu .menu-hint").all_inner_texts()
+    check(f"{case}: store fallback blocks the downgrade with the hint", items.get("Downgrade") is True
+          and any("without the answer of the Shelly update server" in h for h in hints), f"{items} {hints}")
+    f.evaluate("() => document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape'}))")
     step = card.locator("tr", has_text="Heat pump")
     step.locator("button.install").click()
     d = dialog(f)
@@ -715,9 +770,10 @@ def _install_steps(c):
         waiting.hover()
         wait_until(lambda: tip_text(f))
         tip = tip_text(f) or ""
-        check(f"{case}: install steps – tooltip lines", all(x in tip for x in (
+        # The seconds count on in the browser from the value of the state (24 s here)
+        quiet = re.search(r"No answer for (\d+) s – longer than expected \(usually under 5 s\)", tip)
+        check(f"{case}: install steps – tooltip lines", bool(quiet) and int(quiet.group(1)) >= 24 and all(x in tip for x in (
             "Step 3 of 6: checking the Shelly before the update command",
-            "No answer for 24 s – longer than expected (usually under 5 s)",
             "Attempt 3 of 5 · the app gives up after 60 s", "Wi-Fi signal at the start: −84 dBm (weak)", "Target: ")), tip)
         page.screenshot(path=out / f"{case}-install-steps-tip.png")
         page.mouse.move(0, 0)
@@ -725,9 +781,9 @@ def _install_steps(c):
         wait_until(lambda: "two-step" in (tip_text(f) or ""))
         tip = tip_text(f) or ""
         lines = tip.split("\n")
-        check(f"{case}: install steps – second pass lines in order", len(lines) >= 5 and lines[:2] == [
-            "Step 4 of 6: the Shelly installs the update a second time (two-step update)",
-            "Running for 40 s (usually under 150 s)"]
+        running = re.fullmatch(r"Running for (\d+) s \(usually under 150 s\)", lines[1]) if len(lines) > 1 else None
+        check(f"{case}: install steps – second pass lines in order", len(lines) >= 5 and running and int(running.group(1)) >= 40
+            and lines[0] == "Step 4 of 6: the Shelly installs the update a second time (two-step update)"
             and lines[2].startswith("Two-step update: the Shelly restarted on ")
             and lines[2].endswith(" and installs the update again. Do not switch it off.")
             and lines[3].startswith("Installed: ") and lines[4].startswith("Target: "), tip)

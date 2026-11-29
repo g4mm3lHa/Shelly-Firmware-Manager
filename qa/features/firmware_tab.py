@@ -271,7 +271,7 @@ def _sorting_and_downgrade(c):
     f.locator("#tab-devices").click()
     labels = [e[0] for e in filter_entries(f, "devices")]
     check(f"{case}: Devices filter entries", labels == ["All", "Updates", "Beta updates", "Scheduled", "Attention", "Not checked", "Up-To-Date", "Unprotected",
-          "Cloud on", "Access point on", "Debug log on", "On hold", "Asleep", "Ignored", "Removed", "Other Shellys"], str(labels))
+          "Cloud on", "Access point on", "Debug log on", "Unknown", "On hold", "Asleep", "Ignored", "Removed", "Other Shellys"], str(labels))
     pick_filter(f, "devices", "Unprotected")
     shown = f.evaluate("() => [...document.querySelectorAll('#dev-cards tbody tr')].length")
     expected = next(n for label, n, _ in filter_entries(f, "devices") if label == "Unprotected")

@@ -797,6 +797,33 @@ async def test_bulk_validation(mgr, several):
     assert len(results) == 1 and results[0]["result"] == "ok" and not mgr.credentials.has_device_password(A)
 
 
+async def test_gen1_password_longer_than_50_characters_is_refused(mgr, several, monkeypatch):
+    """A Gen1 Shelly accepts at most 50 characters: the server refuses a longer password before
+    the device is contacted, for one device and for several (as the dialogs check it)."""
+    mgr.devices[A]["gen"] = 1
+    asked = []
+
+    async def status(_session, origin):
+        asked.append(origin)
+        return shelly.Protection(False, None, None)
+
+    monkeypatch.setattr(shelly, "protection_status", status)
+    long = "x" * 51
+    with pytest.raises(ValueError, match="1–50 characters"):
+        await mgr.set_device_password(A, "enable", long, confirm=True, acknowledged=True)
+    with pytest.raises(ValueError, match="Gen1 devices accept 1–50 characters"):
+        await mgr.set_passwords("set", [A, B], long, confirm=True, acknowledged=True)
+    assert not asked  # refused before the device is contacted
+    assert not any(mgr.credentials.has_device_password(i) for i in (A, B))
+    assert not [e for e in mgr.events.entries if e["kind"] == "password"]
+
+
+async def test_gen2_password_up_to_128_characters(mgr, several):
+    """Gen2+ takes up to 128 characters for several devices."""
+    results = await mgr.set_passwords("set", [B], "x" * 51, confirm=True, acknowledged=True)
+    assert results[0]["result"] == "ok"
+
+
 async def test_gen2_cloud_and_bluetooth_proxy(device_api):
     """Cloud switch (Shelly.GetConfig) and its connection (Cloud.GetStatus, only while
     on; extended reads may take it from Shelly.GetStatus, see

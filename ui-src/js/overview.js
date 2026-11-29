@@ -79,16 +79,30 @@ export function areaChoice(name, devices, label, chosen) {
 
 // ---------------------------------------------------------------- Security
 // Narrow strip above the device cards: counters of no password protection, cloud, access
-// point and websocket debug log switched on, each only while it is above 0 (unknown states
-// do not count); all 0: one green check "No findings". Tiles carry a short name (phones:
-// symbol and number only, the name in the tooltip); the filter entries keep the long one.
-// A click sets the matching filter of the list, a second click clears it.
+// point and websocket debug log switched on, each only while it is above 0. A device whose
+// security state is not known counts in none of them but in "Unknown": never read (no read
+// time and no protection state), settings not readable at its last check or reload
+// (settings_error), not reachable at its last check (unreachable), a sleeping battery device,
+// or an ignored device (never checked: it keeps its old values).
+// "No findings" (green check) only while every counter, "Unknown" too, is 0.
+// Tiles carry a short name (phones: symbol and number only, the name in the tooltip); the
+// filter entries keep the long one. A click sets the matching filter of the list, a second
+// click clears it.
+/** True while the device was never read: no read time of its settings and no protection state. */
+const neverRead = d => !d.settings_at && typeof d.auth_enabled !== "boolean";
+/** True while the security state of a device is not known (see above). */
+const securityUnknown = d => neverRead(d) || !!d.settings_error || !!d.unreachable || d.status === "asleep" || !!d.ignored;
+/** A known security state of a device passes the test. */
+const known = test => d => !securityUnknown(d) && test(d);
 /** [key, filter name, tile name, icon, test, tooltip] of each counter. */
 export const SECURITY_ITEMS = [
-  ["unprotected", t("Unprotected"), t("Unprotected"), "lock", d => d.auth_enabled === false, t("Devices without password protection: anyone in the network can switch and change them.")],
-  ["cloud", t("Cloud on"), t("Cloud"), "cloud", d => d.cloud === true, t("Devices with the Shelly cloud switched on.")],
-  ["ap", t("Access point on"), t("Access point"), "ap", d => d.ap === true, t("Devices whose own Wi-Fi access point is switched on.")],
-  ["debug", t("Debug log on"), t("Debug log"), "bug", d => d.debug_ws === true, t("Devices with the websocket debug log switched on.")],
+  ["unprotected", t("Unprotected"), t("Unprotected"), "lock", known(d => d.auth_enabled === false),
+    t("Devices without password protection: anyone in the network can switch and change them.")],
+  ["cloud", t("Cloud on"), t("Cloud"), "cloud", known(d => d.cloud === true), t("Devices with the Shelly cloud switched on.")],
+  ["ap", t("Access point on"), t("Access point"), "ap", known(d => d.ap === true), t("Devices whose own Wi-Fi access point is switched on.")],
+  ["debug", t("Debug log on"), t("Debug log"), "bug", known(d => d.debug_ws === true), t("Devices with the websocket debug log switched on.")],
+  ["unknown", t("Unknown"), t("Unknown"), "alert", securityUnknown,
+    t("Devices whose security state is not known: never read, settings not readable at the last check, not reachable, asleep or ignored (never checked).")],
 ];
 /** The strip "Security" for the devices (search applied). */
 export function securityStrip(devices) {

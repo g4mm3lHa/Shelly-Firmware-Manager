@@ -50,8 +50,8 @@ The files in `shelly_firmware_manager/app/static/` (`app.js`, `style.css`) are
 generated: `tools/build_ui.py` bundles and minifies `ui-src/` with the pinned esbuild
 0.28.2. Never edit them by hand.
 
-One command runs the checks in the efficient order (lint, type check, build check,
-version match, backend tests, optionally the UI checks against the demo servers):
+One command runs the checks in the efficient order (lint, type check, UI lint, build
+check, version match, backend tests, optionally the UI checks against the demo servers):
 
 ```
 tools/dev/check.sh          # lint + build check + backend tests (seconds)
@@ -61,8 +61,9 @@ tools/dev/check.sh full     # ... + full UI matrix, all feature viewports and th
 ```
 
 `tools/dev/` also works offline with the bundled wheels (see `tools/dev/README.md`).
-Tool settings (ruff, mypy, pytest) are in `pyproject.toml`. The same checks run in the
-CI workflow on every push and pull request.
+Tool settings (ruff, mypy, pytest) are in `pyproject.toml`, the ESLint rules of the UI
+in `tools/dev/eslint.config.mjs`. The same checks run in the CI workflow on every push
+and pull request, except ESLint, which runs locally only (it needs Node).
 
 ## App image
 

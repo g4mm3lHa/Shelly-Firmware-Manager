@@ -284,6 +284,32 @@ def _download_import(c):
     f.locator("#dlg-btns button", has_text="Close").click()
 
 
+def _back_up_now_blocked(c):
+    """"Back up now" of the tab (state faked): greyed out with the reason during a schedule
+    run; while a backup run goes on it stays enabled (it opens that run)."""
+    case, f, page = c.case, c.f, c.page
+    fake = {}
+
+    def state(route):
+        headers = {k: v for k, v in route.request.headers.items() if k.lower() != "if-none-match"}
+        s = route.fetch(headers=headers).json()
+        s.update(fake)
+        route.fulfill(json=s)
+
+    page.route("**/api/state", state)
+    _open_tab(c)
+    fake.update(backup_blocker="schedule_running", schedule_running="Night")
+    refresh_state(page, f)
+    button = f.locator("#bk-now")
+    tip = button.get_attribute("data-tip")
+    check(f"{case}: Back up now greyed out with the reason", button.is_disabled() and tip == "Schedule “Night” is running", tip)
+    fake.update(backup_blocker="backup_running", schedule_running=None)
+    refresh_state(page, f)
+    check(f"{case}: Back up now stays enabled during a backup run", button.is_enabled() and not button.get_attribute("data-tip"))
+    page.unroute("**/api/state")
+    refresh_state(page, f)
+
+
 def _back_up_now(c):
     """One device from the card "No Backup", then all Shellys: progress and the result per device."""
     case, f, page = c.case, c.f, c.page
@@ -523,6 +549,7 @@ def backups(browser, out):
         _entry_points(c)
         _page_behind_dialog(c)
         _other_tabs(c)
+        _back_up_now_blocked(c)
         if not embedded:
             _contrast(c)  # the colours of the app itself, not those of a theme
         if width > 700:

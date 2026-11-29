@@ -1459,16 +1459,31 @@ async def test_restart_from_the_row_shows_restarting(mgr, monkeypatch):
     calls = restart_fakes(monkeypatch, [shelly.ShellyError("down"), {"version": "1.4.0"}])
     mgr.devices[A] = dict(RESTART_DEV, status="ready", message="Provided, not installed")
     await mgr.restart_watched(A)
-    assert calls == ["restart"] and mgr.activity[A] == "restarting"
+    assert calls == ["restart"] and A in mgr.restarting
+    assert next(d for d in mgr.public_state()["devices"] if d["id"] == A)["activity"] == "restarting"
+    ended = mgr.restarting[A]
     await mgr.watch_restart(A)
-    assert A not in mgr.activity and mgr.devices[A]["status"] == "ready"
+    assert A not in mgr.restarting and ended.is_set() and mgr.devices[A]["status"] == "ready"
     calls = restart_fakes(monkeypatch, [shelly.ShellyError("down")])
     monkeypatch.setattr(manager_installs, "RESTART_WAIT_S", 0.05)
     await mgr.restart_watched(A)
     await mgr.watch_restart(A)
     dev = mgr.devices[A]
-    assert A not in mgr.activity and dev["status"] == "error" and dev["unreachable"] is True
+    assert A not in mgr.restarting and dev["status"] == "error" and dev["unreachable"] is True
     assert "after the restart" in dev["message"]
+
+
+async def test_failed_restart_command_leaves_no_restart(mgr, monkeypatch):
+    """A restart command the device refuses raises for the dialog and ends the restart."""
+    mgr.devices[A] = dict(RESTART_DEV, status="ready", message="Provided, not installed")
+
+    async def refused(*_args):
+        raise shelly.ShellyError("refused")
+
+    monkeypatch.setattr(shelly, "restart", refused)
+    with pytest.raises(shelly.ShellyError, match="refused"):
+        await mgr.restart_watched(A)
+    assert A not in mgr.restarting
 
 
 # ---- Weak Wi-Fi: tolerance before the update command, restart or lost connection, steps

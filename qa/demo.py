@@ -390,7 +390,8 @@ if scenario == "public":  # an installation started before (device progress show
 if scenario == "busy":
     ids = list(m.devices)
     m.progress = {"kind": "all", "total": 25, "done": 18, "errors": 2, "phase": "devices"}
-    m.activity.update({ids[18]: "checking", ids[19]: "downloading", ids[17]: "server", ids[16]: "restarting"})
+    m.activity.update({ids[18]: "checking", ids[19]: "downloading", ids[17]: "server"})
+    m.restarting[ids[16]] = asyncio.Event()
     m.activity.update(dict.fromkeys(ids[20:], "waiting"))
 
 if diagnosis:
@@ -470,6 +471,16 @@ async def demo_refresh(device_id):
     return values
 
 m.refresh_settings = demo_refresh
+
+
+async def demo_protection(device_id):
+    """Password protection of the password dialog from the stored value (refusals of the app stay)."""
+    dev = m._settings_device(device_id)
+    if dev.get("unreachable"):
+        raise ShellyError("Device not reachable")
+    return {"protected": dev.get("auth_enabled"), "password_set": m.credentials.has_device_password(device_id)}
+
+m.read_protection = demo_protection
 
 
 async def wrap(_request):

@@ -23,8 +23,10 @@ as the UI change). Read when you change the Schedules tab or the schedule dialog
   (e.g. no name) appears in red below the fields; the dialog stays open with all entries
   (live test rc1, approved 2026-11-22).
 - **Run now (F19 b):** play icon before the pencil of each schedule; confirmation dialog
-  "Run schedule now?" (blue "Run now"); refused with a message while a check, an
-  installation or another schedule runs.
+  "Run schedule now?" (blue "Run now"); greyed out with "Not available – <reason>" as
+  tooltip while another run, a check, installations, single-device checks, a reload, a
+  restore, a backup run, a store import or the first-start question block a run
+  (`run_blocker`); the API refuses by the same rule (F9 a, approved 2026-11-29).
 - **Running and last result (live test rc1, approved 2026-11-22):** a run shows "Running …" under
   "Last run" only; no line under the page title. Counts relate to all chosen devices,
   left-out ones included ("2 of 3 restarted · 1 left out").

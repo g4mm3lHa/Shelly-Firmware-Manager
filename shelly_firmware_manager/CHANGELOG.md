@@ -1,5 +1,48 @@
 # Changelog
 
+## 3.13.3
+
+Released 2026-11-29. The app shows why an action is not possible right now, and the
+Security strip names devices whose state is unknown.
+
+Changed
+- Devices: while a device is installed, checked, reloaded, restored or restarted, its
+  action icons and row menu entries are greyed out with the reason.
+- Devices: Install, Install now, Downgrade and the password action of several devices
+  follow the rules of the app itself; a blocked action is shown before its dialog.
+- Check now, Run now of a schedule, Back up now of the Backups tab and Try again in the
+  device details are greyed out with the reason while something blocks them.
+- Install at: the form refuses a time in the past or more than 7 days ahead with a red
+  line; a device removed from Home Assistant cannot be scheduled.
+- Security strip: a new "Unknown" tile (also a filter) counts devices never read, not
+  readable, asleep, not reachable or ignored; they count in no other tile.
+- Action icons: the tooltip names when the settings were last read from the device; a
+  sleeping battery device shows its last known value.
+- Password dialog: reads the protection state from the Shelly when it opens; without an
+  answer only the stored password can be forgotten.
+- Devices: a running installation no longer redraws the list every few seconds; the
+  seconds of its step count on in the browser.
+- Header: the tooltip of the check cycle says "due since" while an automatic check waits
+  for its start.
+- The refusals while other work runs (installation, check, reload, restore, restart,
+  store import, backup run, schedule run) are translated.
+
+Fixed
+- Access point form: an access point that is on and open opens with "Open – no
+  password" chosen; saving it unchanged reports that nothing changed.
+- Install now of a scheduled installation during a restore or a schedule run is refused
+  instead of dropping the plan without installing.
+- Devices: a device in "Updates available" stays there while it is checked again, also
+  after a page reload, and while a just updated device is downgraded.
+- Restart from the device row: a full check waits for the end of the restart instead of
+  clearing "Restarting"; a single check is refused meanwhile.
+- A scheduled installation due during a restore or a restart from the app waits for its
+  end instead of failing.
+- A stored version offered without the answer of the Shelly server is no longer offered
+  after a check that could not reach the device, and blocks a downgrade of that device.
+- Device password: a Gen1 password longer than 50 characters is refused before the
+  device is contacted.
+
 ## 3.13.2
 
 Released 2026-11-29. Fixes for Shelly firmware 2.x (two-step update, HTTPS, sign-in

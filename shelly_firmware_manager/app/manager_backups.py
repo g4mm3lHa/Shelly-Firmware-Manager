@@ -33,7 +33,18 @@ import store_transfer
 import timetable
 from backup_store import BackupError, normalize_mac
 from events import worst
-from manager_core import STATUS_ERROR, STATUS_INSTALLING, Device, severity_of, unexpected_text, unreachable
+from manager_core import (
+    BLOCK_BACKUP_RUN,
+    BLOCK_RESTORING,
+    BLOCK_SCANNING,
+    BLOCK_SCHEDULE,
+    STATUS_ERROR,
+    STATUS_INSTALLING,
+    Device,
+    severity_of,
+    unexpected_text,
+    unreachable,
+)
 from manager_devices import DeviceSettings
 from shelly import AuthBlockedError, AuthError, ShellyError, clip, error_text
 
@@ -374,6 +385,8 @@ class Backups(DeviceSettings):
                 raise ShellyError("Installation in progress")
             if device_id in self.restoring:
                 raise ShellyError("A backup is being restored")
+            if device_id in self.restarting:
+                raise ShellyError("The Shelly is restarting")
             if dev.get("removed"):
                 raise ShellyError(REMOVED_TEXT)
             if not dev.get("origin") or not dev.get("gen"):
@@ -394,19 +407,28 @@ class Backups(DeviceSettings):
                 result["last"] = newest["at"]
         return result
 
+    def backup_run_blocker(self) -> str | None:
+        """Why "Back up now" for several devices cannot start now (BLOCK_* code), else None –
+        the rule of the button of the Backups tab (state field backup_blocker) and of
+        reserve_backup_run: an unfinished backup run, the full check, a schedule run, a restore."""
+        if self.backup_job is not None and not self.backup_job["finished"]:
+            return BLOCK_BACKUP_RUN
+        if self.checking:
+            return BLOCK_SCANNING
+        if self.schedule_running is not None:
+            return BLOCK_SCHEDULE
+        if self.restoring:
+            return BLOCK_RESTORING
+        return None
+
     def reserve_backup_run(self, devices: object) -> list[str]:
         """"Back up now" for several devices: reserve the run synchronously, before
         its background task starts. devices: "all" (every listed Shelly that is not
         removed) or a list of device IDs. Returns the IDs; ValueError for an invalid
         selection, ShellyError while something runs that changes devices."""
-        if self.backup_job is not None and not self.backup_job["finished"]:
-            raise ShellyError("A backup run is in progress – please wait")
-        if self.checking:
-            raise ShellyError("Check in progress – please try again afterwards")
-        if self.schedule_running is not None:
-            raise ShellyError(f"Schedule “{self.schedule_running}” is running – please try again afterwards")
-        if self.restoring:
-            raise ShellyError("A backup is being restored – please try again afterwards")
+        code = self.backup_run_blocker()
+        if code:
+            raise ShellyError(self.block_text(code))
         if devices == "all":
             ids = [i for i, d in self.devices.items() if not d.get("removed")]
         elif (

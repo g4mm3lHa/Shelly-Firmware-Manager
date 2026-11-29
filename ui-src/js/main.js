@@ -1,9 +1,10 @@
 // Entry module: rendering, tabs and polling. Importing it loads all other modules.
 import {
-  $, api, attachTip, box, closeModal, el, fmt, getState, guarded, hideTip, keepFocus, loadLocal, message, modal, saveLocal, setTip, t, ui,
+  $, api, attachTip, box, closeModal, el, fmt, getState, guarded, hideTip, keepFocus, loadLocal, message, modal, saveLocal, setTip, t, takeState, ui,
 } from "./core.js";
 import {lang} from "./i18n.js";
-import {buildChooser, closeRowMenu, loadPrefs, renderDevices, syncChooser} from "./devices.js";
+import {blockerText, buildChooser, closeRowMenu, loadPrefs, renderDevices, syncChooser} from "./devices.js";
+import {syncProbeButtons} from "./diagnosis.js";
 import {renderFirmware} from "./firmware.js";
 import {mobileQuery, renderLogs} from "./logs.js";
 import {confirmLeave, IMPORT_OWN, importDialog, renderSettings, resetBaseColor, settingsDirty} from "./app-settings.js";
@@ -19,16 +20,17 @@ export function render(force) {
   const s = ui.state;
   if (!s) return;
   renderMeta(s);
+  syncProbeButtons(s);   // an open device details dialog is not drawn again
   // The line under the page title shows errors only (storage, loading), never a status
   $("busy").textContent = s.storage_error ? t("Storage error: {error}", {error: s.storage_error}) : "";
   $("busy").classList.toggle("error", !!s.storage_error);
   renderProgress(s.progress);
   renderNotice(s.first_start_open ? {issue: "first_start"} : s.download_base || {});
   markUnreadLogs(s);
-  // Blocked during a check, installations or a schedule run, and on a fresh installation
-  // until the first-start question (import a firmware store?) is answered
-  $("scan").disabled = !!s.busy || !!s.schedule_running || !!s.first_start_open;
-  setTip($("scan"), s.first_start_open ? FIRST_START_BLOCK : s.schedule_running ? t("Schedule “{name}” is running", {name: s.schedule_running}) : "");
+  // Greyed out with the reason the server names (scan_blocker): the first-start question, a check,
+  // installations, a schedule run, a store import, a reload or a restore
+  $("scan").disabled = !!s.scan_blocker;
+  setTip($("scan"), blockerText(s.scan_blocker, null, s));
   if (s.first_start_open) askFirstStart();
   else if (loadLocal("firstStartAsked")) saveLocal("firstStartAsked", null);   // answered: a reinstallation asks again
   const key = JSON.stringify([ui.view, mobileQuery.matches, s,
@@ -76,7 +78,10 @@ function renderMeta(s) {
   try { next = new Date(sc.next * 1000).toLocaleString(lang === "de" ? "de-DE" : "en-GB", {timeZone: sc.timezone, dateStyle: "medium", timeStyle: "short"}); }
   catch (e) { next = fmt(sc.next); }
   const cycle = el("span", sc.days === 1 ? t("Every day · {time}", {time: sc.time}) : t("Every {days} days · {time}", {days: sc.days, time: sc.time}), "pill meta-pill");
-  attachTip(cycle, () => t("Next automatic check: {next} ({timezone})", {next, timezone: sc.timezone}), true); cycle.tabIndex = 0;
+  // While a check is due the server names its due time (the check starts after the start delay or the first-start question)
+  const tip = () => t(sc.next * 1000 <= Date.now() ? "Automatic check due since {next} ({timezone})" : "Next automatic check: {next} ({timezone})",
+    {next, timezone: sc.timezone});
+  attachTip(cycle, tip, true); cycle.tabIndex = 0;
   $("meta").replaceChildren(el("span", t("Last checked: {time}", {time: fmt(s.last_scan)}), "pill meta-pill"), cycle);
 }
 /** Notice while installations are disabled by the download base URL: not set, an IP
@@ -104,7 +109,6 @@ function renderNotice(info) {
 // check the app asks once whether a firmware store from another instance should be
 // imported. The dialog opens once per browser; the notice bar stays until answered.
 const FIRST_START = t("No check runs until you choose: import a firmware store from another Home Assistant instance, or skip it.");
-const FIRST_START_BLOCK = t("Not before the first-start question is answered (import a firmware store or skip it)");
 let firstStartAsked = false;
 /** The welcome dialog, once. */
 function askFirstStart() {
@@ -210,7 +214,7 @@ export async function load(force) {
     // Backups tab: its lists are fetched again whenever the state changed (a backup was
     // stored or removed, an attempt failed, a device was renamed)
     if (ui.view === "backups" && (force || !ui.backups || s !== ui.state)) ui.backups = await api("api/backups");
-    ui.state = s;
+    takeState(s);
     authRetry = 0;
     render(force);
   } catch (e) {

@@ -9,6 +9,7 @@ import {
   messageBody, modal, modalOpen, modelGen, passwordCopy, searchText, searchTool, section, setTip, startDownload, t, tn,
   toast, ui, uploadFile, valueList, warnBox,
 } from "./core.js";
+import {blockerText} from "./devices.js";
 import {render} from "./main.js";
 import {areaChoice} from "./overview.js";
 
@@ -68,7 +69,7 @@ const jobRunning = s => !!(s && ((s.backup_job && !s.backup_job.finished) || (s.
  *  else. A failed request (app restarting, session renewed) is repeated. */
 async function follow(node, draw) {
   for (;;) {
-    let s = null;
+    let s;
     try { s = await api("api/state"); } catch (e) { s = null; }
     if (!node.isConnected || !modalOpen()) return;
     if (s && draw(s)) return;
@@ -201,8 +202,10 @@ export function renderBackups() {
   const summary = [el("span", totalsText(v.totals))];
   if (v.totals.count) summary.push(box("span", "bk-enc", icon("lock"), el("span", t("Stored encrypted"))));
   $("bk-summary").replaceChildren(...summary);
-  const blocked = jobRunning(s) && !(s.backup_job && !s.backup_job.finished);   // a restore runs: no backup run
-  $("bk-now").disabled = blocked; setTip($("bk-now"), blocked ? t("A backup is being restored") : "");
+  // No backup run during a restore, the full check or a schedule run (backup_blocker of the server);
+  // while a backup run goes on, the button opens it
+  const code = s.backup_blocker, blocked = !!code && code !== "backup_running";
+  $("bk-now").disabled = blocked; setTip($("bk-now"), blocked ? blockerText(code, null, s) : "");
   const cards = jobNotes(s);
   if (v.warning) cards.push(el("div", v.warning, "warnbox"));
   if (!v.totals.count) {

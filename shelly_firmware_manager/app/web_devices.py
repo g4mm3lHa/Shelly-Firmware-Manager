@@ -14,7 +14,8 @@ import re
 from aiohttp import web
 from events import user_from
 from manager import Manager
-from manager_core import DOWNLOAD_BASE_MESSAGES
+from manager_core import BLOCK_PLANNED
+from manager_installs import APPROVAL_STALE
 from shelly import ShellyError
 from web_base import Background, Handlers, confirmed_body, guarded, json_body, translated, unconfirmed
 
@@ -105,10 +106,6 @@ class DeviceRoutes(Handlers):
         sha = body.get("sha256")
         if not isinstance(sha, str) or not SHA_RE.fullmatch(sha):
             raise unconfirmed()
-        if self.mgr.schedule_running is not None:
-            raise web.HTTPConflict(
-                text=f"Schedule “{self.mgr.schedule_running}” is running – please try again afterwards"
-            )
         if body.get("downgrade") is True:
             if body.get("acknowledged") is not True:
                 raise unconfirmed()
@@ -119,20 +116,13 @@ class DeviceRoutes(Handlers):
                 raise web.HTTPConflict(text="The selected version is not available for a downgrade (anymore)")
             self.background(self.mgr.install(device_id, sha, approved_by=user_from(request.headers), downgrade=True))
             return web.json_response({"started": True})
-        if self.mgr.checking:
-            raise web.HTTPConflict(text="Check in progress – please try again afterwards")
-        if self.mgr.download_base_issue:  # Unset, not in a private network or not a valid address
-            raise web.HTTPConflict(text=DOWNLOAD_BASE_MESSAGES[self.mgr.download_base_issue])
-        if device_id in self.mgr.installing:
-            raise web.HTTPConflict(text="Installation for this device is already running")
-        if device_id in self.mgr.device_checks:
-            raise web.HTTPConflict(text="Device is being checked – please try again afterwards")
-        if device_id in self.mgr.reloading:  # checked before a scheduled installation is dropped below
-            raise web.HTTPConflict(text="Device info is being reloaded – please try again in a moment")
-        if self.mgr.devices[device_id].get("ignored"):
-            raise web.HTTPConflict(text="Device is ignored – resume it first")
+        # The rule the device list shows (install_blocker), checked before a scheduled
+        # installation is dropped below; a scheduled one may be installed now
+        blocker = self.mgr.install_blocker(device_id)
+        if blocker is not None and blocker != BLOCK_PLANNED:
+            raise web.HTTPConflict(text=self.mgr.install_block_text(blocker))
         if not self.mgr.approval_matches(device_id, sha):
-            raise web.HTTPConflict(text="Approval does not match the provided update (anymore)")
+            raise web.HTTPConflict(text=APPROVAL_STALE)
         # A stored version offered without the server's answer needs the risk acknowledgment
         if self.mgr.devices[device_id].get("store_fallback") and body.get("acknowledged") is not True:
             raise unconfirmed()
@@ -186,6 +176,11 @@ class DeviceRoutes(Handlers):
         """Read the live settings from the Shelly before editing."""
         device_id = self.device_id_from(request)
         return web.json_response(await guarded(self.mgr.refresh_settings(device_id)))
+
+    async def password_state(self, request: web.Request) -> web.StreamResponse:
+        """Read the password protection live from the Shelly before the password dialog."""
+        device_id = self.device_id_from(request)
+        return web.json_response(await guarded(self.mgr.read_protection(device_id)))
 
     async def settings_change(self, request: web.Request) -> web.StreamResponse:
         """Write validated settings to the Shelly (logged with the HA user)."""

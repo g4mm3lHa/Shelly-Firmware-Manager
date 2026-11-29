@@ -13,7 +13,15 @@ import diagnostics
 import schedule
 import shelly_net
 from backup_store import normalize_mac
-from manager_core import BATTERY_FROM_DEVICE, DOWNLOAD_BASE_MESSAGES, section_of
+from manager_core import (
+    ACTIVITY_RESTARTING,
+    BATTERY_FROM_DEVICE,
+    DOWNLOAD_BASE_MESSAGES,
+    can_retry,
+    has_update,
+    installed_recently,
+    shown_status,
+)
 from manager_schedules import Schedules
 
 log = logging.getLogger("sfm.manager")
@@ -63,6 +71,7 @@ class Manager(Schedules):
             "step_target",
             "info_refreshed",
             "settings_error",
+            "settings_at",  # time the settings were last read from the device (tooltips of the action icons)
             "error_level",
             "ota_progress",
             "ota_phase",
@@ -97,13 +106,33 @@ class Manager(Schedules):
                     "installing": key in self.installing,
                     # Running step of the installation (status pill and its tooltip) or None
                     "install_step": self.install_step_view(key),
-                    "activity": self.activity.get(key),
+                    # A restart from the app wins over the waiting of a full check
+                    "activity": ACTIVITY_RESTARTING if key in self.restarting else self.activity.get(key),
                     "ignored": bool(dev.get("ignored")),
                     # Removed from Home Assistant: since when (seconds) or None
                     "removed": dev.get("removed") or None,
                     # Where the battery marker comes from: "device" or "home_assistant"
                     "battery_source": dev.get("battery_source") or BATTERY_FROM_DEVICE if dev.get("battery") else None,
-                    "section": section_of(dev),
+                    # Shown section: a device in the updates or beta card stays there while it is checked
+                    "section": self.shown_section(key),
+                    # The rules of the device list, decided here (the UI shows them, codes: BLOCK_*):
+                    # shown status, offered update, kept installation, retry of a failed one
+                    "status_shown": shown_status(dev, key in self.installing),
+                    "has_update": has_update(dev),
+                    "installed_recently": installed_recently(dev),
+                    "retry": can_retry(dev),
+                    # why Install, the settings (icons, dialogs, restart, password), the device's own
+                    # work in the row menu and a downgrade are not possible now (None: possible)
+                    "install_blocker": self.install_blocker(key),
+                    "edit_blocker": self.edit_blocker(key),
+                    "menu_blocker": self.menu_blocker(key),
+                    "downgrade_blocker": self.downgrade_block(key),
+                    # why "Install at" is not possible for the device besides install_blocker (None: possible)
+                    "plan_blocker": self.plan_block(key),
+                    # why "Try again" in the device details is not possible now (work on the device)
+                    "probe_blocker": self.device_busy(key),
+                    # password action for several devices: {mode: {"action", "blocker"}}
+                    "bulk_step": self.bulk_steps(key),
                     # Running downgrade: its target version (the offer of the last check stays offer_version)
                     "target": dev.get("pending_version") if dev.get("downgrade") else None,
                     "password_set": self.credentials.has_device_password(key),  # flag only
@@ -124,6 +153,11 @@ class Manager(Schedules):
             "last_scan": self.last_scan,
             "busy": self.busy,
             "schedule_running": self.schedule_running,  # name of the schedule whose run is going on
+            # why "Check now", "Run now" of a schedule and "Back up now" of the Backups tab cannot
+            # start now (BLOCK_* code, None: possible); the API refuses by the same rule
+            "scan_blocker": self.scan_blocker(),
+            "run_blocker": self.run_blocker(),
+            "backup_blocker": self.backup_run_blocker(),
             # mark of the newest log entry (EventLog.latest): the Logs tab reloads and marks unread
             # entries; the red dot of the tab follows the newest error entry
             "log_latest": self.events.latest(),
@@ -140,6 +174,7 @@ class Manager(Schedules):
                 "days": self.check_days,
                 "time": self.check_time,
                 "timezone": self.tz_name,
+                # while a check is due: its due time (stable between polls)
                 "next": int(schedule.next_run(self.schedule, time.time(), self.tz)),
             },
             "scanning": self.checking,

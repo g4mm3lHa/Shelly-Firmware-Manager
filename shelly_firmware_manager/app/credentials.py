@@ -22,12 +22,18 @@ from shelly import DeviceAuth, ShellyError, gen2_ha1
 log = logging.getLogger("sfm.credentials")
 
 MAX_PASSWORD = 128  # longer than any password a Shelly accepts
+MAX_GEN1_PASSWORD = 50  # a Gen1 Shelly accepts at most 50 characters
 
 
-def validate_password(password: object) -> str:
-    """The password if it is a printable string of sensible length, else ValueError."""
-    if not isinstance(password, str) or not 0 < len(password) <= MAX_PASSWORD:
-        raise ValueError(f"Password must have 1–{MAX_PASSWORD} characters")
+def max_password(gen: int) -> int:
+    """Longest device password a Shelly of this generation accepts."""
+    return MAX_GEN1_PASSWORD if gen == 1 else MAX_PASSWORD
+
+
+def validate_password(password: object, limit: int = MAX_PASSWORD) -> str:
+    """The password if it is a printable string of 1 to limit characters, else ValueError."""
+    if not isinstance(password, str) or not 0 < len(password) <= limit:
+        raise ValueError(f"Password must have 1–{limit} characters")
     if any(ord(c) < 32 or ord(c) == 127 for c in password):
         raise ValueError("Password must not contain control characters")
     return password
@@ -74,7 +80,7 @@ class Credentials:
 
         Gen2+: realm is the realm the device's current password is bound to when an
         existing password is stored, and the device ID when a new one is set."""
-        password = validate_password(password)
+        password = validate_password(password, max_password(gen))
         if gen == 1:
             return DeviceAuth(gen=1, password=password)
         if not realm:

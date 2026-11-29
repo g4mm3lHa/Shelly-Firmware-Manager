@@ -24,7 +24,15 @@ import shelly_cloud
 import shelly_net
 from manager_checks import Checks
 from manager_core import (
-    ACTIVITY_RESTARTING,
+    BLOCK_DOWNLOAD_BASE,
+    BLOCK_GEN1,
+    BLOCK_IGNORED,
+    BLOCK_INSTALLING,
+    BLOCK_NOT_PROVIDED,
+    BLOCK_PLANNED,
+    BLOCK_SCANNING,
+    BLOCK_SCHEDULE,
+    BLOCKER_TEXTS,
     DOWNLOAD_BASE_MESSAGES,
     PENDING,
     STATUS_ASLEEP,
@@ -47,6 +55,10 @@ log = logging.getLogger("sfm.manager")
 # Waiting for the result of an installation. Gen2+ over the device WebSocket: the
 # device's own OTA events decide (see _await_over_events); without them (Gen1, HTTP
 # fallback, WebSocket lost before the update was applied) the version is polled.
+# Refusal of an approval whose file is not provided (anymore), also for a Gen1 device while
+# Gen1 updates are disabled
+APPROVAL_STALE = "Approval does not match the provided update (anymore)"
+
 INSTALL_FIRST_CHECK_S = 30  # polling: wait after the update command
 
 INSTALL_POLL_S = 10  # polling: then check every 10 s
@@ -133,6 +145,49 @@ class Installs(Checks):
         retry = dev.get("status") == STATUS_ERROR and holds_file(dev)
         return (dev.get("status") == STATUS_READY or retry) and hmac.compare_digest(str(dev.get("sha256")), sha)
 
+    def install_blocker(self, device_id: str) -> str | None:
+        """Why the provided update of the device cannot be installed now (BLOCK_* code),
+        else None – the one rule for the UI (Install, selection, "Install now") and the
+        start of an installation: an installation of the device, the full check, a
+        schedule run, other work on the device (device_busy), an ignored device, the
+        download base URL, Gen1 updates disabled, no update provided (ready, or a failed
+        installation / stored fallback that keeps its file), and last a scheduled
+        installation (BLOCK_PLANNED: only "Install now" starts it). Not covered here:
+        the approval itself (approval_matches binds it to the SHA-256 the user saw)."""
+        dev = self.devices.get(device_id) or {}
+        busy = self.device_busy(device_id)
+        if busy == BLOCK_INSTALLING:
+            return busy
+        if self.checking:
+            return BLOCK_SCANNING
+        if self.schedule_running is not None:
+            return BLOCK_SCHEDULE
+        if busy:
+            return busy
+        if dev.get("ignored"):
+            return BLOCK_IGNORED
+        if self.download_base_issue:
+            return BLOCK_DOWNLOAD_BASE
+        if dev.get("gen") == 1 and not self.gen1_enabled:
+            return BLOCK_GEN1
+        if not (dev.get("status") == STATUS_READY or (dev.get("status") == STATUS_ERROR and holds_file(dev))):
+            return BLOCK_NOT_PROVIDED
+        if dev.get("planned"):
+            return BLOCK_PLANNED
+        return None
+
+    def install_block_text(self, code: str) -> str:
+        """Text of an install_blocker code for the refusal of the API."""
+        texts = {
+            BLOCK_SCHEDULE: f"Schedule “{self.schedule_running}” is running – please try again afterwards",
+            BLOCK_IGNORED: "Device is ignored – resume it first",
+            BLOCK_DOWNLOAD_BASE: DOWNLOAD_BASE_MESSAGES.get(self.download_base_issue or "", ""),
+            BLOCK_GEN1: APPROVAL_STALE,
+            BLOCK_NOT_PROVIDED: APPROVAL_STALE,
+            BLOCK_PLANNED: "Cancel the scheduled installation first",
+        }
+        return texts.get(code) or BLOCKER_TEXTS[code]
+
     async def install(
         self, device_id: str, sha: str, approved_by: str, downgrade: bool = False, restart_first: bool = False
     ) -> bool:
@@ -214,6 +269,7 @@ class Installs(Checks):
             return False, False
         dev = self.devices[device_id]
         self.installing.add(device_id)  # no await before this: no double starts possible
+        section = section_of(dev)  # a downgrade keeps the device in it (before the markers below go)
         dev.pop("updated", None)  # a new installation: the former "just updated" mark is obsolete
         dev.pop("after_update", None)  # and so is the comparison of the last update
         retry = dev.pop("install_failed", None) or dev.get("store_fallback")
@@ -223,7 +279,10 @@ class Installs(Checks):
         if target is not None:
             # The device now holds the older file: the download server serves it to
             # this device only while the installation runs (status installing). The
-            # update provided before (if any) is provided again at the next check.
+            # update provided before (if any) is provided again at the next check; a
+            # stored version offered without the server's answer is discarded with it,
+            # so a failed downgrade leaves no file to install
+            dev.pop("store_fallback", None)
             dev.update(
                 status=STATUS_INSTALLING,
                 file=target["name"],
@@ -234,7 +293,7 @@ class Installs(Checks):
                 source_url=None,
                 offer_source=None,
                 downgrade=True,
-                downgrade_from=section_of(dev),  # the device list keeps the device in this section
+                downgrade_from=section,  # the device list keeps the device in this section
             )
             self.save()
         dev["message"] = "Approved, waiting for a free installation slot"
@@ -299,7 +358,10 @@ class Installs(Checks):
 
     def _install_failed(self, dev: Device, entry: dict[str, Any] | None, downgrade: bool, message: str) -> None:
         """Record a failed installation on the device and in the activity log (entry:
-        log context, None if the installation never started)."""
+        log context, None if the installation never started). A failed update keeps its
+        file for a retry (marker install_failed); a failed downgrade provides nothing (no
+        marker, the store fallback was discarded at its start): the device shows the error
+        until its next check decides."""
         dev.update(status=STATUS_ERROR, message=message)
         if not downgrade and dev.get("file"):
             # Stays in "Updates available" with its file for a retry until the next
@@ -583,15 +645,29 @@ class Installs(Checks):
 
     async def restart_watched(self, device_id: str) -> None:
         """Restart from the device row: send the command (an error is raised for the
-        dialog), then the row shows "Restarting" (ACTIVITY_RESTARTING) until the device
-        answers again – see watch_restart, run in the background by the caller."""
-        await self.restart_device(device_id)
-        self.activity[device_id] = ACTIVITY_RESTARTING
+        dialog). From the command on the device is restarting (row "Restarting", a check
+        waits for its end, see restart_end) until it answers again – see watch_restart, run
+        in the background by the caller. The command is sent here, not by restart_device:
+        _settings_device refuses a device that is restarting."""
+        dev = self._settings_device(device_id)
+        self.restarting[device_id] = asyncio.Event()  # no await before: nothing starts in between
+        try:
+            await shelly.restart(self.session, dev["gen"], dev["origin"], self._auth(device_id, dev))
+        except BaseException:
+            self._restart_ended(device_id)
+            raise
+        log.info("%s: restart requested", dev.get("name"))
+
+    def _restart_ended(self, device_id: str) -> None:
+        """The restart of the device from the app has ended: a waiting check goes on."""
+        ended = self.restarting.pop(device_id, None)
+        if ended is not None:
+            ended.set()
 
     async def watch_restart(self, device_id: str) -> None:
-        """Wait for the device after restart_watched. Back in time: the row shows its
-        status from before again. No answer within RESTART_WAIT_S: the device shows the
-        error (the next check replaces it)."""
+        """Wait for the device after restart_watched; back in time or not, the restart has
+        ended then. Back in time: the row shows its status from before again. No answer
+        within RESTART_WAIT_S: the device shows the error (the next check replaces it)."""
         started = time.monotonic()
         dev = self.devices.get(device_id)
         try:
@@ -601,8 +677,7 @@ class Installs(Checks):
                            message=f"No answer from the Shelly within {RESTART_WAIT_S} s after the restart")
                 self.save()
         finally:
-            if self.activity.get(device_id) == ACTIVITY_RESTARTING:
-                self.activity.pop(device_id, None)
+            self._restart_ended(device_id)
 
     async def _install(
         self, device_id: str, dev: Device, sha: str, restart_first: bool = False
