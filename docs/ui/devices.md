@@ -11,7 +11,7 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   icon, pill "Automatic", one sentence), no switch. Ignored: own group, yellow "Ignored" label, no install until
   resumed; name, IP, firmware and icons dimmed (70 %), status and "Ignored" at full
   strength (2026-11-22, L3).
-- **Narrow windows (issue #20, 3.13.2, owner 2026-11-29, mockup `3.13.2-geraeteliste`):**
+- **Narrow windows (issue #20, 3.13.2, 2026-11-29, mockup `3.13.2-geraeteliste`):**
   from 701 px the table keeps the CSS widths of its shown columns plus 220 px for
   "Device" (measured after rendering, `--dev-min`) and scrolls sideways inside its card
   (cards, header and toolbar stay); thin bar in the line colour, visible while there is
@@ -135,7 +135,7 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
 - **Access point form (Gen2+, 2026-11-24, mockups `design-modern/H1`, `H2`, decisions
   A1–A7):** strip (pill Off / "On · open" / "On · password"), section "Access point" with
   the tick "Access point on" (shows the current state when the form opens: unticked while
-  the access point is off, tick = turn on and set it up – live test 3.13.2, owner
+  the access point is off, tick = turn on and set it up – live test 3.13.2,
   2026-11-29; untick = turn off, nothing else is sent); while ticked:
   field "Network name (SSID)" (empty = default name, the device ID; up to 29 characters),
   section "Security" with radios "Protect with a password" (password field below, hint
