@@ -279,6 +279,7 @@ async def test_429_without_credentials_is_an_ordinary_refusal(session, monkeypat
     ({"cloud": {"enable": True}}, False, "Cloud.GetStatus"),
     ({}, True, "Sys.GetStatus"),
     ({"ble": {"enable": True}}, False, "Script.List"),
+    ({"ble": {"rpc": {"enable": False}}}, False, "Script.List"),  # firmware 2.0+: Bluetooth automatic
     ({}, True, "Webhook.List"),
     ({}, True, "Schedule.List"),
 ])

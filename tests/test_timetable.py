@@ -476,6 +476,17 @@ async def test_bluetooth_leaves_out_devices_without_the_switch(mgr, net, actions
     assert run["left_out"] == [{"device": "Kitchen", "reason": "no Bluetooth switch"}]
 
 
+async def test_bluetooth_leaves_out_devices_with_automatic_bluetooth(mgr, net, actions):
+    """Firmware 2.0+ switches Bluetooth itself: the run leaves the device out and says why."""
+    await mgr.scan()
+    mgr.devices[A]["ble"] = "auto"
+    item = mgr.create_schedule(schedule_data(action="ble_on", devices=[A]), "alice")
+    await run_jobs(mgr, item["next"])
+    run = mgr.events.entries[-1]
+    assert run["left_out"] == [{"device": "Kitchen", "reason": "Bluetooth automatic (firmware 2.0+, no switch)"}]
+    assert actions["write"] == []
+
+
 async def test_missed_run_and_waiting_for_running_work(mgr, net, actions, monkeypatch):
     """Missed by the app: logged as missed only. Due while an installation runs: waits
     up to RUN_WAIT_S, then missed."""

@@ -30,6 +30,7 @@ from manager_core import (
 )
 from manager_transfer import Transfers
 from shelly import (
+    AUTO,
     UNSUPPORTED,
     AuthBlockedError,
     AuthError,
@@ -249,7 +250,8 @@ class DeviceSettings(Transfers):
             ("debug_ws", "websocket debug log"),
             ("cloud", "a cloud switch"),
         ):
-            if key in clean and dev.get(key) == UNSUPPORTED:
+            # Bluetooth AUTO (firmware 2.0+) has no switch either
+            if key in clean and (dev.get(key) == UNSUPPORTED or (key == "ble" and dev.get(key) == AUTO)):
                 raise ValueError(f"This device/firmware has no {label}")
         diff = self._settings_diff(dev, clean)
         try:
@@ -462,6 +464,8 @@ class DeviceSettings(Transfers):
                 self.events.add("password", device=name, action="forgotten", user=user)
             return {"protected": dev.get("auth_enabled")}
         gen, origin, realm = dev["gen"], dev["origin"], dev.get("shelly_id")
+        # A full check leaves the device listed meanwhile (second registry entry, issue #19)
+        self.password_actions[device_id] = self.password_actions.get(device_id, 0) + 1
         try:
             result = await self._password_action(device_id, dev, mode, password, gen, origin, realm, keep)
         except (TimeoutError, ShellyError, aiohttp.ClientError, ValueError) as err:
@@ -470,6 +474,9 @@ class DeviceSettings(Transfers):
                 self.events.add("password", ok=False, device=name, action=mode, user=user, error=error)
             raise
         finally:
+            left = self.password_actions.pop(device_id, 1) - 1
+            if left:
+                self.password_actions[device_id] = left
             self.save()
         action = {"store": "stored", "enable": "enabled", "change": "changed", "remove": "removed"}[mode]
         if keep:

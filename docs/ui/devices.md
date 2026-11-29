@@ -5,9 +5,18 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
 
 ## Devices table and phone tiles
 - Gen1 AP read-only. Bluetooth only global on/off where supported, else disabled icon
-  with explanation. Ignored: own group, yellow "Ignored" label, no install until
+  with explanation. Firmware 2.0+ (`ble` without `enable`, 2026-11-28, mockup
+  `ble-automatisch`): Bluetooth icon blue (primary colour) = "automatic", tooltip
+  "Bluetooth: automatic (no switch)" (+ proxy note), click opens a note (strip with blue
+  icon, pill "Automatic", one sentence), no switch. Ignored: own group, yellow "Ignored" label, no install until
   resumed; name, IP, firmware and icons dimmed (70 %), status and "Ignored" at full
   strength (2026-11-22, L3).
+- **Narrow windows (issue #20, 3.13.2, 2026-11-29, mockup `3.13.2-geraeteliste`):**
+  from 701 px the table keeps the CSS widths of its shown columns plus 220 px for
+  "Device" (measured after rendering, `--dev-min`) and scrolls sideways inside its card
+  (cards, header and toolbar stay); thin bar in the line colour, visible while there is
+  more to scroll; a new rendering keeps the scroll position. Phone tiles below 701 px
+  unchanged.
 - **Columns (2026-11-22):** round icon at the right end
   of the toolbar (desktop only); popover like sort and filter: title "Columns", one entry
   per data column with ✓ while shown (a click keeps the popover open), "Reset columns"
@@ -108,7 +117,8 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   tiles unchanged.
 - Popups opened by an action icon and the notes of greyed-out icons start with a
   **status strip** (32 px tinted icon circle in the action-column colour, feature name,
-  state pill On/Off, Protected/Not protected/Unknown, Not available, Not supported;
+  state pill On/Off, Protected/Not protected/Unknown, Not available, Not supported,
+  Automatic (Bluetooth of firmware 2.0+);
   restart without pill; power-on pill = current value "Restore last state" / "Mixed"; a
   pill too long for the line moves below the name, right-aligned).
   Switch popups (eco, Bluetooth, websocket debug log) ask no question:
@@ -124,8 +134,9 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   closes the message and the row shows the restart; not logged).
 - **Access point form (Gen2+, 2026-11-24, mockups `design-modern/H1`, `H2`, decisions
   A1–A7):** strip (pill Off / "On · open" / "On · password"), section "Access point" with
-  the tick "Access point on" (ticked when the form opens, also while the access point is
-  off; untick = turn off, nothing else is sent); while ticked:
+  the tick "Access point on" (shows the current state when the form opens: unticked while
+  the access point is off, tick = turn on and set it up – live test 3.13.2,
+  2026-11-29; untick = turn off, nothing else is sent); while ticked:
   field "Network name (SSID)" (empty = default name, the device ID; up to 29 characters),
   section "Security" with radios "Protect with a password" (password field below, hint
   "8 to 63 characters. Sent to the Shelly only – this app does not store it.") and "Open – no password" (red

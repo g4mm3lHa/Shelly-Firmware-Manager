@@ -546,6 +546,8 @@ class ManagerCore:
         # installation sends one notification of its own), memory only
         self.notify_muted: set[str] = set()
         self.reloading: set[str] = set()  # device IDs whose Reload Device Info is running
+        self.password_actions: dict[str, int] = {}  # device IDs: running password actions (count)
+        self._duplicate_of: dict[str, str] = {}  # second registry entry of a Shelly -> kept ID (last read)
         # Device whose backup is being restored (one at a time): nothing else touches it meanwhile
         self.restoring: set[str] = set()
         # "Back up now" for several devices and the running or last restore, for the

@@ -161,6 +161,7 @@ function openSchedule(s) {
   const tagsOf = d => [d.ignored ? el("span", t("Ignored"), "tag warn") : null, d.battery ? el("span", t("Battery"), "tag") : null,
     d.removed ? el("span", t("Removed"), "tag warn") : null,
     isBle(action.value) && (d.gen === 1 || d.ble === "unsupported") ? el("span", t("No Bluetooth"), "tag") : null,
+    isBle(action.value) && d.gen !== 1 && d.ble === "auto" ? el("span", t("Bluetooth automatic"), "tag") : null,
     isCloud(action.value) && d.cloud === "unsupported" ? el("span", t("No cloud"), "tag") : null];
   const choice = deviceChoice("sch-dev", devices, [el("span", t("All Shellys (new ones are included automatically)"))], s.devices === "all" ? "all" : byArea ? null : chosen, tagsOf);
   const areas = areaChoice("sch-dev", devices.filter(d => !d.removed), t("Areas (new devices of an area are included automatically)"), byArea);
@@ -174,10 +175,10 @@ function openSchedule(s) {
     choice.refresh(); if (areas) areas.refresh();
     // Bluetooth off on a Bluetooth proxy of Home Assistant: HA switches it on again
     const targets = choice.all.checked ? devices.filter(d => !d.removed) : areas && areas.radio.checked ? areas.devices() : choice.ticked();
-    const proxies = kind === "ble_off" ? targets.filter(d => d.ble_proxy).map(d => d.name) : [];
+    const proxies = kind === "ble_off" ? targets.filter(d => d.ble_proxy && d.ble === true).map(d => d.name) : [];
     proxyBox.textContent = proxies.length ? t("{names}: Home Assistant uses this Shelly as Bluetooth proxy and turns Bluetooth on again.", {names: proxies.join(", ")}) : "";
     proxyBox.hidden = !proxies.length;
-    leftHint.textContent = (isBle(kind) ? t("Not included in a run: ignored and removed devices, battery devices (usually asleep), devices without a Bluetooth switch (Gen1).")
+    leftHint.textContent = (isBle(kind) ? t("Not included in a run: ignored and removed devices, battery devices (usually asleep), devices without a Bluetooth switch (Gen1, firmware 2.0 and later).")
       : isCloud(kind) ? t("Not included in a run: ignored and removed devices, battery devices (usually asleep), devices without a cloud switch.")
         : kind === "backup" ? t("Not included in a run: ignored and removed devices, battery devices that are asleep. A device whose settings did not change since its last backup gets no new one.")
           : t("Not included in a run: ignored and removed devices, battery devices (usually asleep).")) + " " +

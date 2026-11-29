@@ -165,7 +165,8 @@ good once all three are done.
 
 **Check now** checks all devices; the header shows the last check and the schedule.
 Search, the **Filter** icon, sorting and a column chooser help with larger
-installations; sort order and columns are kept per browser. The download icon left of
+installations; sort order and columns are kept per browser. In a narrow window (tablet,
+open Home Assistant sidebar) the table scrolls sideways inside its card. The download icon left of
 the column chooser (desktop) saves the list as shown – search and filters applied – as
 a CSV file (semicolon, UTF-8): name, Shelly name, area, model, generation, IP, firmware,
 available version, status and last check.
@@ -226,7 +227,10 @@ not at all, and the check goes on until it answers or fails. **Restarting …** 
 answer in time shows the error.
 
 **Removed devices** keep their data and stored password; both are matched by MAC
-address, also when Home Assistant gives the device a new ID. Set the device up in Home
+address, also when Home Assistant gives the device a new ID. If Home Assistant lists one
+Shelly twice (same MAC address), the app shows it once and keeps the entry it already
+listed; should that one be outdated in Home Assistant, delete it there and the stored data
+moves to the other entry. Set the device up in Home
 Assistant again and the mark disappears with the next check. A full check does not check
 removed devices for updates: it only tests whether they still answer at their last
 address and logs a warning if they do, an error if not. While one is still reachable,
@@ -313,6 +317,12 @@ password is not stored here.
   the tooltip. With the cloud off, the Shelly app and other Shelly cloud services no
   longer reach the device from outside your network; Home Assistant and this app keep
   working locally. Only the cloud switch is changed.
+- **Bluetooth:** a switch on Gen2+ firmware below 2.0.0 (this includes the Gen2 models
+  that stay on 1.7.x). Firmware 2.0.0 and later has no Bluetooth switch: the Shelly turns
+  Bluetooth on by itself when it is needed (Shelly BLU devices, BTHome, scripts) and for a
+  few minutes after a restart for setup in the Shelly app. The icon is then blue
+  ("automatic") and its popup only explains this. The app recognises this from the
+  settings the Shelly reports, not from the version. Gen1 devices have no Bluetooth.
 - **Bluetooth proxy:** if Home Assistant uses the Shelly as Bluetooth proxy (its script
   `aioshelly_ble_integration` runs on the device), the Bluetooth popup says so. Home
   Assistant turns Bluetooth on again after you turn it off here. To switch it off for
@@ -620,7 +630,8 @@ included; also **Without area**; offered once a device is in an area) or a list 
 at once), so the network and Home Assistant are not hit at once.
 
 A run leaves out ignored and removed devices, battery devices (they sleep) and devices
-without the switch (Gen1 has no Bluetooth switch); the dialog and the log name them. While
+without the switch (Gen1 and firmware 2.0 and later have no Bluetooth switch); the dialog
+and the log name them. While
 a check, an installation or another schedule runs, a due run waits up to 30 minutes. A run
 that waited longer, or whose time passed while the app was not running, is skipped and
 logged as "missed"; it is not made up for after a restart. A run cut off by a stop of the
@@ -1054,6 +1065,8 @@ in the firmware store and **Allow downgrades** is switched on (see
   [Download base URL](#download-base-url)) are contacted. Devices connected through
   another Shelly (e.g. Bluetooth devices behind a gateway) are not listed on purpose.
 - Battery devices can only be checked, updated and backed up while they are awake.
+- Bluetooth on firmware 2.0 and later cannot be switched here, because the Shelly has no
+  switch for it any more; whether it is active at the moment is not shown.
 - Backups: passwords (Wi-Fi, device, MQTT) are never part of a backup, because a Shelly
   does not give them out – after a reset they must be entered again. Also not part: the
   key-value store, virtual components, the device profile (Gen2+) and the mode (Gen1) –

@@ -236,6 +236,8 @@ button.pill{cursor:pointer}
 .p-activity.p-server{animation:server-slow 0s linear forwards}
 @keyframes server-slow{to{--tone:var(--warning-color);--tone-text:var(--warn-text)}}
 .act.alert.s-on{--tone:var(--error-color)}
+/* Bluetooth switched by the Shelly itself (firmware 2.0+): neither on nor off */
+.act.s-auto,.fstrip.t-auto{--tone:var(--primary-color)}
 .act.s-on.c-warn{--tone:var(--warning-color);--tone-text:var(--warn-text)}
 .status-cell{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
 .spinner{width:10px;height:10px;border-radius:50%;border:2px solid currentColor;border-right-color:transparent;
@@ -550,6 +552,15 @@ button.cell-link:disabled{color:inherit;opacity:1}
   td.c-ip,td.c-firmware{font-variant-numeric:tabular-nums}
   td.c-status .status-cell{justify-content:center}
   td.c-action .act-strip{margin:0 auto}
+  /* Narrow windows (issue #20): the table keeps the widths of its shown columns plus room for
+     the name (--dev-min, set by devices.js) and scrolls sideways inside the card; thin bar in
+     the line colour, visible while there is more to scroll */
+  .dev-scroll{overflow-x:auto;padding-top:4px;margin-top:-4px}   /* room for the focus ring of the column heads */
+  table:where(.dev-table){width:max(100%,var(--dev-min,0px))}
+  .dev-scroll::-webkit-scrollbar{height:6px}
+  .dev-scroll::-webkit-scrollbar-thumb{background:var(--line);border-radius:3px}
+  .dev-scroll::-webkit-scrollbar-track{background:transparent;margin:0 16px}
+  @supports not selector(::-webkit-scrollbar){.dev-scroll{scrollbar-width:thin;scrollbar-color:var(--line) transparent}}
 }
 /* Battery device marker after the name; IP of a sleeping battery device dimmed */
 .battery{display:inline-flex;flex:none;color:var(--secondary-text-color)}

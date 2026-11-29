@@ -16,7 +16,8 @@ as the UI change). Read when you change the Schedules tab or the schedule dialog
   Cloud off, Bluetooth on, Bluetooth off – one action per schedule), pause between devices
   in seconds (restart only, default 3, 0 = all at once), time, repeat (Daily / On weekdays
   with Mon–Sun / Every n days), devices (All Shellys, new ones included automatically /
-  selected list with tags "Ignored", "Battery", "Removed", "No Bluetooth", "No cloud"),
+  selected list with tags "Ignored", "Battery", "Removed", "No Bluetooth", "Bluetooth
+  automatic" (firmware 2.0+, 2026-11-28), "No cloud"),
   "Schedule is on"; hint which devices a run leaves out; yellow box for a Bluetooth proxy
   of Home Assistant, saving stays possible. Buttons "Cancel" / "Save" (blue). An error
   (e.g. no name) appears in red below the fields; the dialog stays open with all entries

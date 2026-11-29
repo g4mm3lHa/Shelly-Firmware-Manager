@@ -201,7 +201,8 @@ async def test_damaged_stored_file_of_the_offered_version_is_downloaded_again(mg
 async def test_stored_file_is_verified_once_per_check(mgr, net, monkeypatch):
     """Twelve devices of one type share one checksum verification of the stored file."""
     for i in range(9):
-        net.devices[f"{i:031x}e"] = (f"Dev {i}", f"192.168.1.{50 + i}", "1.4.0", "1.5.0")
+        # own device ID and MAC address each (the last digit), as real Shellys
+        net.devices[f"{i + 1:031x}{i:x}"] = (f"Dev {i}", f"192.168.1.{50 + i}", "1.4.0", "1.5.0")
     net.offer_version = "1.6.0"
     store(mgr, "Plus1", "1.6.0", content=vendor_content("1.6.0"))
     original, hashed = shelly_cloud.file_sha256, []

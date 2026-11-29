@@ -6,6 +6,8 @@ Offer logic and the manufacturer's server: test_offers.py.
 All HA/Shelly/vendor traffic is mocked (conftest.FakeNet) or goes to local test servers."""
 
 import asyncio
+import json
+import logging
 
 import data_paths
 import manager_checks
@@ -472,7 +474,8 @@ async def test_reload_partial_failure_and_locks(mgr, net):
 async def test_parallel_check_is_bounded_and_single_flight(mgr, net, monkeypatch):
     """At most CHECK_PARALLEL devices at once; one offer and one download per firmware."""
     for i in range(10):
-        net.devices[f"{i:031x}e"] = (f"Dev {i}", f"192.168.1.{50 + i}", "1.4.0", "1.5.0")
+        # own device ID and MAC address each (the last digit), as real Shellys
+        net.devices[f"{i + 1:031x}{i:x}"] = (f"Dev {i}", f"192.168.1.{50 + i}", "1.4.0", "1.5.0")
     running, peak = 0, 0
     original = shelly.device_info
 
@@ -678,6 +681,128 @@ async def test_removed_device_added_again_keeps_its_data(mgr, net):
     dev = mgr.devices[new]
     assert dev["last_update"] == 123 and "removed" not in dev and dev["status"] == manager_core.STATUS_READY
     assert C not in mgr.credentials.entries and mgr.credentials.entries[new]["realm"] == "shelly-c"
+
+
+def schedule_data(**fields):
+    """Valid user input of a schedule (as in test_timetable)."""
+    return {"name": "Night restart", "action": "restart", "time": "03:00", "repeat": {"kind": "daily"},
+            "devices": "all", "pause": 0, **fields}
+
+
+def _second_entry(net, of, new, name="Garage", ip="192.168.1.12", modified=None):
+    """A second registry entry of the same Shelly (same MAC address, own device ID)."""
+    entry = {"id": new, "name": name, "identifiers": [["shelly", new]], "configuration_url": f"http://{ip}/",
+             "connections": [["mac", f"AA-BB-CC-00-00-0{of[-1]}".lower()]]}
+    if modified is not None:
+        entry["modified_at"] = modified
+    net.extra_registry.append(entry)
+
+
+async def test_second_registry_entry_of_a_listed_shelly_is_merged(mgr, net, caplog):
+    """Issue #19: Home Assistant lists a Shelly twice (same MAC, two device IDs). The app
+    lists it once: the entry it already lists stays with its data, password and schedules,
+    the second one is neither listed nor checked nor marked removed; noted in the app log only."""
+    await mgr.scan()
+    mgr.credentials.entries[C] = {"gen": 2, "realm": "shelly-c", "ha1": "0" * 64}
+    item = mgr.create_schedule(schedule_data(devices=[C]), "alice")
+    second = "0" * 31 + "e"
+    _second_entry(net, C, second, modified=9e9)  # changed later in HA: the listed entry still wins
+    events = len(mgr.events.entries)
+    with caplog.at_level(logging.INFO, logger="sfm.manager"):
+        await mgr.scan()
+    assert C in mgr.devices and second not in mgr.devices and "removed" not in mgr.devices[C]
+    assert mgr.credentials.entries[C]["realm"] == "shelly-c" and item["devices"] == [C]
+    assert [d["id"] for d in mgr.public_state()["devices"]].count(C) == 1
+    assert sum("lists this Shelly twice" in r.getMessage() for r in caplog.records) == 0  # nothing listed was dropped
+    assert not any("twice" in json.dumps(e) for e in mgr.events.entries[events:])  # no Logs tab entry
+    await mgr.check_device(C, "u")
+    assert second not in mgr.devices
+
+
+async def test_both_listed_entries_of_one_shelly_become_one(mgr, net, caplog):
+    """Both entries were listed by an older version: the one checked successfully last
+    stays; the other's password moves to it if it has none, its schedules follow it."""
+    second = "0" * 31 + "e"
+    _second_entry(net, C, second)
+    mgr.devices[C] = {"name": "Garage", "mac": "AABBCC00000C", "last_success": 100}
+    mgr.devices[second] = {"name": "Garage", "mac": "AABBCC00000C", "last_success": 200}
+    mgr.credentials.entries[C] = {"gen": 2, "realm": "shelly-c", "ha1": "0" * 64}
+    item = mgr.create_schedule(schedule_data(devices=[C, second]), "alice")
+    with caplog.at_level(logging.INFO, logger="sfm.manager"):
+        await mgr.scan()
+    assert second in mgr.devices and C not in mgr.devices
+    assert mgr.credentials.entries[second]["realm"] == "shelly-c" and C not in mgr.credentials.entries
+    assert item["devices"] == [second]
+    assert sum("lists this Shelly twice" in r.getMessage() for r in caplog.records) == 1
+    await mgr.scan()  # merged once: no further log line
+    assert second in mgr.devices and C not in mgr.devices
+
+
+async def test_duplicate_entries_keep_their_own_password_and_wait_for_running_work(mgr, net):
+    """The kept entry keeps its own password (the other one is dropped); a duplicate a check,
+    installation or reload runs on stays listed until a later check; entries without a
+    MAC address are never merged."""
+    second = "0" * 31 + "e"
+    _second_entry(net, C, second)
+    mgr.devices[C] = {"name": "Garage", "mac": "AABBCC00000C", "last_success": 300}
+    mgr.devices[second] = {"name": "Garage", "mac": "AABBCC00000C", "last_success": 200}
+    mgr.credentials.entries[C] = {"gen": 2, "realm": "own", "ha1": "1" * 64}
+    mgr.credentials.entries[second] = {"gen": 2, "realm": "other", "ha1": "2" * 64}
+    mgr.reloading.add(second)
+    await mgr.scan()
+    assert C in mgr.devices and second in mgr.devices and "removed" not in mgr.devices[second]
+    mgr.reloading.discard(second)
+    await mgr.scan()
+    assert second not in mgr.devices and mgr.credentials.entries[C]["realm"] == "own"
+    assert second not in mgr.credentials.entries
+    third = "0" * 31 + "f"
+    net.extra_registry.append({"id": third, "name": "No MAC", "identifiers": [["shelly", third]],
+                               "configuration_url": "http://192.168.1.12/", "connections": []})
+    await mgr.scan()
+    assert third in mgr.devices and C in mgr.devices
+
+
+async def test_merged_shelly_keeps_its_own_entry_and_counts_both_battery_sensors(mgr, net):
+    """The kept device keeps the address of its own entry (also if the other one was
+    changed later in Home Assistant); a battery sensor on either entry counts for it."""
+    await mgr.scan()
+    second = "0" * 31 + "e"
+    _second_entry(net, C, second, ip="192.168.1.99", modified=9e9)
+    await mgr.scan()
+    dev = mgr.devices[C]
+    assert second not in mgr.devices and dev["origin"] == "http://192.168.1.12"
+    assert dev["status"] == manager_core.STATUS_READY and mgr._with_duplicates({second}) == {second, C}
+    await mgr.check_device(C, "u")
+    assert mgr.devices[C]["status"] == manager_core.STATUS_READY and second not in mgr.devices
+
+
+async def test_listed_duplicate_is_merged_only_by_a_full_check_while_nothing_waits_on_it(mgr, net, caplog):
+    """A listed second entry stays while a password action or a backup run runs or an
+    installation is scheduled for it, and a single check of any device never removes it; the next full
+    check without both merges it."""
+    second = "0" * 31 + "e"
+    _second_entry(net, C, second)
+    mgr.devices[C] = {"name": "Garage", "mac": "AABBCC00000C", "last_success": 300}
+    mgr.devices[second] = {"name": "Garage", "mac": "AABBCC00000C", "last_success": 200}
+    both = (C, second)  # either one may be dropped (the one checked successfully last stays)
+    mgr.password_actions.update(dict.fromkeys(both, 1))
+    await mgr.scan()
+    assert all(i in mgr.devices for i in both)
+    mgr.password_actions.clear()
+    mgr.backup_job = {"total": 1, "done": 0, "finished": False, "results": []}
+    await mgr.scan()
+    assert all(i in mgr.devices for i in both)
+    mgr.backup_job = None
+    await mgr.check_device(A, "u")
+    assert all(i in mgr.devices for i in both)
+    for i in both:
+        mgr.devices[i]["planned"] = {"at": 9e9, "target": "1.5.0"}
+    await mgr.scan()  # the plans lapse afterwards here (no file provided), with their notice
+    assert all(i in mgr.devices for i in both)
+    with caplog.at_level(logging.INFO, logger="sfm.manager"):
+        await mgr.scan()
+    assert (second in mgr.devices) != (C in mgr.devices)  # one stays: the one checked successfully last
+    assert sum("lists this Shelly twice" in r.getMessage() for r in caplog.records) == 1
 
 
 async def test_remove_from_list_only_for_removed_devices(mgr, net):
