@@ -128,8 +128,9 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   closes the message and the row shows the restart; not logged).
 - **Access point form (Gen2+, 2026-11-24, mockups `design-modern/H1`, `H2`, decisions
   A1–A7):** strip (pill Off / "On · open" / "On · password"), section "Access point" with
-  the tick "Access point on" (ticked when the form opens, also while the access point is
-  off; untick = turn off, nothing else is sent); while ticked:
+  the tick "Access point on" (shows the current state when the form opens: unticked while
+  the access point is off, tick = turn on and set it up – live test 3.13.2, owner
+  2026-11-29; untick = turn off, nothing else is sent); while ticked:
   field "Network name (SSID)" (empty = default name, the device ID; up to 29 characters),
   section "Security" with radios "Protect with a password" (password field below, hint
   "8 to 63 characters. Sent to the Shelly only – this app does not store it.") and "Open – no password" (red

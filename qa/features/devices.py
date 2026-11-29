@@ -213,6 +213,11 @@ def _access_point_form(c, body):
     case, f, page, out = c.case, c.f, c.page, c.out
     save = f.locator("#dlg-btns button").last
     ssid = f.locator("#dlg-body .field input[type=text]").first
+    # The tick shows the real state: the access point is off, so it opens unticked, fields hidden
+    tick = f.locator("#dlg-body label", has_text="Access point on").locator("input")
+    check(f"{case}: access point form opens unticked while off", not tick.is_checked() and ssid.is_hidden())
+    tick.check()
+    body = f.locator("#dlg-body").inner_text()
     check(f"{case}: access point form with its sections", all(x in body for x in ("Network name (SSID)", "Protect with a password",
           "Open – no password", "Range extender")) and ssid.input_value() == "ShellyPlus1-A8032AB636EC", body[:300])
     check(f"{case}: access point: Save needs a password", save.is_disabled())
