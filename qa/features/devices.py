@@ -455,8 +455,9 @@ def _narrow_table(c):
         f.locator("#dev-cards .card[data-section] td.c-menu button").first.click()
         f.wait_for_selector("#rowmenu button")
         before = f.evaluate(SCROLL_JS)["left"]
-        refresh_state(page, f)
-        page.wait_for_timeout(200)
+        # A new rendering without a click (that would close the menu): the search field's input event
+        f.evaluate("() => document.getElementById('dev-search').dispatchEvent(new Event('input'))")
+        page.wait_for_timeout(300)
         after = f.evaluate(SCROLL_JS)
         check(f"{case}: narrow window – a new rendering keeps the sideways position and the open row menu",
               before > 0 and after["left"] == before and f.locator("#rowmenu").is_visible(), f"{before} {after}")

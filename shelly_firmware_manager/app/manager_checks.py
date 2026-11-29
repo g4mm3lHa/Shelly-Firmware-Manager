@@ -689,14 +689,13 @@ class Checks(Backups):
         MAC address, e.g. after a firmware changed the device ID). Such entries become one
         device, silently (issue #19): the ID the app already lists is kept (with its stored
         data, password and schedules; of several the one checked successfully last), else
-        the one Home Assistant changed last. The kept device is reached at the address (and
-        shown with the name and area) of the entry Home Assistant changed last – the other
-        one may be a stale entry Home Assistant no longer updates – and counts as a battery
-        device if either entry has a battery sensor (_duplicate_of, see _with_duplicates).
-        The other entry is removed from entries. If the app lists it as well, only a full
-        check (full) removes it from the devices, and only while nothing runs on it
-        (installation, check, reload, restore, password action) and no installation is
-        scheduled for it; until then both stay as they are. Its stored password then moves
+        the one Home Assistant changed last. The kept device keeps the address, name and
+        area of its own entry and counts as a battery device if either entry has a battery
+        sensor (_duplicate_of, see _with_duplicates). The other entry is removed from
+        entries. If the app lists it as well, only a full check (full) removes it from the
+        devices, and only while nothing runs on it (installation, check, reload, restore,
+        password action, a backup run) and no installation is scheduled for it; until then
+        both stay as they are. Its stored password then moves
         to the kept entry if that has none, and its schedules follow the kept entry. Only
         the MAC address is compared, never the address (a wrong configuration may give
         several real devices one address); entries without a MAC stay as they are."""
@@ -746,11 +745,6 @@ class Checks(Backups):
                     "%s: Home Assistant lists this Shelly twice (same MAC address) – shown once",
                     self._entry_name(entries[keep]),
                 )
-            if len(merged) < 2:
-                continue
-            fresh = max(merged, key=lambda i: (changed(i), i == keep))
-            if fresh != keep:
-                entries[keep] = {**entries[fresh], "id": keep}
             for other in merged[1:]:
                 entries.pop(other)
 
@@ -765,6 +759,7 @@ class Checks(Backups):
             or device_id in self.restoring
             or device_id in self.password_actions
             or device_id in self.activity
+            or (self.backup_job is not None and not self.backup_job["finished"])
             or dev.get("planned")
         )
 

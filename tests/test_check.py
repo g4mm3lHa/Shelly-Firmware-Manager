@@ -762,28 +762,23 @@ async def test_duplicate_entries_keep_their_own_password_and_wait_for_running_wo
     assert third in mgr.devices and C in mgr.devices
 
 
-async def test_merged_shelly_is_reached_at_the_address_home_assistant_changed_last(mgr, net):
-    """The listed entry may be a stale one Home Assistant no longer updates: the kept device
-    is checked at the address of the entry Home Assistant changed last, and a battery
-    sensor on either entry counts for it."""
+async def test_merged_shelly_keeps_its_own_entry_and_counts_both_battery_sensors(mgr, net):
+    """The kept device keeps the address of its own entry (also if the other one was
+    changed later in Home Assistant); a battery sensor on either entry counts for it."""
     await mgr.scan()
-    net.removed.add(C)  # the listed entry stays in the registry with an outdated address
-    net.extra_registry.append({"id": C, "name": "Garage", "identifiers": [["shelly", C]],
-                               "configuration_url": "http://192.168.1.99/", "modified_at": 1,
-                               "connections": [["mac", "aa:bb:cc:00:00:0c"]]})
     second = "0" * 31 + "e"
-    _second_entry(net, C, second, modified=9e9)  # the live entry, at the device's address
+    _second_entry(net, C, second, ip="192.168.1.99", modified=9e9)
     await mgr.scan()
     dev = mgr.devices[C]
-    assert second not in mgr.devices and "removed" not in dev and dev["status"] == manager_core.STATUS_READY
-    assert dev["origin"] == "http://192.168.1.12" and mgr._with_duplicates({second}) == {second, C}
+    assert second not in mgr.devices and dev["origin"] == "http://192.168.1.12"
+    assert dev["status"] == manager_core.STATUS_READY and mgr._with_duplicates({second}) == {second, C}
     await mgr.check_device(C, "u")
     assert mgr.devices[C]["status"] == manager_core.STATUS_READY and second not in mgr.devices
 
 
 async def test_listed_duplicate_is_merged_only_by_a_full_check_while_nothing_waits_on_it(mgr, net, caplog):
-    """A listed second entry stays while a password action runs on it or an installation is
-    scheduled for it, and a single check of any device never removes it; the next full
+    """A listed second entry stays while a password action or a backup run runs or an
+    installation is scheduled for it, and a single check of any device never removes it; the next full
     check without both merges it."""
     second = "0" * 31 + "e"
     _second_entry(net, C, second)
@@ -794,6 +789,10 @@ async def test_listed_duplicate_is_merged_only_by_a_full_check_while_nothing_wai
     await mgr.scan()
     assert all(i in mgr.devices for i in both)
     mgr.password_actions.clear()
+    mgr.backup_job = {"total": 1, "done": 0, "finished": False, "results": []}
+    await mgr.scan()
+    assert all(i in mgr.devices for i in both)
+    mgr.backup_job = None
     await mgr.check_device(A, "u")
     assert all(i in mgr.devices for i in both)
     for i in both:

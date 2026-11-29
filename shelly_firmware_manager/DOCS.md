@@ -228,7 +228,9 @@ answer in time shows the error.
 
 **Removed devices** keep their data and stored password; both are matched by MAC
 address, also when Home Assistant gives the device a new ID. If Home Assistant lists one
-Shelly twice (same MAC address), the app shows it once. Set the device up in Home
+Shelly twice (same MAC address), the app shows it once and keeps the entry it already
+listed; should that one be outdated in Home Assistant, delete it there and the stored data
+moves to the other entry. Set the device up in Home
 Assistant again and the mark disappears with the next check. A full check does not check
 removed devices for updates: it only tests whether they still answer at their last
 address and logs a warning if they do, an error if not. While one is still reachable,
