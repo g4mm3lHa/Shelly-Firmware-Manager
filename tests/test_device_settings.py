@@ -451,6 +451,7 @@ async def test_change_failure_keeps_previous_credential(mgr, device):
         await mgr.set_device_password(A, "change", "pw-2", confirm=True, acknowledged=True)
     assert mgr.credentials.entries[A] == old
     assert mgr.events.entries[-1]["severity"] == "error"
+    assert mgr.password_actions == {}  # no longer counted as running (see _merge_duplicates)
 
 
 BLOCKED = "The Shelly temporarily blocks sign-ins (too many attempts) – wait a few minutes and try again"

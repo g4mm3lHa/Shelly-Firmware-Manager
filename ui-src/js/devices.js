@@ -721,7 +721,9 @@ export function renderDevices() {
   fitTables();
   for (const c of cards) {
     const left = scrolled.get(c.dataset?.section), scroll = c.querySelector?.(".dev-scroll");
-    if (left && scroll) scroll.scrollLeft = left;
+    if (!left || !scroll) continue;
+    scroll.scrollLeft = left;
+    if (scroll.scrollLeft) scroll.dataset.restored = "1";   // its scroll event leaves an open row menu open
   }
 }
 // ---- CSV export
@@ -918,4 +920,8 @@ export function closeRowMenu(refocus) {
 }
 document.addEventListener("click", e => { if (!rowmenu.hidden && !rowmenu.contains(e.target) && !e.target.closest("td.c-menu")) closeRowMenu(); });
 document.addEventListener("keydown", e => { if (e.key === "Escape") { closeRowMenu(true); hideTip(); } });
-addEventListener("scroll", closeRowMenu, true);
+// Scrolling closes the menu – not the restored sideways position of a new rendering (see renderDevices)
+addEventListener("scroll", e => {
+  if (e.target instanceof HTMLElement && e.target.dataset.restored) { delete e.target.dataset.restored; return; }
+  closeRowMenu(e);
+}, true);

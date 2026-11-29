@@ -762,6 +762,50 @@ async def test_duplicate_entries_keep_their_own_password_and_wait_for_running_wo
     assert third in mgr.devices and C in mgr.devices
 
 
+async def test_merged_shelly_is_reached_at_the_address_home_assistant_changed_last(mgr, net):
+    """The listed entry may be a stale one Home Assistant no longer updates: the kept device
+    is checked at the address of the entry Home Assistant changed last, and a battery
+    sensor on either entry counts for it."""
+    await mgr.scan()
+    net.removed.add(C)  # the listed entry stays in the registry with an outdated address
+    net.extra_registry.append({"id": C, "name": "Garage", "identifiers": [["shelly", C]],
+                               "configuration_url": "http://192.168.1.99/", "modified_at": 1,
+                               "connections": [["mac", "aa:bb:cc:00:00:0c"]]})
+    second = "0" * 31 + "e"
+    _second_entry(net, C, second, modified=9e9)  # the live entry, at the device's address
+    await mgr.scan()
+    dev = mgr.devices[C]
+    assert second not in mgr.devices and "removed" not in dev and dev["status"] == manager_core.STATUS_READY
+    assert dev["origin"] == "http://192.168.1.12" and mgr._with_duplicates({second}) == {second, C}
+    await mgr.check_device(C, "u")
+    assert mgr.devices[C]["status"] == manager_core.STATUS_READY and second not in mgr.devices
+
+
+async def test_listed_duplicate_is_merged_only_by_a_full_check_while_nothing_waits_on_it(mgr, net, caplog):
+    """A listed second entry stays while a password action runs on it or an installation is
+    scheduled for it, and a single check of any device never removes it; the next full
+    check without both merges it."""
+    second = "0" * 31 + "e"
+    _second_entry(net, C, second)
+    mgr.devices[C] = {"name": "Garage", "mac": "AABBCC00000C", "last_success": 300}
+    mgr.devices[second] = {"name": "Garage", "mac": "AABBCC00000C", "last_success": 200}
+    both = (C, second)  # either one may be dropped (the one checked successfully last stays)
+    mgr.password_actions.update(dict.fromkeys(both, 1))
+    await mgr.scan()
+    assert all(i in mgr.devices for i in both)
+    mgr.password_actions.clear()
+    await mgr.check_device(A, "u")
+    assert all(i in mgr.devices for i in both)
+    for i in both:
+        mgr.devices[i]["planned"] = {"at": 9e9, "target": "1.5.0"}
+    await mgr.scan()  # the plans lapse afterwards here (no file provided), with their notice
+    assert all(i in mgr.devices for i in both)
+    with caplog.at_level(logging.INFO, logger="sfm.manager"):
+        await mgr.scan()
+    assert (second in mgr.devices) != (C in mgr.devices)  # one stays: the one checked successfully last
+    assert sum("lists this Shelly twice" in r.getMessage() for r in caplog.records) == 1
+
+
 async def test_remove_from_list_only_for_removed_devices(mgr, net):
     """Remove from list: only a removed device, only with confirmation; its data and
     stored password are gone, the log names it."""

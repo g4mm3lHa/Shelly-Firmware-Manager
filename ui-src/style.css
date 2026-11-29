@@ -555,7 +555,7 @@ button.cell-link:disabled{color:inherit;opacity:1}
   /* Narrow windows (issue #20): the table keeps the widths of its shown columns plus room for
      the name (--dev-min, set by devices.js) and scrolls sideways inside the card; thin bar in
      the line colour, visible while there is more to scroll */
-  .dev-scroll{overflow-x:auto}
+  .dev-scroll{overflow-x:auto;padding-top:4px;margin-top:-4px}   /* room for the focus ring of the column heads */
   table:where(.dev-table){width:max(100%,var(--dev-min,0px))}
   .dev-scroll::-webkit-scrollbar{height:6px}
   .dev-scroll::-webkit-scrollbar-thumb{background:var(--line);border-radius:3px}

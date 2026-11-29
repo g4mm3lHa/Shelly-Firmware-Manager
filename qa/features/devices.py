@@ -449,6 +449,18 @@ def _narrow_table(c):
               more["scroll"] > narrow["scroll"] and more["left"] == 120 and more["name"] == 220, str(more))
         f.locator("#cols-devices .sort-item", has_text="Reset columns").click()
         page.keyboard.press("Escape")
+        # Scrolled to the menu column, the row menu stays open through a new rendering
+        f.evaluate("() => { const s = document.querySelector('#dev-cards .dev-scroll'); s.scrollLeft = s.scrollWidth; }")
+        page.wait_for_timeout(300)   # the scroll event passes before the menu opens
+        f.locator("#dev-cards .card[data-section] td.c-menu button").first.click()
+        f.wait_for_selector("#rowmenu button")
+        before = f.evaluate(SCROLL_JS)["left"]
+        refresh_state(page, f)
+        page.wait_for_timeout(200)
+        after = f.evaluate(SCROLL_JS)
+        check(f"{case}: narrow window – a new rendering keeps the sideways position and the open row menu",
+              before > 0 and after["left"] == before and f.locator("#rowmenu").is_visible(), f"{before} {after}")
+        page.keyboard.press("Escape")
     page.set_viewport_size(size)
 
 
