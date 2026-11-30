@@ -1,6 +1,7 @@
 """Shellys in memory for the backup tests and the demo of the UI tests: a Gen2+ device
 (FakeShelly) answering the RPC methods a backup reads and writes, and a Gen1 device
-(FakeGen1) with /settings, its endpoints and /settings/actions. No connection is opened."""
+(FakeGen1) with /settings, its endpoints, /settings/actions and /settings/login. No
+connection is opened."""
 
 import asyncio
 import copy
@@ -167,16 +168,19 @@ class FakeShelly:
 
 
 class FakeGen1:
-    """A Gen1 Shelly in memory: /settings and its endpoints, /settings/actions."""
+    """A Gen1 Shelly in memory: /settings and its endpoints, /settings/actions and
+    /settings/login. user is the user name of its login; max_user > 0 cuts a user name
+    sent to /settings/login to that length (a firmware that shortens it silently)."""
 
-    def __init__(self, actions=True):
+    def __init__(self, actions=True, user="admin", max_user=0):
+        self.max_user = max_user
         self.settings = {
             "device": {"type": "SHSW-1", "mac": "AABBCC00000B"},
             "name": "Hall",
             "fw": "20230913-112003/v1.14.0-gcb84623",
             "time": "12:00",
             "unixtime": 1700000000,
-            "login": {"enabled": False, "username": "admin", "password": "old"},
+            "login": {"enabled": False, "username": user, "password": "old"},
             "wifi_ap": {"enabled": False, "ssid": "shelly1", "key": "apkey"},
             "wifi_sta": {"enabled": True, "ssid": "Home", "ipv4_method": "dhcp", "ip": None},
             "mqtt": {"enable": False, "server": "192.168.1.3:1883", "user": ""},
@@ -214,6 +218,15 @@ class FakeGen1:
                     "enabled": values["enabled"] == "true",
                 }
             return {"actions": copy.deepcopy(self.actions)}
+        if path == "/settings/login":
+            login, values = self.settings["login"], dict(pairs)
+            if "enabled" in values:
+                login["enabled"] = values["enabled"] == "1"
+            if "username" in values:
+                login["username"] = values["username"][:self.max_user or None]
+            if "password" in values:
+                login["password"] = values["password"]
+            return {"enabled": login["enabled"], "unprotected": False, "username": login["username"]}
         target = self.settings
         if path.startswith("/settings/relay/"):
             target = self.settings["relays"][int(path.rsplit("/", 1)[1])]

@@ -7,6 +7,7 @@ import json
 import re
 
 import data_paths
+import manager_devices
 import pytest
 import shelly
 import shelly_cloud
@@ -372,24 +373,35 @@ def challenge_realm(box):
 def fake_read_refused(box, auth):
     """Error of an authenticated read on a fake device, None if it is accepted. A stored
     HA1 of another realm is refused like DeviceAuth does before anything is sent; every
-    other attempt is signed and counted in box["signed"]."""
+    other attempt is signed and counted in box["signed"]. Gen1 credentials must match
+    box["gen1"] = (user name, password)."""
     if not box["protected"]:
         return None
     if auth is not None and auth.ha1 and auth.realm != challenge_realm(box):
         return shelly.ShellyError("Stored device password belongs to another device ID – enter it again")
     box["signed"] = box.get("signed", 0) + 1
+    if auth is not None and auth.gen == 1:
+        return None if (auth.user, auth.password) == box.get("gen1") else shelly.AuthError(
+            "The Shelly rejected the password")
     if auth is None or auth.ha1 != box["ha1"]:
         return shelly.AuthError("The Shelly rejected the password")
     return None
 
 
 def fake_set_auth(box, realm, new_auth):
-    """Shelly.SetAuth on a fake device: the realm becomes its auth domain."""
+    """Shelly.SetAuth on a fake device: the realm becomes its auth domain. Gen1
+    /settings/login: user name and password become box["gen1"] (box["max_user"] cuts the
+    name like a firmware that shortens it; the answer then reports the shortened name)."""
     if new_auth:
         assert new_auth.gen == 1 or new_auth.realm == realm  # the HA1 is derived from the realm sent
         box.update(protected=True, ha1=new_auth.ha1, auth_domain=realm)
+        if new_auth.gen == 1:
+            user = new_auth.user[:box.get("max_user") or None]
+            box["gen1"] = (user, new_auth.password)
+            if user != new_auth.user:
+                raise shelly.ShellyError(f"The Shelly reports the user name “{user}” instead of the one sent")
     else:
-        box.update(protected=False, ha1=None, auth_domain=None)
+        box.update(protected=False, ha1=None, auth_domain=None, gen1=None)
 
 
 @pytest.fixture
@@ -816,6 +828,108 @@ async def test_gen1_password_longer_than_50_characters_is_refused(mgr, several, 
     assert not asked  # refused before the device is contacted
     assert not any(mgr.credentials.has_device_password(i) for i in (A, B))
     assert not [e for e in mgr.events.entries if e["kind"] == "password"]
+
+
+def gen1_device(mgr, several, dev_id, user=None, password=None):
+    """Make a device of `several` a Gen1 Shelly, protected with user name and password
+    when password is given."""
+    mgr.devices[dev_id]["gen"] = 1
+    if password is not None:
+        several["boxes"][several["origin"][dev_id]].update(protected=True, gen1=(user or "admin", password))
+        mgr.devices[dev_id]["auth_enabled"] = True
+    return several["boxes"][several["origin"][dev_id]]
+
+
+async def test_gen1_enable_with_a_user_name(mgr, several):
+    """Enable on Gen1 sets, verifies and stores the entered user name; without one the
+    device gets "admin" and the entry stays without "user"."""
+    gen1_device(mgr, several, A)
+    gen1_device(mgr, several, C)
+    await mgr.set_device_password(A, "enable", "pw-1", confirm=True, acknowledged=True, username="ops-1")
+    await mgr.set_device_password(C, "enable", "pw-2", confirm=True, acknowledged=True)
+    assert several["boxes"][several["origin"][A]]["gen1"] == ("ops-1", "pw-1")
+    assert mgr.credentials.entries[A] == {"gen": 1, "password": "pw-1", "user": "ops-1"}
+    assert several["boxes"][several["origin"][C]]["gen1"] == ("admin", "pw-2")
+    assert mgr.credentials.entries[C] == {"gen": 1, "password": "pw-2"}
+    assert (await mgr.read_protection(A))["username"] == "ops-1"
+    assert (await mgr.read_protection(C))["username"] == "admin"
+    assert "username" not in await mgr.read_protection(B)  # Gen2+: always admin
+
+
+async def test_gen1_store_with_a_user_name(mgr, several):
+    """Store tests the entered user name with the password: the wrong name is refused and
+    nothing is stored, the right one is stored and used for later sign-ins."""
+    gen1_device(mgr, several, A, "ops-1", "pw-1")
+    with pytest.raises(shelly.AuthError, match=f"^{manager_devices.GEN1_LOGIN_REJECTED}$"):  # names both
+        await mgr.set_device_password(A, "store", "pw-1", confirm=True)
+    assert not mgr.credentials.has_device_password(A)
+    await mgr.set_device_password(A, "store", "pw-1", confirm=True, username="ops-1")
+    assert mgr.credentials.auth_for(A, 1).user == "ops-1"
+
+
+async def test_gen1_change_keeps_the_stored_user_name(mgr, several):
+    """Change sends and stores the user name of the stored password, also when another
+    name is passed; remove works with it as well."""
+    box = gen1_device(mgr, several, A, "ops-1", "pw-1")
+    await mgr.set_device_password(A, "store", "pw-1", confirm=True, username="ops-1")
+    await mgr.set_device_password(A, "change", "pw-2", confirm=True, acknowledged=True, username="other")
+    assert box["gen1"] == ("ops-1", "pw-2") and mgr.credentials.entries[A]["user"] == "ops-1"
+    await mgr.set_device_password(A, "remove", confirm=True)
+    assert box["protected"] is False and not mgr.credentials.has_device_password(A)
+
+
+async def test_gen1_entry_without_user_name_signs_in_as_admin(mgr, several):
+    """An entry of an older version (no "user") signs in as "admin" and keeps it on change."""
+    box = gen1_device(mgr, several, A, "admin", "pw-1")
+    mgr.credentials.entries[A] = {"gen": 1, "password": "pw-1"}
+    await mgr.set_device_password(A, "change", "pw-2", confirm=True, acknowledged=True)
+    assert box["gen1"] == ("admin", "pw-2") and mgr.credentials.entries[A] == {"gen": 1, "password": "pw-2"}
+
+
+async def test_gen1_user_name_reported_differently_is_not_stored(mgr, several):
+    """A device that reports another user name after enable is not confirmed: the error
+    names the reported name and nothing is stored."""
+    box = gen1_device(mgr, several, A)
+    box["max_user"] = 3
+    with pytest.raises(ShellyError, match="could not be confirmed.*“ops”"):
+        await mgr.set_device_password(A, "enable", "pw-1", confirm=True, acknowledged=True, username="ops-1")
+    assert not mgr.credentials.has_device_password(A)
+
+
+async def test_user_name_validation(mgr, several, monkeypatch):
+    """An invalid user name and any other name than "admin" for Gen2+ are refused before
+    the device is contacted, for one device and for several."""
+    asked = []
+
+    async def status(_session, origin):
+        asked.append(origin)
+        return shelly.Protection(False, None, None)
+
+    monkeypatch.setattr(shelly, "protection_status", status)
+    gen1_device(mgr, several, A)
+    for name in ("a:b", "a b", "Bürger", "x" * 51, ""):
+        with pytest.raises(ValueError, match="user name must have"):
+            await mgr.set_device_password(A, "enable", "pw", confirm=True, acknowledged=True, username=name)
+        with pytest.raises(ValueError, match="user name must have"):
+            await mgr.set_passwords("set", [A, B], "pw", confirm=True, acknowledged=True, username=name)
+    with pytest.raises(ValueError, match="always use the user name"):
+        await mgr.set_device_password(B, "enable", "pw", confirm=True, acknowledged=True, username="ops")
+    assert not asked and not [e for e in mgr.events.entries if e["kind"] == "password"]
+
+
+async def test_bulk_user_name_only_for_gen1(mgr, several):
+    """Several devices: the user name goes to the Gen1 devices that get protection, a
+    Gen1 device whose password is changed keeps its stored name, Gen2+ devices use admin."""
+    gen1_device(mgr, several, A)
+    box_c = gen1_device(mgr, several, C, "keep-me", "old-pw")
+    await mgr.set_device_password(C, "store", "old-pw", confirm=True, username="keep-me")
+    results = await mgr.set_passwords("set", [A, B, C], "New-Pw-1", confirm=True, acknowledged=True,
+                                      username="ops-1")
+    assert {r["id"]: (r["result"], r["action"]) for r in results} == {
+        A: ("ok", "enable"), B: ("ok", "enable"), C: ("ok", "change"),
+    }
+    assert mgr.credentials.entries[A]["user"] == "ops-1" and box_c["gen1"] == ("keep-me", "New-Pw-1")
+    assert mgr.credentials.entries[C]["user"] == "keep-me" and "user" not in mgr.credentials.entries[B]
 
 
 async def test_gen2_password_up_to_128_characters(mgr, several):

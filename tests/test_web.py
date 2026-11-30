@@ -11,6 +11,8 @@ from types import SimpleNamespace
 
 import data_paths
 import manager
+import manager_checks
+import manager_core
 import manager_installs
 import manager_store
 import shelly
@@ -271,6 +273,10 @@ async def test_password_endpoint_validation(client, mgr, net):
     r = await client.post(url, json={"mode": "enable", "password": long, "confirm": True, "acknowledged": True},
                           headers=hdr(client))
     assert r.status == 400 and long not in await r.text()
+    for name, text in ((5, "Invalid password request"), ("a:b", "user name must have")):
+        r = await client.post(url, json={"mode": "enable", "password": "Secret-9", "confirm": True,
+                                         "acknowledged": True, "username": name}, headers=hdr(client))
+        assert r.status == 400 and text in await r.text() and "Secret-9" not in await r.text()
 
 
 async def test_http_upload_flow(client, mgr, net):
@@ -523,6 +529,12 @@ async def test_http_first_start_and_bulk_passwords(client, mgr, net):
     r = await client.post("/api/devices/passwords", json={"mode": "set", "devices": [A], "password": "pw"},
                           headers=hdr(client))
     assert r.status == 400 and "Confirmation" in await r.text()
+    await mgr.scan()
+    for name, text in ((["ops"], "Invalid password request"), ("a b", "user name must have")):
+        r = await client.post("/api/devices/passwords", json={"mode": "set", "devices": [A], "password": "pw",
+                                                              "confirm": True, "acknowledged": True,
+                                                              "username": name}, headers=hdr(client))
+        assert r.status == 400 and text in await r.text()
 
 
 async def test_http_upload_and_import_in_parts(client, mgr, net, monkeypatch):
@@ -659,3 +671,158 @@ async def test_http_after_update_seen(client, mgr):
     assert r.status == 200 and mgr.devices[A]["after_update"]["seen"] is True
     r = await client.post("/api/devices/unknown/after-update/seen", json={}, headers=hdr(client))
     assert r.status == 404
+
+
+# ---------------------------------------------------------------- Certificates of devices reached over HTTPS
+
+CERT_ONE, CERT_TWO = bytes(range(32)), bytes(range(1, 33))  # certificates of the HTTPS test devices
+
+
+async def test_certificate_probe_reads_the_presented_certificate(client, mgr, net):
+    """POST /api/devices/{id}/certificate/probe: CSRF and JSON rules, reads the certificate
+    now (kept as the one presented last) and answers the certificate view; 400 for a device
+    reached over HTTP; 409 with the refusal text while work runs on the device."""
+    net.https[B] = CERT_ONE
+    await mgr.scan()
+    mgr.devices[B].pop("tls_seen")
+    url = f"/api/devices/{B}/certificate/probe"
+    assert (await client.post(url, json={})).status == 403
+    r = await client.post(url, data="x", headers={**hdr(client), "Content-Type": "text/plain"})
+    assert r.status == 415
+    r = await client.post(url, json={}, headers=hdr(client))
+    assert r.status == 200
+    cert = await r.json()
+    assert cert["state"] == "untrusted" and cert["seen"]["sha256"].startswith("00:01:02") and cert["sha256"] is None
+    assert mgr.devices[B]["tls_seen"]["sha256"] == CERT_ONE.hex() and not mgr.device_checks  # no check started
+    r = await client.post(f"/api/devices/{A}/certificate/probe", json={}, headers=hdr(client))
+    assert r.status == 400 and await r.text() == "The Shelly is reached over HTTP – it has no certificate to review"
+    mgr.reloading.add(B)
+    r = await client.post(url, json={}, headers=hdr(client))
+    assert r.status == 409 and await r.text() == manager_core.BLOCKER_TEXTS["reloading"]
+    mgr.reloading.discard(B)
+    mgr.password_actions[B] = 1
+    r = await client.post(url, json={}, headers=hdr(client))
+    assert r.status == 409 and await r.text() == manager_checks.CERT_PASSWORD_RUNNING
+
+
+async def test_probe_of_a_certificate_trusted_again_checks_the_device(client, mgr, net):
+    """The probe finds the pinned certificate again after a changed one: the state is
+    trusted and the device is checked in the background, so its error status clears."""
+    net.https[B] = CERT_ONE
+    await mgr.scan()
+    await mgr.trust_certificate(B, CERT_ONE.hex(), user="u")
+    net.https[B] = CERT_TWO
+    await mgr.check_device(B)
+    assert mgr.devices[B]["status"] == "error" and manager_core.cert_state(mgr.devices[B]) == "changed"
+    net.https[B] = CERT_ONE
+    r = await client.post(f"/api/devices/{B}/certificate/probe", json={}, headers=hdr(client))
+    assert r.status == 200 and (await r.json())["state"] == "trusted"
+    await wait_idle(mgr)
+    assert mgr.devices[B]["status"] == "up-to-date" and manager_core.section_of(mgr.devices[B]) == "up_to_date"
+
+
+async def test_certificate_trust_needs_confirmation_and_the_reviewed_certificate(client, mgr, net):
+    """POST /api/devices/{id}/certificate/trust: only with confirm and the SHA-256 the user
+    reviewed (400 otherwise); another certificate than the reviewed one is refused (409,
+    nothing pinned); trusted: pinned, logged with the shortened fingerprint, and the device
+    is checked in the background (its error clears)."""
+    net.https[B] = CERT_ONE
+    await mgr.scan()
+    url = f"/api/devices/{B}/certificate/trust"
+    sha = CERT_ONE.hex()
+    assert (await client.post(url, json={"confirm": True, "sha256": sha})).status == 403
+    for body in ({"sha256": sha}, {"confirm": True}, {"confirm": True, "sha256": sha.upper()},
+                 {"confirm": True, "sha256": sha, "acknowledged": "yes"}):
+        r = await client.post(url, json=body, headers=hdr(client))
+        assert r.status == 400 and await r.text() == "Confirmation incomplete"
+    r = await client.post(url, json={"confirm": True, "sha256": CERT_TWO.hex()}, headers=hdr(client))
+    assert r.status == 409 and await r.text() == manager_checks.CERT_MOVED
+    assert "tls" not in mgr.devices[B] and not mgr.device_checks
+    r = await client.post(url, json={"confirm": True, "sha256": sha}, headers={**hdr(client), "X-Remote-User-Name": "alice"})
+    assert r.status == 200
+    cert = await r.json()
+    assert cert["state"] == "trusted" and cert["sha256"] == ":".join(f"{b:02X}" for b in CERT_ONE) and cert["seen"] is None
+    entry = next(e for e in reversed(mgr.events.entries) if e["kind"] == "device")
+    assert entry["action"] == "certificate_trusted" and entry["fingerprint"] == "00:01:02:03…1E:1F"
+    assert entry["device"] == "Hall" and entry.get("replaced") is None and entry["user"] == "alice"
+    await wait_idle(mgr)
+    assert mgr.devices[B]["status"] == "up-to-date" and mgr.devices[B]["tls"]["sha256"] == sha
+
+
+async def test_changed_certificate_needs_the_acknowledgment(client, mgr, net):
+    """A changed certificate is trusted only with acknowledged: true; the new pin replaces
+    the old one (logged as replaced)."""
+    net.https[B] = CERT_ONE
+    await mgr.scan()
+    await mgr.trust_certificate(B, CERT_ONE.hex(), user="u")
+    net.https[B] = CERT_TWO
+    await mgr.check_device(B)
+    assert manager_core.cert_state(mgr.devices[B]) == "changed"
+    url = f"/api/devices/{B}/certificate/trust"
+    body = {"confirm": True, "sha256": CERT_TWO.hex()}
+    r = await client.post(url, json=body, headers=hdr(client))
+    assert r.status == 400 and mgr.devices[B]["tls"]["sha256"] == CERT_ONE.hex()
+    r = await client.post(url, json={**body, "acknowledged": True}, headers=hdr(client))
+    assert r.status == 200 and (await r.json())["state"] == "trusted"
+    assert mgr.devices[B]["tls"]["sha256"] == CERT_TWO.hex() and "tls_seen" not in mgr.devices[B]
+    entry = next(e for e in reversed(mgr.events.entries) if e["kind"] == "device")
+    assert entry["replaced"] is True
+    await wait_idle(mgr)
+
+
+async def test_trust_is_refused_while_work_runs(client, mgr, net):
+    """No trust while the device is busy, the full check, a backup run or a schedule run runs."""
+    net.https[B] = CERT_ONE
+    await mgr.scan()
+    url = f"/api/devices/{B}/certificate/trust"
+    body = {"confirm": True, "sha256": CERT_ONE.hex()}
+    mgr.installing.add(B)
+    r = await client.post(url, json=body, headers=hdr(client))
+    assert r.status == 409 and await r.text() == manager_core.BLOCKER_TEXTS["installing"]
+    mgr.installing.discard(B)
+    mgr.backup_job = {"total": 1, "done": 0, "finished": False, "results": []}
+    r = await client.post(url, json=body, headers=hdr(client))
+    assert r.status == 409 and await r.text() == manager_core.BLOCKER_TEXTS["backup_running"]
+    mgr.backup_job = None
+    mgr.schedule_running = "Night"
+    r = await client.post(url, json=body, headers=hdr(client))
+    assert r.status == 409 and "Night" in await r.text()
+    assert "tls" not in mgr.devices[B]
+
+
+async def test_trust_all_certificates(client, mgr, net):
+    """POST /api/devices/certificates/trust: confirm and acknowledged required, 1–200
+    entries; untrusted devices are trusted, others skipped with the reason (changed, HTTP,
+    unknown, busy), a certificate that changed meanwhile is an error of that device."""
+    net.devices["0" * 31 + "d"] = ("Cellar", "192.168.1.13", "1.5.0", "1.5.0")
+    net.devices["0" * 31 + "e"] = ("Attic", "192.168.1.14", "1.5.0", "1.5.0")
+    d, e = "0" * 31 + "d", "0" * 31 + "e"
+    for device_id in (B, C, d, e):
+        net.https[device_id] = CERT_ONE
+    await mgr.scan()
+    await mgr.trust_certificate(C, CERT_ONE.hex(), user="u")
+    net.https[C] = CERT_TWO
+    await mgr.check_device(C)  # changed
+    mgr.reloading.add(e)
+    url = "/api/devices/certificates/trust"
+    entries = [{"id": i, "sha256": CERT_ONE.hex()} for i in (B, C, A, "f" * 32, e)] + [{"id": d, "sha256": CERT_TWO.hex()}]
+    for body in ({"devices": entries, "acknowledged": True}, {"devices": entries, "confirm": True}):
+        r = await client.post(url, json=body, headers=hdr(client))
+        assert r.status == 400 and await r.text() == "Confirmation incomplete"
+    for devices in ([], [{"id": B}], [{"id": B, "sha256": "x"}], "all", [{"id": B, "sha256": CERT_ONE.hex()}] * 201):
+        r = await client.post(url, json={"devices": devices, "confirm": True, "acknowledged": True}, headers=hdr(client))
+        assert r.status == 400
+    r = await client.post(url, json={"devices": entries, "confirm": True, "acknowledged": True}, headers=hdr(client))
+    assert r.status == 200
+    results = {x["id"]: x for x in (await r.json())["results"]}
+    assert results[B]["result"] == "ok" and results[B]["name"] == "Hall"
+    assert results[C] == {"id": C, "name": "Garage", "result": "skipped", "message": manager_checks.CERT_SKIP_CHANGED}
+    assert results[A]["message"] == manager_checks.CERT_NOT_HTTPS and results[A]["result"] == "skipped"
+    assert results["f" * 32]["message"] == "Unknown device"
+    assert results[e]["message"] == manager_core.BLOCKER_TEXTS["reloading"]
+    assert results[d]["result"] == "error" and results[d]["message"] == manager_checks.CERT_MOVED
+    assert mgr.devices[B]["tls"]["sha256"] == CERT_ONE.hex() and "tls" not in mgr.devices[d]
+    assert mgr.devices[C]["tls"]["sha256"] == CERT_ONE.hex()  # a changed certificate stays for its own review
+    mgr.reloading.discard(e)
+    await wait_idle(mgr)
+    assert mgr.devices[B]["status"] == "up-to-date"

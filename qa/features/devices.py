@@ -205,6 +205,21 @@ def _action_popups(c):
           and "The protection could not be read (Device not reachable)" in body, f"{modes} {strip} {body[:200]}")
     f.locator("#dlg-btns button", has_text="Cancel").click()
     page.unroute("**/password/state")
+    # Gen1: field "Username" (prefilled with the stored name) for enable and store, the label "Password";
+    # Gen2+ has no field and keeps "Password (user “admin”)"
+    page.route("**/password/state", lambda route: route.fulfill(json={"protected": False, "password_set": False, "username": "ops-1"}))
+    fields = """() => [...document.querySelectorAll('#dlg-body label.field')].filter(l => !l.hidden)
+      .map(l => [l.firstChild.textContent, l.querySelector('input').value])"""
+    _popup(f, icon_of("Garden plug", "Password protection"))
+    shown = f.evaluate(fields)
+    check(f"{case}: Gen1 password dialog asks for the username", shown[:2] == [["Username", "ops-1"], ["Password", ""]], str(shown))
+    f.locator("#dlg-btns button", has_text="Cancel").click()
+    page.unroute("**/password/state")
+    _popup(f, icon_of("Living room", "Password protection"))
+    shown = f.evaluate(fields)
+    check(f"{case}: Gen2 password dialog without username field", [label for label, _v in shown][:1] == ["Password (user “admin”)"]
+          and "Username" not in str(shown), str(shown))
+    f.locator("#dlg-btns button", has_text="Cancel").click()
     # Notes of greyed-out icons: strip with the reason
     for name, label, pill, text in (("Garden plug", "Websocket debug log", "Not supported", "no websocket debug log"),
                                     ("Garden plug", "Access point", "Not available", "Not available on Gen1"),
@@ -795,5 +810,135 @@ def _install_steps(c):
         check(f"{case}: install steps – phone details show the step lines", "Step 3 of 6" in body and "Attempt 3 of 5" in body, body[:300])
         page.screenshot(path=out / f"{case}-install-steps-details.png")
         page.keyboard.press("Escape")
+    page.unroute("**/api/state")
+    refresh_state(page, f)
+
+
+# Fourth common cause of a device that did not answer (firmware 1.7.1 pings its gateway)
+GATEWAY_CAUSE = ("The router blocks pings (ICMP) or isolates Wi-Fi clients: since firmware 1.7.1 a Shelly pings its gateway "
+                 "and drops off Wi-Fi when it gets no answer.")
+CERT_PILL_JS = """name => { const row = [...document.querySelectorAll('#dev-cards tr')].find(r => r.querySelector('.name')?.textContent === name);
+  const p = row && row.querySelector('.status-cell .pill'); if (!p) return null;
+  const cs = getComputedStyle(p), root = getComputedStyle(document.documentElement), r = p.getBoundingClientRect();
+  const box = (p.closest('.dev-scroll') || p.closest('.card')).getBoundingClientRect();
+  return {text: p.textContent, cls: p.className, tag: p.tagName, tone: cs.getPropertyValue('--tone').trim(),
+    warning: root.getPropertyValue('--warning-color').trim(), error: root.getPropertyValue('--error-color').trim(),
+    animation: cs.animationName, duration: cs.animationDuration, count: cs.animationIterationCount, delay: parseFloat(cs.animationDelay),
+    install: row.querySelectorAll('button.install').length, lock: p.querySelectorAll('svg').length,
+    inside: r.top - 5 >= box.top && r.bottom + 5 <= box.bottom && r.left - 5 >= box.left && r.right + 5 <= box.right}; }"""
+
+
+def _open_certificate(f, opener, title):
+    """Open a certificate dialog (it reads the certificate first); returns the dialog once its fingerprint is shown."""
+    opener.scroll_into_view_if_needed()
+    opener.click()
+    wait_until(lambda: dialog(f)["title"] == title and "SHA-256" in dialog(f)["body"])
+    return dialog(f)
+
+
+def _certificates(c):
+    """Shellys reached over HTTPS (demo: Boiler and Basement not trusted yet, Wallbox meter changed):
+    pill variant C (lock, yellow / red, pulsing ring, none under reduced motion, not clipped), no
+    Install, the tooltip, the hint line and "Trust n certificates?", the dialogs "Trust this
+    certificate?" (tick optional) and "Certificate changed" (tick required), the row "Certificate"
+    and the head pill of the device details, the fourth common cause and the port of "Try again"."""
+    case, f, page, out, width = c.case, c.f, c.page, c.out, c.width
+    boiler, wallbox = f.evaluate(CERT_PILL_JS, "Boiler"), f.evaluate(CERT_PILL_JS, "Wallbox meter")
+    check(f"{case}: certificate pill – yellow “Trust certificate” with lock, no Install", bool(boiler) and boiler["text"] == "Trust certificate"
+          and boiler["tag"] == "BUTTON" and "p-cert-untrusted" in boiler["cls"] and boiler["tone"] == boiler["warning"]
+          and boiler["lock"] == 1 and boiler["install"] == 0, str(boiler))
+    check(f"{case}: certificate pill – red “Certificate changed”", bool(wallbox) and wallbox["text"] == "Certificate changed"
+          and "p-cert-changed" in wallbox["cls"] and wallbox["tone"] == wallbox["error"] and wallbox["install"] == 0, str(wallbox))
+    check(f"{case}: certificate pill – ring pulses (1.6 s, phase from the clock), not clipped", all(
+        p and p["animation"] == "cert-pulse" and p["duration"] == "1.6s" and p["count"] == "infinite" and -1.6 <= p["delay"] <= 0 and p["inside"]
+        for p in (boiler, wallbox)), f"{boiler} {wallbox}")
+    page.emulate_media(reduced_motion="reduce")
+    still = f.evaluate(CERT_PILL_JS, "Boiler")
+    page.emulate_media(reduced_motion="no-preference")
+    check(f"{case}: certificate pill – no animation under reduced motion", still and still["animation"] == "none", str(still))
+    pill = f.locator("#dev-cards tr", has_text="Boiler").first.locator(".status-cell .pill")
+    if width > 700:
+        pill.scroll_into_view_if_needed()
+        pill.hover()
+        tip = wait_until(lambda: tip_text(f)) or ""
+        check(f"{case}: certificate pill – tooltip with the status and “Click to review”",
+              tip.startswith("The Shelly only accepts HTTPS and its certificate is not trusted yet") and tip.endswith("Click to review"), tip)
+        page.mouse.move(1, 1)
+    # Hint line above the list: two devices not trusted yet (the changed one is not counted) -> "Trust 2 certificates?"
+    hint = f.locator("#dev-cards button.cert-hint")
+    check(f"{case}: hint line above the list", hint.count() == 1 and hint.inner_text().startswith("2 Shellys need their certificates trusted"),
+          hint.all_inner_texts().__str__())
+    page.screenshot(path=out / f"{case}-certificates.png")
+    hint.click()
+    f.locator("#dlg table.cert-table").wait_for()
+    d = dialog(f)
+    rows = f.locator("#dlg table.cert-table tbody tr").all_inner_texts()
+    check(f"{case}: Trust 2 certificates – title, table, buttons", d["title"] == "Trust 2 certificates?" and len(rows) == 2
+          and rows[0].startswith("Basement") and "…" in rows[0] and [b[0] for b in d["buttons"]] == ["Cancel", "Trust all 2"], f"{d} {rows}")
+    check(f"{case}: Trust all disabled until ticked", d["buttons"][-1][1], str(d["buttons"]))
+    f.locator("#dlg-body input[type=checkbox]").check()
+    check(f"{case}: Trust all enabled after the tick", not dialog(f)["buttons"][-1][1])
+    check(f"{case}: no overflow (Trust 2 certificates)", f.evaluate(OVERFLOW_JS) <= 0)
+    page.screenshot(path=out / f"{case}-certificates-bulk.png")
+    f.locator("#dlg-btns button", has_text="Cancel").click()
+    # "Trust this certificate?": the tick is optional
+    d = _open_certificate(f, pill, "Trust this certificate?")
+    check(f"{case}: Trust this certificate – content", all(x in d["body"] for x in (
+        "“Boiler” (SNSW-001X16EU) only accepts encrypted connections (HTTPS).", "Issued by", "2025-03-01 to 2045-03-01",
+        "I have compared the fingerprint with the Shelly (optional but recommended)")), d["body"][:400])
+    check(f"{case}: Trust this certificate – enabled without the tick", [b[0] for b in d["buttons"]] == ["Cancel", "Trust certificate"]
+          and not d["buttons"][-1][1] and "primary" in f.locator("#dlg-btns button").last.get_attribute("class"), str(d["buttons"]))
+    page.screenshot(path=out / f"{case}-certificates-trust.png")
+    f.locator("#dlg-btns button", has_text="Cancel").click()
+    # "Certificate changed": the tick is required, red button, Close
+    d = _open_certificate(f, f.locator("#dev-cards tr", has_text="Wallbox meter").first.locator(".status-cell .pill"), "Certificate changed")
+    check(f"{case}: Certificate changed – content", all(x in d["body"] for x in (
+        "presents a different certificate than the one you trusted", "Trusted since 2026-11-30".upper(), "Presented now".upper(),
+        "2026-12-02 to 2046-12-02", "do not trust it", "I know why the certificate changed")), d["body"][:500])
+    go = f.locator("#dlg-btns button").last
+    check(f"{case}: Certificate changed – Close, red button disabled until ticked", [b[0] for b in d["buttons"]] == ["Close", "Trust new certificate"]
+          and d["buttons"][-1][1] and "danger" in go.get_attribute("class"), str(d["buttons"]))
+    f.locator("#dlg-body input[type=checkbox]").check()
+    check(f"{case}: Certificate changed – enabled after the tick", go.is_enabled())
+    page.screenshot(path=out / f"{case}-certificates-changed.png")
+    f.locator("#dlg-btns button", has_text="Close").click()
+    # Device details: the head pill and the row "Certificate"
+    menu_items(f, "Boiler")
+    f.locator("#rowmenu button", has_text="Device details").click()
+    f.locator("#dlg .dstatus").wait_for()
+    d = dialog(f)
+    head = f.locator("#dlg .dstatus .pill")
+    check(f"{case}: device details – certificate pill and row", "p-cert-untrusted" in (head.get_attribute("class") or "")
+          and "Certificate\nNot trusted yet" in d["body"] and "Install update" not in str(d["buttons"]), d["body"][:400])
+    f.locator("#dlg-btns button", has_text="Close").click()
+    # Not reachable (state faked): four common causes, the port of the origin (Hall: https with a trusted certificate)
+    def state(route):
+        headers = {k: v for k, v in route.request.headers.items() if k.lower() != "if-none-match"}
+        s = route.fetch(headers=headers).json()
+        for dev in s["devices"]:
+            if dev["name"] in ("Hall", "Kitchen light"):
+                dev.update(unreachable=True, status="error", message="Device not reachable")
+            if dev["name"] == "Hall":
+                dev.update(web_url="https://192.168.1.12/", cert={"state": "trusted", "sha256": "AB:" * 31 + "CD", "since": "2026-11-30", "seen": None})
+        route.fulfill(json=s)
+
+    page.route("**/api/state", state)
+    refresh_state(page, f)
+    notes = {}
+    for name in ("Hall", "Kitchen light"):
+        menu_items(f, name)
+        f.locator("#rowmenu button", has_text="Device details").click()
+        f.locator("#dlg .unreach").wait_for()
+        notes[name] = (f.locator("#dlg .causes li").all_inner_texts(), f.locator("#dlg .unreach-btn .sub").inner_text(), dialog(f)["body"])
+        if name == "Hall":
+            page.screenshot(path=out / f"{case}-not-reachable.png")
+        with page.expect_response("**/api/state"):   # closing reloads the state: answered before the route goes
+            f.locator("#dlg-btns button", has_text="Close").click()
+    causes, note, body = notes["Hall"]
+    check(f"{case}: not reachable – four causes, the gateway ping last", len(causes) == 4 and causes[-1] == GATEWAY_CAUSE, str(causes))
+    check(f"{case}: not reachable – port 443 for HTTPS, row Certificate", note.startswith("Checks the address, port 443 and the answer time")
+          and "Certificate\nTrusted since 2026-11-30" in body, f"{note} {body[:300]}")
+    check(f"{case}: not reachable – port 80 for HTTP, no row Certificate", notes["Kitchen light"][1].startswith("Checks the address, port 80 ")
+          and "Certificate\n" not in notes["Kitchen light"][2], notes["Kitchen light"][1])
     page.unroute("**/api/state")
     refresh_state(page, f)

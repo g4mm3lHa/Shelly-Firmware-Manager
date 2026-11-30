@@ -111,6 +111,7 @@ async def test_due_check_is_cancelled_while_other_work_runs(mgr, net):
     assert entry["trigger"] == "scheduled" and entry["user"] == "Schedule" and entry["severity"] == "warning"
     assert "installations running" in entry["skipped"] and entry["result"].startswith("Cancelled")
     mgr.installing.clear()
+    mgr.devices[B] = {"name": "Hall"}  # a check is reserved only for a listed device
     mgr.reserve_check("device", B)
     assert not await mgr.scan(automatic=True)
     assert len([e for e in mgr.events.entries if e["kind"] == "check"]) == 2

@@ -266,7 +266,8 @@ export function restartDevice(d) {
 // Device password. Storing existing access credentials (this app only) is clearly
 // separated from changing the protection on the device. The password is
 // write-only: the server never returns it; every mode is confirmed here and
-// checked again by the server.
+// checked again by the server. Gen1 devices may use another user name than "admin": it is
+// entered for store and enable (prefilled with the stored one); change keeps the stored name.
 const PASSWORD_WARNING = t("Keep the password safe. If it is lost, access to the device may be locked. Recovery may require a factory reset; settings may be lost.");
 const PASSWORD_MODES = {
   store: {label: t("Store existing password"), hint: t("The device is already protected: test the password and store it in this app. Nothing is changed on the device."), input: true},
@@ -283,6 +284,14 @@ const PASSWORD_HA = {enable: t("Also enter the password for this device in the H
   remove: t("Also remove the password for this device in the Home Assistant Shelly integration.")};
 const HA_AFTER_SET = t("After setting it, also enter the password for this device in the Home Assistant Shelly integration.");
 const NOT_STORED = t("Not stored in this app: the manager can no longer access this device (checks, installations, settings) until the password is stored.");
+// Gen1 user name: 1–50 printable ASCII characters without space or colon (the server checks it again)
+const USERNAME_RE = /^[\x21-\x39\x3b-\x7e]{1,50}$/;
+const USERNAME_INVALID = t("The user name must have 1–50 characters: letters, digits and symbols without spaces or colons");
+/** Text field of a Gen1 user name with its label. Returns [input, field]. */
+function usernameField(label, value) {
+  const control = input("text", {value, maxLength: 50, autocomplete: "username", spellcheck: false, autocapitalize: "off"});
+  return [control, field(label, control)];
+}
 /** Modes that fit the reported protection state (unknown: all device modes). */
 function passwordModes(d) {
   const p = d.auth_enabled, modes = [];
@@ -305,14 +314,16 @@ export async function editPassword(d) {
     if (d.password_set) passwordDialog({...d, auth_enabled: null}, title, e.message); else message(title, e.message, "error");
     return;
   }
-  if (open()) passwordDialog({...d, auth_enabled: live.protected, password_set: live.password_set}, title);
+  if (open()) passwordDialog({...d, auth_enabled: live.protected, password_set: live.password_set, username: live.username}, title);
 }
 /** The dialog with the protection read just before (d: the device with that state);
  *  unread: why the protection could not be read (then only "forget" is offered). */
 function passwordDialog(d, title, unread) {
   const modes = unread ? ["forget"] : passwordModes(d);
   const [pw, pw2] = [0, 0].map(() => input("password", {autocomplete: "new-password", maxLength: d.gen === 1 ? 50 : 128}));
-  const pwField = field(t("Password (user “admin”)"), pw), pw2Field = field(t("Repeat password"), pw2);
+  const pwField = field("", pw), pw2Field = field(t("Repeat password"), pw2);
+  // Gen1: the user name for store and enable (prefilled with the stored one, else admin)
+  const [user, userField] = usernameField(t("Username"), d.username || "admin");
   const hint = el("p", null, "hint"), radios = el("div", null, "modes"), storage = el("div");
   // "Store in this app": only for enable/change, directly under the selected mode
   const [keep, keepLabel] = checkbox(t("Store in this app"), true, "sub-check");
@@ -320,7 +331,12 @@ function passwordDialog(d, title, unread) {
     t("Gen2+: only a SHA-256 hash bound to this device is stored.");
   const update = () => {
     const input = radios.querySelector("input:checked"), mode = input.value, m = PASSWORD_MODES[mode];
-    hint.textContent = m.hint; pwField.hidden = !m.input; pw2Field.hidden = !m.repeat;
+    hint.textContent = mode === "enable" && d.gen === 1 ? t("Sets a user name and a password on the device.") : m.hint;
+    pwField.hidden = !m.input; pw2Field.hidden = !m.repeat;
+    // The name field replaces the user in the label; change keeps the stored name
+    const named = d.gen === 1 && (mode === "store" || mode === "enable");
+    userField.hidden = !named;
+    pwField.firstChild.textContent = named ? t("Password") : t("Password (user “{user}”)", {user: (d.gen === 1 && d.username) || "admin"});
     const choice = mode === "enable" || mode === "change";
     keepLabel.hidden = !choice;
     if (choice) input.parentElement.after(keepLabel);
@@ -343,25 +359,28 @@ function passwordDialog(d, title, unread) {
     featureStrip("lock", t("Password protection"), tone, d.auth_enabled === true ? t("Protected") : d.auth_enabled === false ? t("Not protected") : t("Unknown")),
     valueList([[t("Stored in this app"), d.password_set ? t("yes") : t("no")]]),   // the protection state is in the strip
     unread ? warnBox([t("The protection could not be read ({error}): only the password stored in this app can be deleted.", {error: unread})]) : null,
-    radios, hint, pwField, pw2Field, storage, error.line].filter(Boolean),
+    radios, hint, userField, pwField, pw2Field, storage, error.line].filter(Boolean),
   [{text: t("Cancel")}, {text: t("Continue"), kind: "primary", action: () => {
     const mode = radios.querySelector("input:checked").value, m = PASSWORD_MODES[mode], password = pw.value;
     if (m.input && !password) { error.show(t("No password entered.")); return; }
     if (m.repeat && password !== pw2.value) { error.show(t("The passwords do not match.")); return; }
-    passwordConfirm(d, title, mode, m.input ? password : null, (mode !== "enable" && mode !== "change") || keep.checked);
+    const username = userField.hidden ? undefined : user.value;
+    if (username !== undefined && !USERNAME_RE.test(username)) { error.show(USERNAME_INVALID); return; }
+    passwordConfirm(d, title, mode, m.input ? password : null, (mode !== "enable" && mode !== "change") || keep.checked, username);
   }}]);
   update();
 }
 /** Second step: explicit confirmation; enable/change additionally need the
  *  "stored securely" acknowledgment before the red button becomes active.
- *  keep = store the new password in this app (enable/change). */
-function passwordConfirm(d, title, mode, password, keep) {
+ *  keep = store the new password in this app (enable/change); username = the Gen1 user
+ *  name of store/enable (undefined: not sent). */
+function passwordConfirm(d, title, mode, password, keep, username) {
   const m = PASSWORD_MODES[mode], content = [el("p", t("{action} for {name}?", {action: m.label, name: d.name})), el("div", PASSWORD_WARNING, "warnbox")];
   const [ack, ackLabel] = checkbox(t("I have stored the password securely"));
   if (m.risky) content.push(ackLabel);
   confirmDialog({title, content, button: mode === "store" ? t("Test & store") : m.label, kind: mode === "forget" || mode === "store" ? "primary" : "danger",
     ack: m.risky ? ack : null, action: async () => {
-      await api(`${devUrl(d)}/password`, {mode, password, confirm: true, acknowledged: m.risky ? ack.checked : false, keep});
+      await api(`${devUrl(d)}/password`, {mode, password, confirm: true, acknowledged: m.risky ? ack.checked : false, keep, username});
       const done = keep ? PASSWORD_DONE[mode] : `${PASSWORD_DONE[mode]} ${t("It is not stored in this app.")}`;
       modal(title, [messageBody(done, "success"), PASSWORD_HA[mode] ? el("div", PASSWORD_HA[mode], "warnbox") : null].filter(Boolean));
     }});
@@ -372,7 +391,8 @@ function passwordConfirm(d, title, mode, password, keep) {
 // logged on its own (same server path as the single-device dialog). Only "store" and
 // "set" – removing and forgetting stay in the single-device dialog. "set" enables the
 // protection of unprotected devices and changes it on protected ones whose current
-// password is stored; other devices are greyed out with the reason.
+// password is stored; other devices are greyed out with the reason. While a Gen1 device is
+// chosen an optional user name is offered for the Gen1 devices (Gen2+ always use "admin").
 const BULK_TITLE = t("Device passwords");
 const BULK_MODES = [["store", t("Store the existing device password in this app")], ["set", t("Set password (enable protection or change it)")]];
 // What the action does on a device, as the server names it per device (bulk_step: action
@@ -391,14 +411,18 @@ export function bulkPasswords() {
   const devices = [...((ui.state && ui.state.devices) || [])].sort((a, b) => collator.compare(a.name || "", b.name || ""));
   const modes = el("div", null, "modes"), list = el("div", null, "bulk-list"), storage = el("div");
   const [pw, pw2] = [0, 0].map(() => input("password", {autocomplete: "new-password", maxLength: 128}));
-  const pw2Field = field(t("Repeat password"), pw2);
+  const pw2Field = field(t("Repeat password"), pw2), pwField = field("", pw);
+  const [user, userField] = usernameField(t("Username (Gen1)"), "admin");
+  const userHint = el("p", t("Gen1 devices whose password is changed keep their user name; Gen2+ devices always use “admin”."), "hint");
   const [keep, keepLabel] = checkbox(t("Store in this app"), true);
   let boxes = [];
   const mode = () => modes.querySelector("input:checked").value;
   const chosen = () => boxes.filter(([cb]) => cb.checked).map(([, d]) => d);
   const update = () => {
-    const set = mode() === "set", n = chosen().length;
+    const set = mode() === "set", n = chosen().length, gen1 = chosen().some(d => d.gen === 1);
     pw2Field.hidden = !set; keepLabel.hidden = !set;
+    userField.hidden = userHint.hidden = !gen1;
+    pwField.firstChild.textContent = gen1 ? t("Password") : t("Password (user “{user}”)", {user: "admin"});
     const stored = t("Gen2+: only a SHA-256 hash bound to each device is stored. Gen1: plain text in the app's private storage (1–50 characters).");
     const ha = t("After setting it, also enter the password for these devices in the Home Assistant Shelly integration.");
     // Yellow notes in one box with the password warning; the red note in its own box
@@ -436,7 +460,7 @@ export function bulkPasswords() {
   keep.onchange = update;
   const error = formError();
   modal(BULK_TITLE, [section(t("Action"), modes), section(t("Devices"), devices.length ? list : el("p", t("No devices yet – they are found by the check."), "hint")),
-    section(t("Password (every selected device gets it)"), box("div", null, field(t("Password (user “admin”)"), pw), pw2Field)),
+    section(t("Password (every selected device gets it)"), box("div", null, userField, userHint, pwField, pw2Field)),
     keepLabel, storage, error.line],
   [{text: t("Cancel")}, {text: t("Continue"), kind: "primary", action: () => {
     const m = mode(), set = m === "set", picked = chosen(), password = pw.value;
@@ -444,12 +468,15 @@ export function bulkPasswords() {
     if (!password) { error.show(t("No password entered.")); return; }
     if (set && password !== pw2.value) { error.show(t("The passwords do not match.")); return; }
     if (password.length > 50 && picked.some(d => d.gen === 1)) { error.show(t("Gen1 devices accept 1–50 characters – choose a shorter password or leave the Gen1 devices out.")); return; }
-    bulkConfirm(m, picked, password, !set || keep.checked);
+    const username = userField.hidden ? undefined : user.value;
+    if (username !== undefined && !USERNAME_RE.test(username)) { error.show(USERNAME_INVALID); return; }
+    bulkConfirm(m, picked, password, !set || keep.checked, username);
   }}], "lock");
   fill();
 }
-/** Second step: explicit confirmation ("set" also needs "stored securely"). */
-function bulkConfirm(mode, picked, password, keep) {
+/** Second step: explicit confirmation ("set" also needs "stored securely"); username = the
+ *  user name of the Gen1 devices (undefined: not sent, "admin"). */
+function bulkConfirm(mode, picked, password, keep, username) {
   const set = mode === "set", [ack, ackLabel] = checkbox(t("I have stored the password securely"));
   const names = picked.map(d => d.name || "?").join(", ");
   const count = tn(picked.length, "1 device", "{n} devices");
@@ -459,7 +486,8 @@ function bulkConfirm(mode, picked, password, keep) {
   confirmDialog({title: BULK_TITLE, icon: "lock", content, button: set ? t("Set on {count}", {count}) : t("Test & store"), kind: set ? "danger" : "primary",
     ack: set ? ack : null, action: async () => {
       modal(BULK_TITLE, [el("p", t("Working on {count} …", {count}), "hint")], [], "lock");
-      const r = await api("api/devices/passwords", {mode, devices: picked.map(d => d.id), password, confirm: true, acknowledged: set ? ack.checked : false, keep});
+      const r = await api("api/devices/passwords", {mode, devices: picked.map(d => d.id), password, confirm: true,
+        acknowledged: set ? ack.checked : false, keep, username});
       bulkResult(mode, r.results, keep);
     }});
 }

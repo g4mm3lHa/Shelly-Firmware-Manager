@@ -103,6 +103,12 @@ as the UI change). Read when you change the Settings tab, the firmware store dia
   IP) are greyed out with "busy or not reachable – try again later"; a password over 50
   characters is refused in the dialog while a Gen1 device is selected; the log entries
   of export, import and the skipped first start appear under the filter "All" only.
+- **Gen1 user name for several devices (issue #26, spec of 2026-11-30):** section
+  Password: optional field "Username (Gen1)" (prefilled `admin`) with the hint "Gen1
+  devices whose password is changed keep their user name; Gen2+ devices always use
+  “admin”." above the password, shown only while a ticked device is Gen1 (both actions);
+  the password label is then "Password", else "Password (user “admin”)". The name is sent
+  only while the field shows and is checked like in the single-device dialog.
 - **Upload progress (3.4.1):** firmware upload and store import send the file in parts
   and show "Uploading <file> … n %" in the dialog, then "Checking <file> …" (import).
 

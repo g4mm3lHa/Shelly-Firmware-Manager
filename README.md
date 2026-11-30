@@ -39,6 +39,8 @@ Six base colours (Settings → Display), each in the light and the dark theme of
 - Shellys only talk to Home Assistant – no internet access needed; a connection test checks it.
 - Every installation is approved by you, bound to the exact file (SHA-256) and verified
   afterwards; required intermediate versions are offered step by step.
+- Shellys that only accept HTTPS (shipped with firmware 2.0 or newer, or Enhanced
+  Security on): each device certificate is pinned after you confirmed it.
 - Install now or at a chosen time (up to 7 days ahead); optional beta firmware (Gen2+).
 - Optional hold-back of brand-new versions for a number of days.
 - The version a device runs is kept, so you can go back to it (downgrade, Gen2 and newer).

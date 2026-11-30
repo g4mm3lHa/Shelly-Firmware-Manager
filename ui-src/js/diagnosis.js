@@ -177,10 +177,13 @@ export function syncProbeButtons(s) {
     if (d && !button.dataset.running) markProbe(button, d);
   }
 }
+// Port of the device's web server: 443 for a Shelly reached over HTTPS, else the port of its
+// web UI link (80 unless Home Assistant names another one)
+const devicePort = d => d.cert ? 443 : Number((/:(\d{1,5})\/$/.exec(d.web_url || "") || [])[1]) || 80;
 /** Block below the head of the device details. */
 export function unreachableBlock(d) {
   const again = el("button", null, "icon-text sm"); again.type = "button"; again.append(icon("restart"), el("span", t("Try again")));
-  const note = el("span", t("Checks the address, port 80 and the answer time. No automatic new attempt."), "sub");
+  const note = el("span", t("Checks the address, port {port} and the answer time. No automatic new attempt.", {port: devicePort(d)}), "sub");
   const result = box("ul", "prechk probe-res"); result.hidden = true;
   // Greyed out with the reason while work runs on the device (probe_blocker of the server), kept current by
   // syncProbeButtons on every new state; a click checks the current state again
@@ -200,7 +203,8 @@ export function unreachableBlock(d) {
   return box("div", "unreach", el("p", t("The device did not answer. Home Assistant may still show it as available.")),
     el("div", t("Common causes"), "unreach-title"),
     box("ul", "causes", el("li", t("A battery device that is asleep right now.")), el("li", t("The device is in another network (VLAN, guest Wi-Fi) than Home Assistant.")),
-      el("li", t("The address in Home Assistant is outdated (new IP from the router)."))),
+      el("li", t("The address in Home Assistant is outdated (new IP from the router).")),
+      el("li", t("The router blocks pings (ICMP) or isolates Wi-Fi clients: since firmware 1.7.1 a Shelly pings its gateway and drops off Wi-Fi when it gets no answer."))),
     box("div", "unreach-btn", again, note), result);
 }
 /** One line of the result of "Try again". */

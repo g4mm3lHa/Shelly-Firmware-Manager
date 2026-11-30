@@ -17,14 +17,30 @@ from manager_core import (
     ACTIVITY_RESTARTING,
     BATTERY_FROM_DEVICE,
     DOWNLOAD_BASE_MESSAGES,
+    Device,
     can_retry,
+    cert_state,
+    cert_view,
     has_update,
     installed_recently,
+    is_https,
     shown_status,
 )
 from manager_schedules import Schedules
 
 log = logging.getLogger("sfm.manager")
+
+
+def web_url(dev: Device) -> str | None:
+    """Link to the web interface of the device, made from its validated origin:
+    'http://<ip>:<port>/', or 'https://<ip>/' for a device reached over HTTPS (port 443)."""
+    origin = dev.get("origin")
+    if not origin:
+        return None
+    if is_https(origin):
+        ip = shelly_net.origin_ip(str(origin)) or ""
+        return f"https://[{ip}]/" if ":" in ip else f"https://{ip}/"
+    return f"{origin}/"
 
 
 class Manager(Schedules):
@@ -36,8 +52,10 @@ class Manager(Schedules):
         The device's private IP address and its web interface URL are included on
         purpose (IP column, link to the device); both come from the validated origin.
         Per device "section" names the part of the device list it belongs to
-        (manager_core.section_of); "others" is the read-only list of Shellys the app
-        cannot update (see manager_checks.other_shellys)."""
+        (manager_core.section_of); "cert" the certificate of a device reached over HTTPS
+        (manager_core.cert_view, None for http; never the raw stored fields); "others" is
+        the read-only list of Shellys the app cannot update (see
+        manager_checks.other_shellys)."""
         fields = (
             "name",
             "shelly_name",
@@ -137,7 +155,9 @@ class Manager(Schedules):
                     "target": dev.get("pending_version") if dev.get("downgrade") else None,
                     "password_set": self.credentials.has_device_password(key),  # flag only
                     "ip": shelly_net.origin_ip(origin) if origin else None,
-                    "web_url": f"{origin}/" if origin else None,
+                    "web_url": web_url(dev),
+                    # Certificate of a device reached over HTTPS: state, pin and the one presented last
+                    "cert": cert_view(dev),
                     "planned": self.planned_view(dev),  # scheduled installation ("Install at")
                     # Stored backups of the settings: {"count", "kept", "last", "reason", "size"} or None
                     "backups": backups.get(normalize_mac(dev.get("mac")) or ""),
@@ -220,7 +240,7 @@ class Manager(Schedules):
             "app": app_version,
             "home_assistant": await self.ha_version(),
             "arch": platform.machine(),
-            "device": {**dev, "ip": shelly_net.origin_ip(origin) if origin else None},
+            "device": {**dev, "ip": shelly_net.origin_ip(origin) if origin else None, "cert_state": cert_state(dev)},
             "password_stored": self.credentials.has_device_password(device_id),
             "download_base": self.download_base,
             "connection_test": self.current_connection_test(),

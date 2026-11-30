@@ -8,7 +8,9 @@ Storage rules:
   realm (the device's auth domain, normally its device ID); the plain password is
   discarded right after the hash has been computed.
 - Gen1 devices (Basic Auth) inevitably need the plain text; the file is part of
-  Home Assistant backups (see README).
+  Home Assistant backups (see README). Their user name is "admin" unless another one
+  was entered: only then the entry carries it as "user" (entries without it sign in
+  as "admin"). Gen2+ devices always use "admin".
 """
 
 import json
@@ -17,12 +19,17 @@ from pathlib import Path
 from typing import Any
 
 import data_paths
-from shelly import DeviceAuth, ShellyError, gen2_ha1
+from shelly import AUTH_USER, DeviceAuth, ShellyError, gen2_ha1
 
 log = logging.getLogger("sfm.credentials")
 
 MAX_PASSWORD = 128  # longer than any password a Shelly accepts
 MAX_GEN1_PASSWORD = 50  # a Gen1 Shelly accepts at most 50 characters
+MAX_USERNAME = 50  # longest Gen1 user name accepted here (the Gen1 API documents no limit)
+# Refusal of a Gen1 user name that is empty, too long or has other than printable ASCII characters
+USERNAME_INVALID = "The user name must have 1–50 characters: letters, digits and symbols without spaces or colons"
+# Refusal of another user name than "admin" for a Gen2+ device
+GEN2_FIXED_USER = "Gen2+ devices always use the user name “admin”"
 
 
 def max_password(gen: int) -> int:
@@ -39,14 +46,28 @@ def validate_password(password: object, limit: int = MAX_PASSWORD) -> str:
     return password
 
 
+def validate_username(username: object) -> str:
+    """The Gen1 user name if it has 1 to MAX_USERNAME printable ASCII characters (0x21-0x7E)
+    without a colon, else ValueError: Basic Auth splits user and password at the first
+    colon, and how the firmware treats spaces or other characters is unknown."""
+    if (
+        not isinstance(username, str)
+        or not 0 < len(username) <= MAX_USERNAME
+        or any(not 0x21 <= ord(c) <= 0x7E or c == ":" for c in username)
+    ):
+        raise ValueError(USERNAME_INVALID)
+    return username
+
+
 class Credentials:
     """Resolves the credentials to use for a device and stores device passwords."""
 
     def __init__(self, path: Path) -> None:
         """Load stored device passwords; a missing or broken file means none."""
         self.path = path
-        # HA device ID -> {"gen": 1, "password"} | {"gen": 2, "realm", "ha1"}; realm = the
-        # auth domain the password was tested against, normally the Shelly device ID
+        # HA device ID -> {"gen": 1, "password", optional "user"} | {"gen": 2, "realm", "ha1"};
+        # user = Gen1 user name other than "admin"; realm = the auth domain the password was
+        # tested against, normally the Shelly device ID
         self.entries: dict[str, dict[str, Any]] = {}
         try:
             data = json.loads(path.read_text())
@@ -65,32 +86,48 @@ class Credentials:
         """True if a device-specific password is stored (for the UI: set/not set)."""
         return device_id in self.entries
 
+    def username_for(self, device_id: str) -> str:
+        """Gen1 user name of the stored password of a device: its "user", else "admin"
+        (also without a stored password and for entries of older versions). Not secret."""
+        user = (self.entries.get(device_id) or {}).get("user")
+        return user if isinstance(user, str) and user else AUTH_USER
+
     def auth_for(self, device_id: str, gen: int) -> DeviceAuth | None:
-        """DeviceAuth for a device from its stored credentials, else None."""
+        """DeviceAuth for a device from its stored credentials, else None. Gen1 signs in
+        with the stored user name (an entry without one: "admin")."""
         entry = self.entries.get(device_id)
         if entry and entry.get("gen") == (1 if gen == 1 else 2):
             if gen == 1:
-                return DeviceAuth(gen=1, password=entry.get("password"))
+                return DeviceAuth(gen=1, password=entry.get("password"), user=self.username_for(device_id))
             return DeviceAuth(gen=gen, ha1=entry.get("ha1"), realm=entry.get("realm"))
         return None
 
     @staticmethod
-    def candidate(gen: int, realm: str | None, password: object) -> DeviceAuth:
+    def candidate(gen: int, realm: str | None, password: object, username: object = None) -> DeviceAuth:
         """DeviceAuth for a password that is about to be stored (used to test it).
 
-        Gen2+: realm is the realm the device's current password is bound to when an
-        existing password is stored, and the device ID when a new one is set."""
+        Gen1: username is the user name (validate_username; None means "admin").
+        Gen2+: the user name is always "admin" (another one raises ValueError); realm is
+        the realm the device's current password is bound to when an existing password is
+        stored, and the device ID when a new one is set."""
         password = validate_password(password, max_password(gen))
         if gen == 1:
-            return DeviceAuth(gen=1, password=password)
+            user = AUTH_USER if username is None else validate_username(username)
+            return DeviceAuth(gen=1, password=password, user=user)
+        if username not in (None, AUTH_USER):
+            raise ValueError(GEN2_FIXED_USER)
         if not realm:
             raise ValueError("Device ID unknown – run a check first")
         return DeviceAuth(gen=gen, ha1=gen2_ha1(realm, password), realm=realm)
 
     def store(self, device_id: str, auth: DeviceAuth) -> None:
-        """Store a tested device password (Gen2+: only HA1)."""
+        """Store a tested device password (Gen2+: only HA1; Gen1: the user name only when
+        it is not "admin", so entries of default users stay as older versions wrote them)."""
         if auth.gen == 1:
-            self.entries[device_id] = {"gen": 1, "password": auth.password}
+            entry: dict[str, Any] = {"gen": 1, "password": auth.password}
+            if auth.user != AUTH_USER:
+                entry["user"] = auth.user
+            self.entries[device_id] = entry
         else:
             self.entries[device_id] = {"gen": 2, "realm": auth.realm, "ha1": auth.ha1}
         self._save()

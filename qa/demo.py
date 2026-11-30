@@ -8,6 +8,8 @@ settings with Shellys in memory that answer a backup and a restore; docs: featur
 fewer open updates and other models, for the screenshots of the documentation; diagnosis: features
 plus Home Assistant areas, a device that did not answer, a comparison after an update, the card
 "Getting started" and a fake connection test (automatic: reachable, a chosen device: not reachable).
+Every scenario has three Shellys reached over HTTPS: Boiler and Basement with a certificate not
+trusted yet, Wallbox meter with a changed certificate (the certificates are read from memory).
 Serves the UI app below /ui/ and a same-origin wrapper /wrap that embeds it in an
 iframe (like the HA Ingress panel)."""
 
@@ -17,6 +19,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 app_dir, port, scenario = sys.argv[1], int(sys.argv[2]), sys.argv[3]
 diagnosis = scenario == "diagnosis"
@@ -26,10 +29,12 @@ sys.path.insert(0, app_dir)
 import logging
 
 import data_paths
+import device_tls
 import manager
+import shelly_net
 import web_ui
 from aiohttp import web
-from shelly import ShellyError
+from shelly import CERT_CHANGED, CERT_UNTRUSTED, ShellyError
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
 
@@ -383,6 +388,32 @@ if scenario in ("features", "docs"):  # backups of device settings and Shellys i
                             "parts": {"settings": True, "scripts": 1, "schedules": 1, "webhooks": 1}},
                            {"device": "Living room", "result": "stored", "severity": "success", "size": 1210,
                             "parts": {"settings": True, "scripts": 0, "schedules": 2, "webhooks": 0}}])
+# Shellys reached over HTTPS (every scenario): Boiler and Basement with a certificate not trusted
+# yet, Wallbox meter with a certificate other than the trusted one. The certificates they
+# present come from DEMO_CERTS (the demo reaches no device); probe and trust run the app's code.
+DEMO_CERTS = {i: hashlib.sha256(f"demo certificate {i}".encode()).digest() for i in (9, 15, 23)}
+for i, pin in ((9, None), (15, None), (23, hashlib.sha256(b"demo certificate trusted before").hexdigest())):
+    dev = m.devices[f"{i:032x}"]
+    dev.update(origin=f"https://192.168.1.{10 + i}:443", status="error", error_level="error",
+               message=CERT_CHANGED if pin else CERT_UNTRUSTED, offer_version=None, last_success=now - 90000,
+               tls_seen={"sha256": DEMO_CERTS[i].hex(), "issuer": "CN=Shelly Device CA, O=Allterco Robotics",
+                         "not_before": "2026-12-02" if pin else "2025-03-01", "not_after": "2046-12-02" if pin else "2045-03-01",
+                         "at": now - 3600})
+    if pin:
+        dev["tls"] = {"sha256": pin, "since": "2026-11-30"}
+m._rebuild_pins()
+
+
+async def demo_certificate(dev):
+    """Certificate an HTTPS demo device presents (read only; nothing is contacted)."""
+    await asyncio.sleep(0.3)
+    i = int(next(key for key, d in m.devices.items() if d is dev), 16)
+    if i not in DEMO_CERTS:
+        raise ShellyError("The certificate of the Shelly could not be read (timeout)")
+    return device_tls.CertificateInfo(DEMO_CERTS[i], "CN=Shelly Device CA, O=Allterco Robotics",
+                                      "2026-12-02" if i == 23 else "2025-03-01", "2046-12-02" if i == 23 else "2045-03-01")
+
+m._presented_certificate = demo_certificate
 if scenario == "public":  # an installation started before (device progress shown)
     ids = list(m.devices)
     m.devices[ids[7]].update(status="installing", ota_progress=55, message="The Shelly is downloading the firmware: 55 %")
@@ -416,16 +447,18 @@ if diagnosis:
         await asyncio.sleep(1.5)
         dev = m.devices[device_id or m.test_devices()[0]]
         ok = device_id is None
-        m.connection_test = {"ok": ok, "device": dev["name"], "ip": dev["origin"][7:], "seconds": 0.21 if ok else None,
+        m.connection_test = {"ok": ok, "device": dev["name"], "ip": shelly_net.origin_ip(dev["origin"]), "seconds": 0.21 if ok else None,
                              "error": None if ok else "No connection to http://192.168.1.2:8098: timeout after 8 s (Shelly code -104)",
                              "at": int(time.time()), "url": m.download_base}
         return m.connection_test
 
-    async def demo_probe(_device_id):
-        """"Try again": address found, port without answer."""
+    async def demo_probe(device_id):
+        """"Try again": address found, the port of the device's origin without answer."""
         await asyncio.sleep(1)
-        return {"address": {"state": "ok", "ip": "192.168.1.14", "moved": False},
-                "port": {"state": "error", "port": 80, "text": "no answer after 5 s"}, "device": {"state": "skipped", "text": "Not tested"}}
+        origin = m.devices[device_id]["origin"]
+        port = urlsplit(origin).port or (443 if origin.startswith("https://") else 80)
+        return {"address": {"state": "ok", "ip": shelly_net.origin_ip(origin), "moved": False},
+                "port": {"state": "error", "port": port, "text": "no answer after 5 s"}, "device": {"state": "skipped", "text": "Not tested"}}
 
     async def demo_ha_version():
         return "2026.11.2"
@@ -478,7 +511,10 @@ async def demo_protection(device_id):
     dev = m._settings_device(device_id)
     if dev.get("unreachable"):
         raise ShellyError("Device not reachable")
-    return {"protected": dev.get("auth_enabled"), "password_set": m.credentials.has_device_password(device_id)}
+    result = {"protected": dev.get("auth_enabled"), "password_set": m.credentials.has_device_password(device_id)}
+    if dev.get("gen") == 1:
+        result["username"] = m.credentials.username_for(device_id)
+    return result
 
 m.read_protection = demo_protection
 

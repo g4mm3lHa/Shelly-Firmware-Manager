@@ -28,10 +28,12 @@ $("log-filter").replaceWith(logFilter.node);
 const KIND_LABELS = {check: "Check", download: "Download", upload: "Upload", install: "Installation", delete: "Deleted", setting: "Setting",
   password: "Password", options: "App settings", log: "Log", export: "Store export", import: "Store import", setup: "First start",
   store: "Firmware store", device: "Device", schedule: "Schedule", backup: "Backup", connection: "Connection test"};
-/** Device entry: removed from the list, a held-back update offered now, or a provided
- *  beta version withdrawn at the start (beta firmware switched off). */
+/** Device entry: removed from the list, a held-back update offered now, a provided beta
+ *  version withdrawn at the start (beta firmware switched off), or a device certificate
+ *  trusted (fingerprint shortened; replaced: it took the place of a former one). */
 const deviceAction = e => e.action === "offered_now" ? `${e.device}: held update ${e.version || ""} offered now`
   : e.action === "beta_withdrawn" ? `${e.device}: beta version ${e.version || ""} withdrawn – beta firmware is switched off`
+  : e.action === "certificate_trusted" ? `${e.device}: ${e.replaced ? "changed certificate" : "certificate"} trusted (SHA-256 ${e.fingerprint || "?"})`
   : `${e.device}: removed from the list`;
 /** Firmware files read back from the disk after the store lost its list (kind "store"). */
 const adoptedCount = e => (e.adopted || []).length;

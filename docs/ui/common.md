@@ -17,7 +17,9 @@ as the UI change). Read when you change a dialog, the toolbar, card heads or too
   with fixed label column (34 %, min 96 px), 4 px rows and thin lines, empty rows
   hidden, "Version a → b", model with "Gen n", small SHA-256; buttons unchanged.
 - **Dialog title icon** (20 px, `modal(…, titleIcon)`): changelog, delete (red), upload
-  (all steps incl. errors), installation dialog (red chip), downgrade (history icon).
+  (all steps incl. errors), installation dialog (red chip), downgrade (history icon),
+  certificate dialogs: lock (grey: "Trust this certificate?", "Trust n certificates?") and
+  "!" (red `ti-alert`: "Certificate changed"; 3.14.0).
 - **Dialog rules (2026-11-22):** (a) every delete dialog
   has the red trash icon before the title ("Delete firmware?", "Delete unknown file?",
   "Delete log entry?", "Delete all logs?", "Remove from list?"), every downgrade dialog the
@@ -81,6 +83,15 @@ as the UI change). Read when you change a dialog, the toolbar, card heads or too
   box and the strip "Unknown". Gen1: 1–50 characters (the field takes no more; the server
   refuses a longer password too – for several devices as a whole while a Gen1 device is
   chosen, with the dialog's text; F6 a, approved 2026-11-29).
+- **Password dialog, Gen1 user name (issue #26, spec of 2026-11-30):** Gen1 devices get
+  the text field "Username" above the password field in the modes "Store existing
+  password" and "Enable protection", prefilled with the stored name from
+  `password/state` (`username`), else `admin`; the password label is then "Password". The
+  field is hidden for change, remove and forget and for Gen2+, whose label stays
+  "Password (user “admin”)"; for a Gen1 change the label names the stored user. The
+  enable hint for Gen1 reads "Sets a user name and a password on the device.". The name
+  is checked in the dialog like on the server (1–50 printable ASCII characters, no space
+  or colon; the server's text).
 - Phones (2026-11-19): `#dlg-body` top padding 12 px; warning toast as wide as its
   text, at most the width minus 16 px on each side.
 
@@ -222,6 +233,13 @@ as the UI change). Read when you change a dialog, the toolbar, card heads or too
   Tokens also cover the monospace font, shadows, layers, icon sizes, the beta colour and
   the success text; `[hidden]` always hides. New UI uses these blocks and adds CSS only
   for its own grid or layout.
+- **Motion (3.14.0, 2026-11-30):** the only moving parts are the spinner, the disclosure
+  chevron and the pulsing ring of the certificate pill (`cert-pulse`: box-shadow in
+  `var(--tone)`, 5 px, 1.6 s, infinite; phase from the clock by a negative
+  `animation-delay`). Every one of them stops under `prefers-reduced-motion: reduce`. A ring
+  or shadow that grows outside an element must fit into the padding around it (the Devices
+  table scrolls sideways in `.dev-scroll`, cards clip with `overflow: hidden`). The colour
+  change of "Shelly server …" is no motion (an animation of `--tone` without duration).
 
 ## Tooltips
 - **One tooltip (2026-11-22, U4):** every tooltip is the app's own dark tooltip, none

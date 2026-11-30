@@ -1,5 +1,6 @@
-"""Installation: target version verification, Gen2+ OTA WebSocket, HTTP fallback,
-download diagnosis per device, check after confirmed installations.
+"""Installation: target version verification, Gen2+ OTA WebSocket (ws, and wss with the
+certificate pin of an https device), HTTP fallback, download diagnosis per device, check
+after confirmed installations.
 
 All HA/Shelly/vendor traffic is mocked (conftest.FakeNet) or goes to local test servers."""
 
@@ -10,6 +11,7 @@ import time
 from types import SimpleNamespace
 
 import data_paths
+import device_tls
 import download_server
 import manager_core
 import manager_installs
@@ -114,13 +116,15 @@ REAL_CHANNEL = shelly.OtaChannel  # conftest replaces it with a fake per test
 class FakeShelly:
     """Local Gen2 RPC WebSocket at /rpc with optional Digest auth (official format)."""
 
-    def __init__(self, password=None, events=(), redirect=None, keep_open=False, blocked=None):
+    def __init__(self, password=None, events=(), redirect=None, keep_open=False, blocked=None, ssl=None):
         """redirect: target URL the device redirects the WebSocket request to (None: no
         redirect). keep_open: after the events the WebSocket stays open until release
         is set (a device still running; closing it stands for the restart). blocked(frame)
         -> bool answers the frame with error code 429 before the password check (the
-        sign-in block of firmware 2.0+)."""
+        sign-in block of firmware 2.0+). ssl: TLS context of the server (origin
+        https://127.0.0.1:<port>, the channel uses wss)."""
         self.password, self.events, self.redirect, self.blocked = password, list(events), redirect, blocked
+        self.ssl, self.requests = ssl, 0
         self.keep_open, self.release = keep_open, asyncio.Event()
         self.realm = "shellyplus1-aabbcc"
         self.frames = []
@@ -135,6 +139,7 @@ class FakeShelly:
         return auth.get("response") == expected and auth.get("nc") == "00000001" and isinstance(auth.get("cnonce"), int)
 
     async def handler(self, request):
+        self.requests += 1
         if self.redirect:
             raise web.HTTPFound(self.redirect)
         ws = web.WebSocketResponse()
@@ -165,8 +170,8 @@ class FakeShelly:
         app = web.Application()
         app.router.add_get("/rpc", self.handler)
         self.server = TestServer(app, host="127.0.0.1")
-        await self.server.start_server()
-        self.origin = f"http://127.0.0.1:{self.server.port}"
+        await self.server.start_server(ssl=self.ssl)
+        self.origin = str(self.server.make_url("")).rstrip("/")
         return self
 
     async def __aexit__(self, *_exc):
@@ -300,6 +305,67 @@ async def test_channel_names_a_redirect_to_https():
     assert str(err.value) == shelly.HTTPS_REQUIRED and "192.168.1.10" not in str(err.value)
 
 
+@pytest.fixture
+def device_certificate(make_certificate):
+    """The certificate the HTTPS test device presents."""
+    return make_certificate("shellyplus1-aabbcc")
+
+
+async def test_channel_over_wss_with_the_pin(device_certificate):
+    """An https origin: the channel uses wss://<host>:<port>/rpc with the pinned
+    self-signed certificate; update, Digest auth and OTA events work as over ws."""
+    events = [{"event": "ota_progress", "msg": "Downloading", "progress_percent": 42}]
+    async with FakeShelly(password="pw-1", events=events, ssl=device_certificate.server_context()) as dev:
+        device_tls.set_pins({dev.origin: device_certificate.sha256})
+        channel = REAL_CHANNEL(dev.origin, shelly.DeviceAuth(gen=2, password="pw-1"))
+        assert channel.url == "wss://" + dev.origin.removeprefix("https://") + "/rpc"
+        assert channel.ssl is device_tls.pin_for(dev.origin)
+        async with channel as ch:
+            assert await ch.update("http://h/x.zip") is True
+            got = await collect(ch)
+    assert [e["event"] for e in got] == ["ota_progress"] and got[0]["progress"] == 42
+    assert dev.frames[1]["auth"]["username"] == "admin"
+
+
+async def test_channel_over_wss_with_another_certificate(device_certificate, make_certificate):
+    """Another certificate than the pinned one: CertificateChangedError (with the
+    presented SHA-256) from opening the channel; no WebSocket request reaches the device."""
+    other = make_certificate("shellyplus1-other")
+    async with FakeShelly(ssl=device_certificate.server_context()) as dev:
+        device_tls.set_pins({dev.origin: other.sha256})
+        with pytest.raises(shelly.CertificateChangedError) as err:
+            async with REAL_CHANNEL(dev.origin):
+                pass
+    assert str(err.value) == shelly.CERT_CHANGED and err.value.presented == device_certificate.sha256
+    assert dev.requests == 0 and dev.frames == []
+
+
+async def test_channel_over_wss_without_a_pin_fails_early(device_certificate):
+    """No pin for the https origin: CertificateUntrustedError from the constructor,
+    nothing is opened; an origin of another scheme is an invalid address."""
+    async with FakeShelly(ssl=device_certificate.server_context()) as dev:
+        with pytest.raises(shelly.CertificateUntrustedError, match="not trusted yet"):
+            REAL_CHANNEL(dev.origin)
+    assert dev.requests == 0
+    for origin in ("ftp://192.168.1.10", "192.168.1.10", "https://"):
+        with pytest.raises(shelly.ShellyError, match="^Invalid device address$"):
+            REAL_CHANNEL(origin)
+    assert REAL_CHANNEL("http://192.168.1.10:80").ssl is True
+
+
+@pytest.mark.parametrize("target", ["https://192.168.1.10/rpc", "http://203.0.113.1/rpc"])
+async def test_channel_over_wss_refuses_redirects(device_certificate, target):
+    """Over wss a redirect is refused as over ws, also one to HTTPS (no
+    HttpsRequiredError: the channel is on HTTPS already); the target is not in the text."""
+    async with FakeShelly(redirect=target, ssl=device_certificate.server_context()) as dev:
+        device_tls.set_pins({dev.origin: device_certificate.sha256})
+        with pytest.raises(shelly.ShellyError, match="redirect") as err:
+            async with REAL_CHANNEL(dev.origin):
+                pass
+    assert type(err.value) is shelly.ShellyError and "192.168.1.10" not in str(err.value)
+    assert dev.requests == 1
+
+
 def install_device(m, gen=2, old="1.4.0", target="1.5.0"):
     """A ready device A for Manager._install (installed version old, update to target)."""
     dev = {"name": "Kitchen", "gen": gen, "origin": "http://192.168.1.10", "mac": "AA", "file": "x.zip",
@@ -378,6 +444,26 @@ async def test_progress_is_shown_and_success_confirmed(mgr, ota_install, monkeyp
         assert await mgr._install(A, dev, "s") == (True, None)
     assert (55, "The Shelly is downloading the firmware: 55 %") in seen
     assert dev["status"] == manager_core.STATUS_CURRENT and "ota_progress" not in dev
+
+
+async def test_install_over_wss_with_the_pin(mgr, ota_install, monkeypatch, device_certificate):
+    """An installation through the manager's WebSocket path over wss with the pinned
+    certificate: progress shown, success confirmed, no HTTP fallback."""
+    events = [{"event": "ota_progress", "msg": "", "progress_percent": 55}]
+    async with FakeShelly(events=events, ssl=device_certificate.server_context()) as fake:
+        device_tls.set_pins({fake.origin: device_certificate.sha256})
+        monkeypatch.setattr(shelly, "OtaChannel", lambda _origin, *a: REAL_CHANNEL(fake.origin, *a))
+        dev = install_device(mgr)
+        seen = []
+
+        async def device_info(*_args, **_kwargs):
+            seen.append(dev.get("ota_progress"))
+            return {"mac": "AA", "build": "b-old", "version": "1.5.0" if len(seen) > 3 else "1.4.0"}
+
+        monkeypatch.setattr(shelly, "device_info", device_info)
+        assert await mgr._install(A, dev, "s") == (True, None)
+    assert 55 in seen and fake.frames[0]["method"] == "Shelly.Update"
+    assert ota_install["http"] == 0 and dev["status"] == manager_core.STATUS_CURRENT
 
 
 DONE = [{"event": "ota_progress", "msg": "", "progress_percent": 100}, {"event": "ota_success", "msg": ""}]
@@ -1780,3 +1866,120 @@ async def test_websocket_command_without_answer_is_never_sent_again(mgr, monkeyp
     weak_wifi["answers"] = [{}]
     ok, *_ = await run_weak(mgr, monkeypatch)
     assert ok and len(updates) == 1 and weak_wifi["sent"] == 0
+
+
+# ---------------------------------------------------------------- Devices reached over HTTPS
+
+CERT_ONE, CERT_TWO = bytes(range(32)), bytes(range(1, 33))  # certificates of the HTTPS test device
+
+
+async def trusted_https_kitchen(mgr, net):
+    """Kitchen (A) reached over HTTPS with a trusted certificate and its update provided."""
+    net.https[A] = CERT_ONE
+    await mgr.scan()
+    await mgr.trust_certificate(A, CERT_ONE.hex(), user="u")
+    await mgr.check_device(A)
+    dev = mgr.devices[A]
+    assert dev["status"] == manager_core.STATUS_READY and dev["origin"] == "https://192.168.1.10:443"
+    return dev
+
+
+async def test_certificate_that_needs_a_review_blocks_the_installation(mgr, net, updating):
+    """A provided update of a device whose certificate is not trusted (or changed) cannot be
+    installed: the blocker names the certificate, the device is in Attention."""
+    dev = await trusted_https_kitchen(mgr, net)
+    assert mgr.install_blocker(A) is None
+    dev["tls_seen"] = {"sha256": CERT_TWO.hex(), "issuer": None, "not_before": None, "not_after": None, "at": 1}
+    assert mgr.install_blocker(A) == manager_core.BLOCK_CERTIFICATE
+    assert manager_core.section_of(dev) == manager_core.SECTION_ATTENTION
+    assert mgr.install_block_text(manager_core.BLOCK_CERTIFICATE) == "The certificate of the Shelly needs your review"
+    dev.pop("tls")
+    assert mgr.install_blocker(A) == manager_core.BLOCK_CERTIFICATE
+
+
+async def test_changed_certificate_before_the_command_stops_at_once(mgr, net, updating, monkeypatch):
+    """The device presents another certificate at the pre-check: the installation stops at
+    once (no retry, no update command) with the certificate text; the certificate is kept."""
+    dev = await trusted_https_kitchen(mgr, net)
+    net.https[A] = CERT_TWO
+    asked, sent = [], []
+    info = shelly.device_info
+
+    async def device_info(*args, **kwargs):
+        asked.append(args[1])
+        return await info(*args, **kwargs)
+
+    monkeypatch.setattr(shelly, "device_info", device_info)
+    monkeypatch.setattr(shelly, "trigger_update", lambda *args: sent.append(args))
+    assert await mgr.install(A, dev["sha256"], "alice") is False
+    assert dev["status"] == manager_core.STATUS_ERROR and dev["message"] == shelly.CERT_CHANGED
+    assert not sent and len(asked) == 1 and dev["tls_seen"]["sha256"] == CERT_TWO.hex()
+    failed = [e for e in mgr.events.entries if e["kind"] == "install"][-1]
+    assert failed["event"] == "failed" and failed["detail"] == shelly.CERT_CHANGED
+    assert mgr.install_blocker(A) == manager_core.BLOCK_CERTIFICATE
+
+
+async def test_certificate_error_of_the_websocket_never_falls_back_to_http(mgr, net, updating, monkeypatch):
+    """The OTA WebSocket fails with a certificate error (also from its constructor): nothing
+    was sent and HTTP needs the same certificate – no fallback, the installation stops."""
+    dev = await trusted_https_kitchen(mgr, net)
+    sent = []
+
+    class ChangedChannel:
+        """The wss connection meets another certificate (raised by the constructor)."""
+
+        def __init__(self, *_args):
+            raise shelly.CertificateChangedError(shelly.CERT_CHANGED)
+
+    monkeypatch.setattr(shelly, "OtaChannel", ChangedChannel)
+    monkeypatch.setattr(shelly, "trigger_update", lambda *args: sent.append(args))
+    assert await mgr.install(A, dev["sha256"], "alice") is False
+    assert not sent and dev["status"] == manager_core.STATUS_ERROR and dev["message"] == shelly.CERT_CHANGED
+
+
+async def test_changed_certificate_after_the_command_is_unconfirmed(mgr, net, updating, monkeypatch):
+    """After the update command the device comes back with another certificate: the result
+    is unconfirmed with the certificate text (not "no answer", not unreachable), the
+    presented certificate is kept and the device is in Attention, not in the updates card."""
+    dev = await trusted_https_kitchen(mgr, net)
+    trigger = shelly.trigger_update
+
+    async def restarts_with_a_new_certificate(*args, **kwargs):
+        await trigger(*args, **kwargs)
+        net.https[A] = CERT_TWO
+
+    monkeypatch.setattr(shelly, "trigger_update", restarts_with_a_new_certificate)
+    assert await mgr.install(A, dev["sha256"], "alice") is False
+    assert dev["status"] == manager_core.STATUS_UNCLEAR
+    assert dev["message"] == f"Target version not confirmed. {shelly.CERT_CHANGED}"
+    assert not dev.get("unreachable") and dev["tls_seen"]["sha256"] == CERT_TWO.hex()
+    assert manager_core.section_of(dev) == manager_core.SECTION_ATTENTION
+    entry = [e for e in mgr.events.entries if e["kind"] == "install"][-1]
+    assert entry["event"] == "unconfirmed" and entry["detail"] == shelly.CERT_CHANGED
+
+
+async def test_restart_from_the_row_back_with_another_certificate(mgr, net, monkeypatch):
+    """Restart from the device row, back with another certificate: an error with the
+    certificate text, not "not reachable"; the presented certificate is kept."""
+    dev = await trusted_https_kitchen(mgr, net)
+    monkeypatch.setattr(manager_installs, "RESTART_SETTLE_S", 0)
+
+    async def restart(*_args):
+        net.https[A] = CERT_TWO
+
+    monkeypatch.setattr(shelly, "restart", restart)
+    await mgr.restart_watched(A)
+    await mgr.watch_restart(A)
+    assert A not in mgr.restarting and dev["status"] == manager_core.STATUS_ERROR
+    assert dev["message"] == shelly.CERT_CHANGED and dev["unreachable"] is False
+    assert manager_core.cert_state(dev) == manager_core.CERT_STATE_CHANGED
+
+
+async def test_backup_before_the_installation_keeps_the_certificate_error(mgr, net, updating):
+    """The backup before the installation meets a changed certificate: the installation
+    fails with the certificate text (not the generic backup failure)."""
+    dev = await trusted_https_kitchen(mgr, net)
+    mgr.backup_before_install = True
+    net.https[A] = CERT_TWO
+    assert await mgr.install(A, dev["sha256"], "alice") is False
+    assert dev["message"] == shelly.CERT_CHANGED and dev["backup_failed"]["message"] == shelly.CERT_CHANGED
