@@ -229,14 +229,15 @@ button.pill{cursor:pointer}
 .act.restart,.fstrip.t-neutral{--tone:var(--primary-text-color)}
 .p-ready,.p-available,.p-installing,.p-step.p-late,.p-ignored,.p-removed,.p-cert-untrusted,.act.c-warn,.fstrip.t-warn,.msg-warning,.prechk>li.warn{
   --tone:var(--warning-color);--tone-text:var(--warn-text)}
-.p-error,.p-unconfirmed,.p-cert-changed,.act.c-alert,.fstrip.t-alert,.msg-error,.prechk>li.err{--tone:var(--error-color)}
+.p-error,.p-unconfirmed,.p-cert-changed,.p-cert-off,.act.c-alert,.fstrip.t-alert,.msg-error,.prechk>li.err{--tone:var(--error-color)}
 .p-activity,.p-scheduled,.p-queued,.p-step,.prechk>li.run{--tone:var(--primary-color)}   /* run: the step that is running (spinner) */
 /* Waiting for the Shelly update server: turns yellow when its delay (set by the script:
    5 s after the wait began) has passed */
 .p-activity.p-server{animation:server-slow 0s linear forwards}
 @keyframes server-slow{to{--tone:var(--warning-color);--tone-text:var(--warn-text)}}
 /* Certificate to review (HTTPS Shelly): the pill is the button – lock icon, yellow "Trust
-   certificate" or red "Certificate changed"; a ring in its tone pulses around it (1.6 s; the
+   certificate" or red "Certificate changed", exclamation mark and red "HTTPS switched off";
+   a ring in its tone pulses around it (1.6 s; the
    script sets a negative delay from the clock, so a new rendering keeps the phase). The ring
    (5 px) stays inside the cell padding of the table row and of the phone tile (no clipping by
    .dev-scroll or .card). A long translation wraps inside the pill instead of widening the cell. */
@@ -605,6 +606,9 @@ button.cert-hint{display:flex;align-items:center;gap:8px;width:100%;margin:0 0 1
   text-align:left;cursor:pointer}
 button.cert-hint .svg{flex:none;width:var(--icon-m);height:var(--icon-m);color:var(--warning-color)}
 button.cert-hint .cert-hint-link{margin-left:auto;padding-left:8px;color:var(--link-text);text-decoration:underline;white-space:nowrap}
+/* "n Shellys no longer answer over HTTPS": the same line in red */
+button.cert-hint.cert-hint-off{background:color-mix(in srgb,var(--error-color) 12%,var(--card-background-color))}
+button.cert-hint.cert-hint-off .svg{color:var(--error-color)}
 /* Table of "Trust n certificates?": headings wrap on phones, the fingerprint anywhere */
 .cert-table th{white-space:normal}
 .cert-table td.cert-short{font-size:var(--fs-small);overflow-wrap:anywhere}

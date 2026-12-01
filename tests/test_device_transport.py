@@ -775,3 +775,33 @@ async def test_gen1_restore_stops_when_the_password_is_refused(session):
         with pytest.raises(shelly.AuthError, match="rejected the password"):
             await shelly_backup.restore(target, backup, ["settings"], lambda _s: None)
     assert len([path for _m, path, _h, _b in dev.requests if "?" in path]) == 2  # one write and its retry
+
+
+async def test_plain_http_identity_never_signs_in(session):
+    """The HTTPS-off evidence: GET /shelly over plain HTTP without credentials, only an
+    HTTP 200 answer with a MAC address counts; a password challenge, a redirect to HTTPS
+    or another answer raises and nothing more is sent."""
+    async with FakeDevice(password=PASSWORD, routes={"/shelly": GEN2_INFO}) as dev:
+        port = int(dev.origin.rsplit(":", 1)[1])
+        assert await shelly.plain_http_mac(session, "127.0.0.1", port) == "A8032AB12345"
+        assert dev.requests == [("GET", "/shelly", None, None)]
+    challenge = web.Response(status=401, headers={"WWW-Authenticate": 'Basic realm="x"'})
+    moved = web.Response(status=301, headers={"Location": "https://127.0.0.1/shelly"})
+    for answer, error in ((challenge, shelly.AuthError), (moved, shelly.HttpsRequiredError),
+                          (web.json_response({"id": REALM}), shelly.ShellyError),
+                          (web.json_response(GEN2_INFO, status=203), shelly.ShellyError)):
+        async with FakeDevice(routes={"/shelly": answer}) as dev:
+            port = int(dev.origin.rsplit(":", 1)[1])
+            with pytest.raises(error):
+                await shelly.plain_http_mac(session, "127.0.0.1", port)
+            assert [r[2] for r in dev.requests] == [None]
+
+
+async def test_answers_with_a_given_pin(session, device_certificate, other_certificate):
+    """Try again at a new address: the given pin is used instead of the registry (which has
+    none for that origin); another certificate is CertificateChangedError."""
+    async with FakeDevice(routes={"/shelly": GEN2_INFO}, ssl=device_certificate.server_context()) as dev:
+        assert await shelly.answers(session, dev.origin, device_certificate.sha256) >= 0
+        with pytest.raises(shelly.CertificateChangedError):
+            await shelly.answers(session, dev.origin, other_certificate.sha256)
+        assert device_tls.pin_for(dev.origin) is None

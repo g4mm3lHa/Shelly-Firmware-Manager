@@ -1,7 +1,7 @@
 // Overview parts of the Devices tab and its dialogs: the Home Assistant areas (filter
 // tool, choice of areas in schedules and "Back up now"), the strip "Security" and the
 // device list as CSV file.
-import {attachTip, box, checkbox, collator, el, icon, radio, setTip, t, tn, toolButton, ui} from "./core.js";
+import {attachTip, box, checkbox, collator, el, icon, labelTip, radio, t, tn, toolButton, ui} from "./core.js";
 import {render} from "./main.js";
 
 // ---------------------------------------------------------------- Areas
@@ -47,7 +47,7 @@ export function syncAreaFilter(devices) {
     item(t("Without area"), "", count("")));
   areaTool.button.classList.toggle("has-value", areaPick.size > 0);
   const text = t("Area: {areas}", {areas: areaPick.size ? [...areaPick].map(a => a || t("Without area")).join(", ") : t("All")});
-  setTip(areaTool.button, text); areaTool.button.setAttribute("aria-label", text);
+  labelTip(areaTool.button, text);
 }
 /** Third choice "Areas" of a device choice (schedules, "Back up now"): a radio of the group
  *  name and the areas to tick, each with its number of devices (shown while the radio is

@@ -146,8 +146,15 @@ server (choose a device or let the app take the first reachable one). The result
 below the field until the address or the host port changes. On failure the dialog names the error and
 the common causes: a wrong IP address, a changed or switched-off host port, or a
 firewall or separate network (VLAN, guest Wi-Fi) between the Shellys and Home Assistant.
-Save a changed address first; Gen1 devices cannot run the test. While no test succeeded,
-the installation dialog shows a yellow **Download server** line with **Test now**.
+Save a changed address first; Gen1 devices cannot run the test. A firmware file that a
+Shelly downloaded completely from the download server during an installation counts as
+a passed test as well (no extra traffic; a partial download or a mere size query never
+counts); like the test result it is forgotten when the address or the host port changes.
+While neither succeeded, the installation dialog shows a yellow **Download server** line
+with **Test now**. After a complete download it shows a green line with the date instead:
+*This Shelly loaded from the server on …* for the device you install, else *Another
+Shelly loaded from the server on …* (*A Shelly …* for several devices); **Test now** stays.
+A connection test that failed after the last complete download shows the yellow line again.
 
 ## Using the app
 
@@ -219,6 +226,7 @@ is above 0), each with its count. A dot on the icon shows that a filter other th
 | Unconfirmed | The installation ran, but the target version was not confirmed (see the details); stays in **Updates Available** until the next check of the device |
 | Error | Check, download or installation failed; after a failed installation – or with a stored version while the Shelly server could not be asked – the device stays in **Updates Available** and can be installed (again) |
 | Trust certificate / Certificate changed | Shelly reached over HTTPS whose certificate is not trusted yet (yellow) or differs from the one you trusted (red). A click opens the review. Nothing is checked, installed or backed up until you decide (see [Certificate pinning](#certificate-pinning)) |
+| HTTPS switched off | Shelly whose certificate you trusted refuses HTTPS, while the same Shelly answers over plain HTTP (red). A click opens **Back to HTTP?**. Nothing is checked, installed or backed up until you decide (see [Shellys reached over HTTPS](#shellys-reached-over-https)) |
 | Asleep | Battery device that did not answer the last check – it sleeps; the IP is dimmed. Wake it up and check it again |
 | Not checked | The device was never checked, or it is a Gen1 device skipped while Gen1 updates are off |
 | Removed | Device is no longer in the Home Assistant Shelly integration; see **Removed** above |
@@ -985,6 +993,12 @@ Gen2+ firmware is downloaded over HTTPS only.
 | The certificate changed – review it on its own in the device's status (Trust n certificates) | **Trust all n** skips a Shelly whose certificate changed since you trusted it. Review it on its own with **Certificate changed** in its status |
 | The certificate of this Shelly is being trusted – please try again in a moment / A password action is running on this Shelly – please try again afterwards | The certificate dialog cannot read or trust the certificate while this Shelly is being trusted or its password is being set. **Remove from list** waits for the trust as well. Try again when that has finished |
 | The certificate is trusted already (Trust n certificates) | **Trust all n** skips a Shelly whose certificate was trusted meanwhile, e.g. on its own or in another browser. Nothing more to do |
+| The Shelly no longer answers over HTTPS – nothing is sent over HTTP until you decide | The Shelly whose certificate you trusted refuses the encrypted connection. With **HTTPS switched off** in its status the same Shelly answers over plain HTTP at its address – expected after a factory reset or when HTTPS was switched off on it: if you know why, choose **Back to HTTP** there. Otherwise its address changed in Home Assistant and nothing answers over HTTPS there: check which device has that address (see [Certificate pinning](#shellys-reached-over-https)) |
+| HTTPS is switched off on the Shelly – decide on its own in the device's status (Trust n certificates, Trust certificate) | A Shelly that switched HTTPS off has no certificate to trust. Decide in its status whether it goes **Back to HTTP** |
+| The Shelly was checked meanwhile – nothing was changed, look at its status again (Back to HTTP) | A check of this Shelly ended while **Back to HTTP** took the evidence and changed its address or its state. Look at its status and decide again if it still shows **HTTPS switched off** |
+| HTTPS is not switched off on this Shelly (Back to HTTP) | The Shelly is no longer in the state **HTTPS switched off**, e.g. a check found it answering over HTTPS again. Reload the page |
+| The Shelly answers over HTTPS again – check it again (Back to HTTP) | When you confirmed, the Shelly accepted the encrypted connection again. Nothing was changed. Run **Check for updates** in its row menu ⋮ |
+| The Shelly did not answer over HTTP as the same device – nothing was changed (Back to HTTP) | When you confirmed, no Shelly with the same MAC address answered over plain HTTP at its address (or port 443 did not answer at all). Check that the device is on and has not changed its address, then try again |
 | The Shelly is reached over HTTP – it has no certificate to review | The app reaches this Shelly over plain HTTP now, e.g. after its address changed in Home Assistant. There is no certificate to trust; reload the page |
 | Unknown device (Trust n certificates, Device passwords) | The Shelly left the list while the dialog was open, e.g. it was removed from the list or merged with another entry of the same Shelly. Reload the page and open the dialog again |
 | The Shelly answered with a redirect (HTTP …) – redirects are not followed | Something at the device address sends the request elsewhere, e.g. another web server or a proxy. The app never follows a redirect: check the address of the device in the Shelly integration |
@@ -1090,7 +1104,9 @@ the device to HTTPS; the app never follows the redirect itself.
 
 Before anything is sent to the device, you confirm its certificate once. From then on
 the app accepts only that certificate for this device (see
-[Certificate pinning](#certificate-pinning)).
+[Certificate pinning](#certificate-pinning)). Such a Shelly is never asked over plain
+HTTP again, also not at a new address, unless HTTPS was switched off on it and you chose
+**Back to HTTP** (see [Shellys reached over HTTPS](#shellys-reached-over-https)).
 
 **Why an IP address instead of a host name?** Many Shellys cannot resolve host names of
 your network. The download then fails with a connection error (see
@@ -1211,9 +1227,34 @@ accepts only that exact certificate for that device (pinned by its SHA-256 finge
   **I know why the certificate changed**; it is never part of **Trust n certificates?**.
   If the dialog finds the trusted certificate again, the app checks the device; any
   other successful request to the Shelly also ends this state.
+- **New address:** a Shelly whose certificate you trusted never falls back to plain
+  HTTP. When Home Assistant reports a new IP address, the app asks the Shelly at
+  `https://<new IP>:443` and accepts only the trusted certificate there. If the Shelly
+  refuses HTTPS at the new address, the check fails with *The Shelly no longer answers
+  over HTTPS – nothing is sent over HTTP until you decide*, and so do later checks there
+  until the Shelly answers over HTTPS at that address; no password is ever sent over
+  HTTP. A trusted Shelly that an older version of the app kept at an HTTP address is asked
+  at `https://<IP>:443` from the start of the app on.
+- **HTTPS switched off:** the Shelly refuses the encrypted connection on port 443 (the
+  port is closed or the TLS handshake fails – never just a timeout or another
+  certificate), and at the same IP address the same Shelly (same MAC address) answers
+  plain HTTP without a redirect. The app asks it only for its identity (`/shelly`),
+  without a password. The status shows the red **HTTPS switched off** and the device is
+  listed under **Attention** with the same message; a red line above the list (*1 Shelly
+  no longer answers over HTTPS*) offers **Review**. Nothing is checked, installed, backed
+  up or changed on it. Expected after a factory reset or when HTTPS was switched off on
+  the Shelly. **Back to HTTP** in **Back to HTTP?** (click the status) is your decision:
+  it needs the tick *I understand that the password of this Shelly is then sent
+  unencrypted in my network*, the app checks once more that HTTPS is still refused
+  and the same Shelly answers over HTTP, then drops the trusted certificate, reaches the
+  Shelly over HTTP from then on (its password then travels unencrypted in your network)
+  and checks it. The decision is recorded in the activity log. It is never part of
+  **Trust n certificates?**. If the Shelly answers over HTTPS with the trusted
+  certificate again, the state ends by itself; if it redirects to HTTPS again later, it
+  is treated like a new HTTPS device.
 
-The device details show the row **Certificate** (trusted since a date, not trusted yet
-or changed) for every Shelly reached over HTTPS. Each trusted certificate is recorded
+The device details show the row **Certificate** (trusted since a date, not trusted yet,
+changed or HTTPS switched off) for every Shelly reached over HTTPS. Each trusted certificate is recorded
 in the activity log with a shortened fingerprint. Certificate checks cannot be switched
 off.
 
@@ -1252,7 +1293,8 @@ The app stores in its private data (`/data` of the app, part of a Home Assistant
 backup of the app): the settings, the device list and state, the firmware files, the
 activity log, the device passwords you store, the certificate fingerprints of Shellys
 reached over HTTPS (the one you trusted with the time you trusted it, and the last one
-presented with issuer and validity; in the state file), the result of the last connection test,
+presented with issuer and validity; in the state file), the result of the last connection test
+and the date of the last complete download from the download server (per device and overall),
 the comparison after an update (until the next check of the device), and the
 [backups](#backups) of your device settings. A backup
 holds the configuration a Shelly reports – including Wi-Fi names, addresses of servers,
@@ -1288,7 +1330,9 @@ the app. The app does not connect there and nothing about your system is sent.
 - Shellys reached over HTTPS: the app accepts only the certificate you confirmed,
   pinned per device by its SHA-256 fingerprint. A changed certificate stops checks,
   installations, backups and settings of the device until you decide; certificate checks
-  cannot be switched off.
+  cannot be switched off. A pinned Shelly is never asked over plain HTTP with its
+  password – not at a new address, and after HTTPS was switched off only once you chose
+  **Back to HTTP**.
   Certificates are read only from devices at private addresses, like every device
   request, and their fingerprints are kept in the state file.
 - **Details for a bug ticket** masks names, IP and MAC addresses and never contains

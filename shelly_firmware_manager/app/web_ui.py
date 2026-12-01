@@ -30,7 +30,8 @@ Protection layers:
    backup, "Run now", cancelling a scheduled installation and restoring a backup the
    flag confirm, restoring network settings also network_acknowledged, trusting a
    device certificate confirm and the reviewed SHA-256 (a changed certificate and
-   "Trust all" also acknowledged) – checked on the server (never inferred from the UI
+   "Trust all" also acknowledged), switching a device that turned HTTPS off back to
+   HTTP confirm and acknowledged – checked on the server (never inferred from the UI
    alone).
 """
 
@@ -224,6 +225,7 @@ def build_ui_app(mgr: Manager, ingress_ip: str = INGRESS_PROXY_IP, app_version: 
     app.router.add_post("/api/devices/certificates/trust", devices.certificates_trust)
     app.router.add_post("/api/devices/{id}/certificate/probe", devices.certificate_probe)
     app.router.add_post("/api/devices/{id}/certificate/trust", devices.certificate_trust)
+    app.router.add_post("/api/devices/{id}/certificate/http", devices.certificate_http)
     app.router.add_get("/api/devices/{id}/report", devices.report)
     app.router.add_post("/api/getting-started/hide", devices.hide_getting_started)
     app.router.add_get("/api/firmware", firmware.firmware_list)

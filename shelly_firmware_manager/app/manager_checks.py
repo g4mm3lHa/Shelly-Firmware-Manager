@@ -45,6 +45,7 @@ import schedule
 import shelly
 import shelly_cloud
 import shelly_net
+from backup_store import normalize_mac
 from events import worst
 from manager_backups import Backups
 from manager_core import (
@@ -58,6 +59,7 @@ from manager_core import (
     BLOCK_SCHEDULE,
     BLOCKER_TEXTS,
     CERT_STATE_CHANGED,
+    CERT_STATE_HTTPS_OFF,
     CERT_STATE_TRUSTED,
     CERT_STATE_UNTRUSTED,
     CERT_TRUSTING,
@@ -76,6 +78,8 @@ from manager_core import (
     cert_state,
     cert_view,
     holds_file,
+    https_origin,
+    https_refused,
     is_https,
     markdown_text,
     seen_entry,
@@ -83,8 +87,10 @@ from manager_core import (
     short_fingerprint,
     unexpected_text,
     unreachable,
+    valid_https_off,
+    valid_pin,
 )
-from shelly import AuthError, HttpsRequiredError, ShellyError, clip, error_text, plain
+from shelly import HTTPS_GONE, AuthError, HttpsGoneError, HttpsRequiredError, ShellyError, clip, error_text, plain
 from shelly_net import HTTPS_PORT, AddressError
 
 log = logging.getLogger("sfm.manager")
@@ -108,6 +114,12 @@ CERT_UNCONFIRMED = "Confirmation incomplete"  # a changed certificate is trusted
 CERT_SKIP_CHANGED = "The certificate changed – review it on its own in the device's status"
 CERT_SKIP_TRUSTED = "The certificate is trusted already"
 CERT_SKIP_UNKNOWN = "Unknown device"
+CERT_SKIP_HTTPS_OFF = "HTTPS is switched off on the Shelly – decide on its own in the device's status"
+# "Back to HTTP" of a pinned device that switched HTTPS off (back_to_http)
+HTTP_NOT_OFF = "HTTPS is not switched off on this Shelly"
+HTTPS_AGAIN = "The Shelly answers over HTTPS again – check it again"
+HTTP_NOT_SAME = "The Shelly did not answer over HTTP as the same device – nothing was changed"
+HTTP_CHECKED_MEANWHILE = "The Shelly was checked meanwhile – nothing was changed, look at its status again"
 CERT_BULK_MAX = 200  # devices of one "Trust all"
 CERT_BULK_PARALLEL = 4  # certificates read at the same time by "Trust all"
 
@@ -192,19 +204,18 @@ def _shelly_bluetooth_macs(registry: list[dict[str, Any]], macs: Iterable[object
     return found
 
 
-def _https_origin(origin: str) -> str:
-    """'https://<ip>:443' for the IP of a device origin (an IPv6 address in brackets)."""
-    ip = shelly_net.origin_ip(origin) or ""
-    host = f"[{ip}]" if ":" in ip else ip
-    return f"https://{host}:{HTTPS_PORT}"
-
-
 def _kept_https(dev: Device, origin: str) -> str:
     """The origin a check uses: the one Home Assistant reports (origin), but a device
-    already switched to HTTPS keeps its https origin while Home Assistant still reports
-    http at the same IP."""
+    with a certificate pin (tls) never gets an http origin: while Home Assistant reports
+    http it is asked at 'https://<reported IP>:443' with its pin, at a new IP as well. A
+    device switched to HTTPS without a pin keeps its https origin while Home Assistant
+    still reports http at the same IP."""
+    if is_https(origin):
+        return origin
+    if valid_pin(dev.get("tls")):
+        return https_origin(origin)
     stored = dev.get("origin")
-    if is_https(stored) and not is_https(origin) and shelly_net.origin_ip(str(stored)) == shelly_net.origin_ip(origin):
+    if is_https(stored) and shelly_net.origin_ip(str(stored)) == shelly_net.origin_ip(origin):
         return str(stored)
     return origin
 
@@ -774,8 +785,9 @@ class Checks(Backups):
         devices, and only while nothing runs on it (installation, check, reload, restore,
         password action, a backup run) and no installation is scheduled for it; until then
         both stay as they are. Its stored password then moves to the kept entry if that has
-        none, so does its certificate pin (tls), and its schedules follow the kept entry;
-        the pin registry is rebuilt (_rebuild_pins). Only
+        none, so does its certificate pin (tls; a kept entry at an http address then gets
+        the https address of its IP and the marker new_ip, see _kept_https), and its schedules follow the kept
+        entry; the pin registry is rebuilt (_rebuild_pins). Only
         the MAC address is compared, never the address (a wrong configuration may give
         several real devices one address); entries without a MAC stay as they are."""
         self._duplicate_of = {}
@@ -822,6 +834,9 @@ class Checks(Backups):
                 kept = self.devices.get(keep)
                 if kept is not None and "tls" in dev and "tls" not in kept:
                     kept["tls"] = dev["tls"]  # the certificate of the same Shelly (same MAC address)
+                    if isinstance(kept.get("origin"), str) and not is_https(kept["origin"]):
+                        kept["origin"] = https_origin(kept["origin"])  # a pinned device never stays on http
+                        kept["new_ip"] = {"at": int(time.time())}  # not answered over HTTPS there yet
                 self._moved_device(other, keep)
                 log.info(
                     "%s: Home Assistant lists this Shelly twice (same MAC address) – shown once",
@@ -889,8 +904,11 @@ class Checks(Backups):
         full check at all). A registry entry without a usable address sets
         address_issue ({"reason", "message"}, see shelly_net.AddressError). A certificate
         that needs a review (CERTIFICATE_ERRORS) is an error, never "not reachable" or
-        asleep; the certificate the device presents is kept (_note_certificate). A success
-        drops the kept certificate of a failed attempt (tls_seen)."""
+        asleep; the certificate the device presents is kept (_note_certificate). So is a
+        pinned device that no longer answers over HTTPS (HttpsGoneError, see _https_failed).
+        A success drops the kept certificate of a failed attempt (tls_seen); a success or
+        a certificate that needs a review (the device answered over HTTPS) drops the
+        markers of HTTPS switched off (https_off) and of a new IP (new_ip)."""
         try:
             await self._scan_device(device_id, dev, configuration_url, offers)
         except (TimeoutError, ShellyError, aiohttp.ClientError, KeyError, ValueError, OSError) as err:
@@ -899,6 +917,9 @@ class Checks(Backups):
             if isinstance(err, AddressError):
                 dev["address_issue"] = {"reason": err.reason, "message": text}
             await self._note_certificate(dev, err)
+            if isinstance(err, CERTIFICATE_ERRORS):
+                dev.pop("https_off", None)  # the device answered over HTTPS again
+                dev.pop("new_ip", None)
             if dev.get("battery") is True and unreachable(err):
                 dev.update(status=STATUS_ASLEEP, message=ASLEEP_MESSAGE.format(error=text), error_level="warning")
             else:
@@ -917,6 +938,8 @@ class Checks(Backups):
             dev["last_success"] = dev["last_check"]
             dev.pop("unreachable", None)
             dev.pop("tls_seen", None)  # the pinned certificate (if any) was accepted
+            dev.pop("https_off", None)  # it answers over HTTPS (or plain HTTP: not pinned) again
+            dev.pop("new_ip", None)
             return True
 
     async def _update_host_name(self, dev: Device, configuration_url: str | None) -> None:
@@ -952,9 +975,19 @@ class Checks(Backups):
         HTTPS: a device whose http address answers the first request with a redirect to
         HTTPS (HttpsRequiredError) switches to 'https://<ip>:443' and is asked there once
         more; while Home Assistant still reports http at the same IP the https address is
-        kept (_kept_https), so later checks need no redirect round trip."""
+        kept, and a device with a certificate pin is never asked over http (_kept_https),
+        so later checks need no redirect round trip. A pinned device at an IP that differs
+        from the one of its stored origin gets the marker new_ip (kept until it answers over
+        HTTPS there); a pinned device that refuses HTTPS raises HttpsGoneError (see
+        _https_failed)."""
         self._drop_store_fallback(dev)
         origin = _kept_https(dev, await shelly_net.resolve_device_origin(configuration_url))
+        before = dev.get("origin")
+        moved = isinstance(before, str) and shelly_net.origin_ip(before) != shelly_net.origin_ip(origin)
+        if moved:
+            dev.pop("https_off", None)  # found at its former IP
+            if valid_pin(dev.get("tls")):
+                dev["new_ip"] = {"at": int(time.time())}
         dev.pop("address_issue", None)
         self._set_origin(dev, origin)
         try:
@@ -962,9 +995,13 @@ class Checks(Backups):
         except HttpsRequiredError:
             if is_https(origin):
                 raise
-            self._set_origin(dev, _https_origin(origin))
+            self._set_origin(dev, https_origin(origin))
             log.info("%s requires HTTPS – switched to its HTTPS address", dev.get("name"))
             info = await self._identify(device_id, dev)
+        except (TimeoutError, aiohttp.ClientError, OSError) as err:
+            if await self._https_failed(dev, err):
+                raise HttpsGoneError(HTTPS_GONE) from None
+            raise
         self._apply_info(dev, info)
         # A device that needs a password the app does not have (or refuses the stored
         # one), or that requires HTTPS for its settings, fails the check: the row shows
@@ -1077,6 +1114,41 @@ class Checks(Backups):
             self._auth_for(device_id),
             lambda gen, sid: dev.update(gen=gen, shelly_id=sid),
         )
+
+    async def _https_failed(self, dev: Device, err: BaseException) -> bool:
+        """A pinned device at its https origin did not answer the first request of a
+        check (err): True if that means it no longer answers over HTTPS (HttpsGoneError).
+        Only a refused connection or a failed TLS handshake counts (https_refused; never a
+        timeout or another certificate). If the same device then answers over plain HTTP
+        at its IP (_http_same_device), HTTPS was switched off on it: marked https_off.
+        Otherwise the refusal counts only at a new IP where the device has not answered over
+        HTTPS yet (marker new_ip, kept across checks until it answers over HTTPS there)."""
+        if not is_https(dev.get("origin")) or not valid_pin(dev.get("tls")) or not https_refused(err):
+            return False
+        if await self._http_same_device(dev):
+            if "https_off" not in dev:
+                log.warning("%s: HTTPS refused, the Shelly answers over HTTP – HTTPS switched off", dev.get("name"))
+            dev["https_off"] = {"at": int(time.time())}
+            return True
+        return valid_https_off(dev.get("new_ip"))
+
+    async def _http_same_device(self, dev: Device) -> bool:
+        """Does the device answer GET /shelly over plain HTTP at the IP of its origin with
+        an HTTP 200 (no redirect) and its own MAC address? Nothing but that request is
+        sent, without credentials (shelly.plain_http_mac); any error is False, and so is
+        an answer whose MAC address is not 12 hex digits (normalize_mac)."""
+        ip = shelly_net.origin_ip(str(dev.get("origin") or ""))
+        mac = dev.get("mac")
+        if not ip or not isinstance(mac, str) or not mac:
+            return False
+        try:
+            found = await shelly.plain_http_mac(self.session, ip)
+        except (TimeoutError, ShellyError, aiohttp.ClientError, OSError, ValueError) as err:
+            log.info("%s: no answer over HTTP as the same device: %s", dev.get("name"), error_text(err, 120))
+            return False
+        # Plain comparison (the MAC address is no secret); an answer that is no MAC address
+        # of 12 hex digits (garbage, other characters) is another device
+        return normalize_mac(found) == found and found == mac.upper()
 
     def _set_origin(self, dev: Device, origin: str) -> None:
         """Store the device's origin; a changed one rebuilds the certificate pin registry
@@ -1456,7 +1528,8 @@ class Checks(Backups):
         The device "moved" when the IP Home Assistant reports differs from the IP of its
         stored origin. While it did not move, port and answer are tested at the stored
         origin (its port, and HTTPS with its pin for a device switched to HTTPS), else at
-        the reported address."""
+        the reported address – a device with a certificate pin over HTTPS at port 443 of
+        the new IP with its pin (never over http, see _kept_https)."""
         dev = self.devices[device_id]
         busy = self.device_busy(device_id)
         if busy:
@@ -1477,8 +1550,12 @@ class Checks(Backups):
         ip = shelly_net.origin_ip(origin) or ""
         stored = dev.get("origin")
         moved = isinstance(stored, str) and shelly_net.origin_ip(stored) != ip
+        pin = None
         if isinstance(stored, str) and stored and not moved:
             origin = stored
+        elif valid_pin(dev.get("tls")):
+            origin = https_origin(origin)
+            pin = bytes.fromhex(dev["tls"]["sha256"])  # the new origin has no registered pin yet
         port = urlsplit(origin).port or shelly_net.DEFAULT_PORTS.get(urlsplit(origin).scheme, 80)
         steps["address"] = {"state": "ok", "ip": ip, "moved": moved}
         try:
@@ -1490,7 +1567,8 @@ class Checks(Backups):
             steps["port"] = {"state": "error", "port": port, "text": reason or type(err).__name__}
             return {**steps, "device": skipped}
         try:
-            seconds = await shelly.answers(self.session, origin)
+            asked = shelly.answers(self.session, origin) if pin is None else shelly.answers(self.session, origin, pin)
+            seconds = await asked
             steps["device"] = {"state": "ok", "seconds": round(seconds, 2)}
         except (TimeoutError, ShellyError, aiohttp.ClientError, OSError, ValueError) as err:
             steps["device"] = {"state": "error", "text": error_text(err, 200) or type(err).__name__}
@@ -1568,7 +1646,8 @@ class Checks(Backups):
         pin replaces a former one, the certificate of the last failed attempt is dropped
         and the pin registry is rebuilt. Logged (fingerprint shortened). Returns the
         certificate view. Refused while _certificate_blocker names a reason, and with
-        CERT_SKIP_UNKNOWN when the device left the list while its certificate was read."""
+        CERT_SKIP_UNKNOWN when the device left the list while its certificate was read, and
+        with CERT_SKIP_HTTPS_OFF while HTTPS is switched off on it (see back_to_http)."""
         dev = self.devices[device_id]
         blocker = self._certificate_blocker(device_id, trust=True)
         if blocker:
@@ -1576,6 +1655,8 @@ class Checks(Backups):
         state = cert_state(dev)
         if state is None:
             raise ValueError(CERT_NOT_HTTPS)
+        if state == CERT_STATE_HTTPS_OFF:
+            raise ShellyError(CERT_SKIP_HTTPS_OFF)
         if state == CERT_STATE_CHANGED and acknowledged is not True:
             raise ValueError(CERT_UNCONFIRMED)
         if not isinstance(sha256, str) or not SHA256_HEX_RE.fullmatch(sha256):
@@ -1608,13 +1689,68 @@ class Checks(Backups):
         )
         return cert_view(dev) or {}
 
+    async def back_to_http(self, device_id: str, acknowledged: object = False, user: str = "unknown") -> None:
+        """"Back to HTTP" for a pinned device that switched HTTPS off (cert state
+        https_off): the user's deliberate decision, needs acknowledged=True (else
+        ValueError CERT_UNCONFIRMED; ValueError HTTP_NOT_OFF in any other state). The
+        evidence is taken again before anything changes: port 443 must refuse the TLS
+        connection (a certificate read: ShellyError HTTPS_AGAIN if it succeeds) and the
+        same device must answer over plain HTTP (_http_same_device, without credentials;
+        else ShellyError HTTP_NOT_SAME, also after a timeout on port 443). Then the origin
+        becomes 'http://<ip>:80', the pin (tls), the certificate of the last failed attempt
+        (tls_seen), https_off and new_ip are dropped, the pin registry is rebuilt, and the
+        decision is logged. Refused like trust_certificate while _certificate_blocker
+        names a reason, with CERT_SKIP_UNKNOWN when the device left the list meanwhile, and
+        with HTTP_CHECKED_MEANWHILE when a check ended during the evidence and changed its
+        origin or state (no longer https_off)."""
+        dev = self.devices[device_id]
+        blocker = self._certificate_blocker(device_id, trust=True)
+        if blocker:
+            raise ShellyError(blocker)
+        if cert_state(dev) != CERT_STATE_HTTPS_OFF:
+            raise ValueError(HTTP_NOT_OFF)
+        if acknowledged is not True:
+            raise ValueError(CERT_UNCONFIRMED)
+        origin = dev["origin"]
+        ip = shelly_net.origin_ip(str(origin)) or ""
+        self._trusting.add(device_id)
+        try:
+            try:
+                await device_tls.read_certificate(ip, HTTPS_PORT)
+            except (TimeoutError, ValueError):
+                raise ShellyError(HTTP_NOT_SAME) from None
+            except OSError:
+                pass  # refused, or no TLS handshake: HTTPS is still off
+            else:
+                raise ShellyError(HTTPS_AGAIN)
+            if not await self._http_same_device(dev):
+                raise ShellyError(HTTP_NOT_SAME)
+        finally:
+            self._trusting.discard(device_id)
+        if self.devices.get(device_id) is not dev:  # merged into another entry or removed from the list meanwhile
+            raise ShellyError(CERT_SKIP_UNKNOWN)
+        blocker = self._certificate_blocker(device_id, trust=True)  # work may have started meanwhile
+        if blocker:
+            raise ShellyError(blocker)
+        if dev.get("origin") != origin or cert_state(dev) != CERT_STATE_HTTPS_OFF:  # a check ended meanwhile
+            raise ShellyError(HTTP_CHECKED_MEANWHILE)
+        host = f"[{ip}]" if ":" in ip else ip
+        dev["origin"] = f"http://{host}:80"
+        for key in ("tls", "tls_seen", "https_off", "new_ip"):
+            dev.pop(key, None)
+        self._rebuild_pins()
+        self.save()
+        name = dev.get("name")
+        log.info("%s: back to HTTP (HTTPS switched off on the Shelly) by %s", name, user)
+        self.events.add("device", action="back_to_http", device=name, user=user)
+
     async def trust_certificates(self, entries: object, user: str = "unknown") -> list[dict[str, Any]]:
         """"Trust all": trust the certificates of several devices whose certificate is
         not trusted yet, each like trust_certificate (read again, pinned only if it equals
         the reviewed SHA-256, logged on its own), up to CERT_BULK_PARALLEL at the same
         time. entries: 1..CERT_BULK_MAX objects {"id", "sha256"} (else ValueError).
-        Unknown devices, devices not reached over HTTPS, trusted or changed certificates
-        and busy devices are skipped with the reason. Returns one result per device:
+        Unknown devices, devices not reached over HTTPS, trusted or changed certificates,
+        devices that switched HTTPS off and busy devices are skipped with the reason. Returns one result per device:
         {"id", "name", "result": ok|error|skipped, "message"}."""
         if not isinstance(entries, list) or not 1 <= len(entries) <= CERT_BULK_MAX:
             raise ValueError("Choose at least one device")
@@ -1639,6 +1775,7 @@ class Checks(Backups):
                     CERT_SKIP_UNKNOWN if dev is None
                     else CERT_NOT_HTTPS if state is None
                     else CERT_SKIP_CHANGED if state == CERT_STATE_CHANGED
+                    else CERT_SKIP_HTTPS_OFF if state == CERT_STATE_HTTPS_OFF
                     else CERT_SKIP_TRUSTED if state != CERT_STATE_UNTRUSTED
                     else self._certificate_blocker(device_id, trust=True)
                 )  # fmt: skip

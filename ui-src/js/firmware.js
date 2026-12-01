@@ -1,8 +1,8 @@
 // Firmware tab: stored files, changelog, Install button per device, delete and upload.
 import {
-  $, api, attachTip, box, checkbox, closeModal, collator, confirmDialog, copyText, el, field, filterControl, fmt,
+  $, api, attachTip, box, card, cardHead, checkbox, closeModal, collator, confirmDialog, copyText, el, emptyCard, field, filterControl, fmt,
   fmtSize, formError, guarded, icon, iconButton, input, keptDetails, loadLocal, matches, mb, message, modal, radio,
-  saveLocal, searchText, searchTool, section, setTip, shaRow, sortControl, t, tn, toast, ui, uploadFile, valueList,
+  saveLocal, searchText, searchTool, section, selectList, setTip, shaRow, sortControl, t, tn, toast, ui, uploadFile, valueList,
   warnBox,
 } from "./core.js";
 import {installable, installBlocker} from "./devices.js";
@@ -83,21 +83,19 @@ export function renderFirmware() {
   fwSortControl.set(fwSort);
   const sorted = [...groups].map(([type, files]) => [type, files.sort((a, b) => collator.compare(b.version || "", a.version || ""))]);
   const cards = sorted.sort(compareCards).map(([type, files]) => {
-    const head = box("div", "card-head", el("h2", type), el("span", `Gen ${files[0].gen ?? "?"}`, "tag"),
+    const head = cardHead(type, el("span", `Gen ${files[0].gen ?? "?"}`, "tag"),
       files.some(f => f.source !== "upload" && !f.https) ? el("span", t("HTTP only"), "tag warn") : null);
-    const card = box("div", "card", head, firmwareHead());
-    files.forEach((f, i) => card.append(firmwareRow(f, i === 0, i > 0 && f.gen >= 2)));
-    return card;
+    return card(null, null, head, firmwareHead(), ...files.map((f, i) => firmwareRow(f, i === 0, i > 0 && f.gen >= 2)));
   });
   if (unknown.length && ui.fwFilter === "all") cards.push(unknownCard(unknown));
-  if (!cards.length) cards.push(box("div", "card", el("div", ui.firmware.length ? t("No firmware matches.") : t("No firmware stored."), "empty")));
+  if (!cards.length) cards.push(emptyCard(ui.firmware.length ? t("No firmware matches.") : t("No firmware stored.")));
   $("fw-cards").replaceChildren(...cards);
 }
 /** Card of the unknown files: file name, size and a delete icon each. */
 function unknownCard(files) {
-  const head = box("div", "card-head", el("h2", `${t("Unknown Files")} · ${files.length}`),
+  const head = cardHead(`${t("Unknown Files")} · ${files.length}`,
     el("span", t("In the firmware folder, not part of the store – delete them when they are not needed"), "sub"));
-  return box("div", "card", head, ...files.map(f => {
+  return card(null, null, head, ...files.map(f => {
     const del = iconButton("delete", f.deletable ? t("Delete") : (f.locked || t("Locked")), () => deleteUnknown(f), "red");
     del.disabled = !f.deletable; del.setAttribute("aria-label", f.deletable ? t("Delete {name}", {name: f.name}) : (f.locked || t("Locked")));
     return box("div", "unk-row", el("span", f.name, "mono unk-name"), el("span", mb(f.size || 0), "nowrap unk-size"), box("div", "actions", del));
@@ -267,8 +265,9 @@ function openUpload() {
 function uploadConfirm(r) {
   const title = t("Upload firmware");
   if (!r.types.length) { api("api/firmware/upload/cancel", {token: r.token}).catch(() => {}); message(title, t("No Gen2+ device is known yet – run a check first."), "error", "upload"); return; }
-  const type = el("select"); type.setAttribute("aria-label", t("Firmware ID"));
-  for (const name of r.types) { const o = el("option", name); o.value = name; o.selected = name.toLowerCase() === String(r.detected.type || "").toLowerCase(); type.append(o); }
+  const guess = String(r.detected.type || "").toLowerCase();
+  const type = selectList(r.types.map(name => [name, name]), r.types.find(name => name.toLowerCase() === guess));
+  type.setAttribute("aria-label", t("Firmware ID"));
   // Beta versions (X.Y.Z-betaN) only while the option "Offer beta firmware" is on
   const beta = !!ui.state?.beta_firmware;
   const version = input("text", {maxLength: beta ? 24 : 14, value: r.detected.version || "", placeholder: beta ? t("e.g. 1.4.4 or 1.5.0-beta2") : t("e.g. 1.4.4")});

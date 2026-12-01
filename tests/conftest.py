@@ -13,8 +13,10 @@ import ssl
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import NamedTuple
 
+import aiohttp
 import pytest
 
 APP = Path(__file__).resolve().parents[1] / "shelly_firmware_manager" / "app"
@@ -104,6 +106,12 @@ class FakeNet:
         # origin only with the matching pin (the real shelly.ssl_for decides)
         self.https = {}
         self.certificate_reads = 0  # certificates read (device_tls.read_certificate)
+        # HTTPS devices that switched HTTPS off: port 443 refuses the connection, plain HTTP
+        # answers without a redirect
+        self.https_off = set()
+        self.http_mac = {}  # device ID -> MAC address it reports over plain HTTP (default: its own)
+        self.http_probes = []  # IPs asked over plain HTTP without credentials (shelly.plain_http_mac)
+        self.asked = []  # origins of every device_info and read_settings call
 
     def registry(self):
         """Registry entries as delivered by HA."""
@@ -140,13 +148,26 @@ class FakeNet:
         """Device ID at an origin as a real request would reach it: an HTTPS device
         refuses plain HTTP (redirect) and needs its pin at the https origin."""
         device_id = self.by_origin(origin)
-        if device_id in self.https:
+        if device_id in self.https_off and origin.startswith("https://"):
+            raise refused(shelly_net.origin_ip(origin))
+        if device_id in self.https and device_id not in self.https_off:
             if not origin.startswith("https://"):
                 raise shelly.HttpsRequiredError(shelly.HTTPS_REQUIRED)
             pin = shelly.ssl_for(origin)  # CertificateUntrustedError without a pin
             if self.https[device_id] not in pin.digests:
                 raise shelly.CertificateChangedError(shelly.CERT_CHANGED, presented=self.https[device_id])
         return device_id
+
+
+def refused(ip, port=443):
+    """The error aiohttp raises when a device refuses the connection (port closed)."""
+    key = SimpleNamespace(host=ip, port=port, ssl=True)
+    return aiohttp.ClientConnectorError(key, ConnectionRefusedError(111, "Connect call failed"))
+
+
+def mac_of(device_id):
+    """MAC address a fake device reports."""
+    return "AABBCC00000" + device_id[-1].upper()
 
 
 @pytest.fixture
@@ -174,6 +195,7 @@ def net(monkeypatch, tmp_path):
     async def device_info(_session, origin, auth_for=None, on_identity=None):
         if fake.gate is not None:
             await fake.gate.wait()
+        fake.asked.append(origin)
         device_id = fake.reach(origin)
         if device_id in fake.unreachable:
             raise shelly.ShellyError("Device not reachable")
@@ -188,19 +210,20 @@ def net(monkeypatch, tmp_path):
             "shelly_id": f"shelly-{device_id}",
             "type": "Plus1",
             "model": "SNSW-001X16EU",
-            "mac": "AABBCC00000" + device_id[-1].upper(),
+            "mac": mac_of(device_id),
             "version": fake.devices[device_id][2],
             "build": "build-" + fake.devices[device_id][2],
         }
 
     async def read_settings(*args, **_kwargs):
         fake.settings_calls.append(args[5] if len(args) > 5 else False)  # extended flag
+        fake.asked.append(args[2])
         if fake.settings_error is not None:
             raise fake.settings_error
         answer = {"shelly_name": "plus1", "ntp": "time.local", "eco": False, "ap": False, "ble": "unsupported", "outputs": []}
         # The device reports its sleep period (battery device) whenever it answers
         device_id = fake.at_ip(shelly_net.origin_ip(args[2]))
-        if device_id in fake.https:
+        if device_id in fake.https or device_id in fake.https_off:
             fake.reach(args[2])
         answer["battery"] = device_id in fake.battery
         return answer
@@ -249,10 +272,23 @@ def net(monkeypatch, tmp_path):
 
     async def read_certificate(ip, port=443):
         device_id = fake.at_ip(ip)
+        if device_id in fake.https_off:
+            raise ConnectionRefusedError(111, "Connect call failed")
         if device_id not in fake.https or port != 443:
             raise OSError("no TLS server")
         fake.certificate_reads += 1
         return fake.certificate(device_id)
+
+    async def plain_http_mac(_session, ip):
+        fake.http_probes.append(ip)
+        device_id = fake.at_ip(ip)
+        if device_id is None or device_id in fake.unreachable:
+            raise OSError("no answer")
+        if device_id in fake.asleep:
+            raise TimeoutError()
+        if device_id in fake.https and device_id not in fake.https_off:
+            raise shelly.HttpsRequiredError(shelly.HTTPS_REQUIRED)
+        return fake.http_mac.get(device_id, mac_of(device_id))
 
     class NoWebSocket:
         """Gen2+ installations try the device WebSocket first; in tests there is
@@ -272,6 +308,7 @@ def net(monkeypatch, tmp_path):
     monkeypatch.setattr(shelly, "OtaChannel", NoWebSocket)
     monkeypatch.setattr(shelly_net, "host_resolves", host_resolves)
     monkeypatch.setattr(device_tls, "read_certificate", read_certificate)
+    monkeypatch.setattr(shelly, "plain_http_mac", plain_http_mac)
     monkeypatch.setattr(manager_backups, "AFTER_UPDATE_WAIT_S", 0)
     fake.refresh = refresh
     fake.data = data

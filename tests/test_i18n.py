@@ -194,7 +194,7 @@ def _texts_of(node: ast.expr) -> list[str]:
 
 # Errors that become a status message of a device (or the answer of an install dialog)
 ERRORS = {"ShellyError", "AuthError", "AuthBlockedError", "AddressError", "HttpsRequiredError", "OtaError",
-          "UnsupportedError", "CertificateUntrustedError", "CertificateChangedError"}
+          "UnsupportedError", "CertificateUntrustedError", "CertificateChangedError", "HttpsGoneError"}
 # Functions whose returned text is a status message or the error of a connection test
 MESSAGE_FUNCTIONS = {"_install_diagnosis", "_ota_error_text", "fetch_error", "ap_refusal"}
 # Functions whose "error" values (keyword or ["error"]) are the result of a connection test
@@ -257,6 +257,12 @@ def _sent_texts() -> list[str]:
         manager_checks.CERT_SKIP_CHANGED,
         manager_checks.CERT_SKIP_TRUSTED,
         manager_checks.CERT_SKIP_UNKNOWN,
+        manager_checks.CERT_SKIP_HTTPS_OFF,
+        # A pinned Shelly that no longer answers over HTTPS, and the refusals of "Back to HTTP"
+        shelly.HTTPS_GONE,
+        manager_checks.HTTP_NOT_OFF,
+        manager_checks.HTTPS_AGAIN,
+        manager_checks.HTTP_NOT_SAME,
         # Refusal of "store": Gen1 Basic Auth refuses user name and password as one pair
         manager_devices.GEN1_LOGIN_REJECTED,
     ]

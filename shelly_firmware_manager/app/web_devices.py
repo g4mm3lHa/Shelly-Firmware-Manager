@@ -70,6 +70,21 @@ class DeviceRoutes(Handlers):
         self.check_if_free(device_id, user)
         return web.json_response(cert)
 
+    async def certificate_http(self, request: web.Request) -> web.StreamResponse:
+        """"Back to HTTP" for a device that switched HTTPS off: {"confirm": true,
+        "acknowledged": true} (both required). The server takes the evidence again (409 if
+        the Shelly answers over HTTPS again or not over HTTP as the same device), drops the
+        pin and reaches the device over http from then on; afterwards the device is checked
+        in the background if nothing blocks it. Answers {"http": true}."""
+        device_id = self.device_id_from(request)
+        body = await confirmed_body(request)
+        if body.get("acknowledged") is not True:
+            raise unconfirmed()
+        user = user_from(request.headers)
+        await guarded(self.mgr.back_to_http(device_id, acknowledged=True, user=user))
+        self.check_if_free(device_id, user)
+        return web.json_response({"http": True})
+
     async def certificates_trust(self, request: web.Request) -> web.StreamResponse:
         """"Trust all": {"confirm": true, "acknowledged": true, "devices": [{"id",
         "sha256"}, …]} – devices whose certificate is not trusted yet, each trusted on its

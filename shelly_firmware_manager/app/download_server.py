@@ -10,13 +10,20 @@ Deliberately minimal:
 - The path is checked against the strict file name regex instead of being built
   from user input -> no path traversal, no directory listing.
 - No request body, no cookies, no redirects, no server banner.
+- A GET of the device that installs the file, from its own address, that sent the
+  whole file (200, or 206 up to the last byte) is recorded as a passed test of the
+  download server (Installs.record_served). HEAD never counts; no request of its own.
 """
 
 import logging
+import re
 import time
+from collections.abc import Callable
+from pathlib import Path
 
 import data_paths
 from aiohttp import web
+from aiohttp.abc import AbstractStreamWriter
 from aiohttp.typedefs import Handler
 from manager import Manager
 from shelly_cloud import FW_NAME_RE
@@ -28,6 +35,8 @@ REJECT_WINDOW_S = 600  # one warning per client address and window (10 min)
 REJECT_MAX_CLIENTS = 64  # client addresses tracked; more are counted as "other clients"
 
 OTHER_CLIENTS = "other clients"
+
+CONTENT_RANGE_RE = re.compile(r"^bytes (\d+)-(\d+)/(\d+)$")  # Content-Range of a 206 answer
 
 TEST_ANSWER = "Shelly Firmware Manager: connection test\n"  # body of the test address
 
@@ -74,6 +83,37 @@ HEADERS = {
 }
 
 
+def sent_whole_file(response: web.StreamResponse) -> bool:
+    """Did a prepared file answer send the file up to its last byte? 200, or 206 whose
+    range ends at the last byte; any other status (304, 412, 416, …) does not."""
+    if response.status == 200:
+        return True
+    if response.status != 206:
+        return False
+    match = CONTENT_RANGE_RE.fullmatch(response.headers.get("Content-Range", ""))
+    return match is not None and int(match.group(2)) == int(match.group(3)) - 1
+
+
+class CountedFile(web.FileResponse):
+    """A file answer that calls on_complete once the whole file was sent (sent_whole_file);
+    a client that closes the connection first raises out of prepare and is never counted.
+    Sent by aiohttp after the handler and its middleware returned, so the security headers
+    of harden() are part of it."""
+
+    def __init__(self, path: Path, headers: dict[str, str], on_complete: Callable[[], None]) -> None:
+        """File answer for path with its headers and the call after a complete transfer."""
+        super().__init__(path, headers=headers)
+        self._on_complete = on_complete
+
+    async def prepare(self, request: web.BaseRequest) -> AbstractStreamWriter | None:
+        """Send headers and file, end the answer, then report a complete transfer."""
+        writer = await super().prepare(request)
+        await self.write_eof()
+        if sent_whole_file(self):
+            self._on_complete()
+        return writer
+
+
 async def strip_server_header(_request: web.Request, response: web.StreamResponse) -> None:
     """aiohttp adds the Server header only when sending – remove it here."""
     response.headers.pop("Server", None)
@@ -101,7 +141,16 @@ def build_download_app(mgr: Manager) -> web.Application:
             return web.FileResponse(path, headers=headers)
         mgr.record_download(name, client)  # the transfer starts now (diagnosis per device)
         log.info("Download %s to %s", name, client)
-        return web.FileResponse(path, headers=headers)
+        installer = mgr.download_owner(name, client)  # taken now: the installation may end during the transfer
+        if installer is None:
+            return web.FileResponse(path, headers=headers)
+
+        def complete() -> None:
+            """The whole file went out to the installing device."""
+            mgr.record_served(installer, name)
+            log.info("Download %s to %s complete", name, client)
+
+        return CountedFile(path, headers, complete)
 
     async def connection_test(request: web.Request) -> web.StreamResponse:
         """Answer the device of a running connection test (see Installs.run_connection_test)."""

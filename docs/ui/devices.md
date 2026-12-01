@@ -222,6 +222,15 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   the dialog opens, "Reading …"; −80 dBm and below weak; devices on the cable: no line;
   not readable: yellow line "Wi-Fi signal: unknown", a finding, approved 2026-11-22). Several devices: only the findings per device, else one line
   "every device". Row "Build date" (date · age) in the section "Firmware" (one device).
+  First line "Download server" (3.14.0, approved 2026-12-01): green check "This Shelly
+  loaded from the server on <YYYY-MM-DD HH:MM>." after a complete download of this device's
+  file during its installation (`served_ok`), else "Another Shelly loaded from the server on
+  <date>." (several devices: "A Shelly loaded …") after the newest complete download of any
+  Shelly (`last_download`); both only with the current download base URL and host port. A
+  download older than a failed connection test does not count (the yellow "failed" line shows). Without one:
+  yellow "The connection was not tested yet. …" / "The last connection test failed. …", none
+  after a passed connection test. Button "Test now" on every variant; no line while no
+  device can run the test or the download base URL has an issue.
   After a failed installation: section "Last attempt" with the reason, pre-ticked
   "Restart the device first" and the button "Restart & install".
 - **Backups (3.11.0, mockups `3.11.0-backups`, approved 2026-11-22):** row menu group 3:
@@ -315,7 +324,8 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   `settings_at` and no protection state), settings not readable (`settings_error`), not
   reachable at its last check (`unreachable`), a sleeping battery device, or an ignored
   device (never checked, it keeps its old values; it stays in the filter "Ignored"), and a
-  Shelly reached over HTTPS whose certificate is not trusted yet or changed (3.14.0); tooltip
+  Shelly reached over HTTPS whose certificate is not trusted yet or changed, or with HTTPS
+  switched off (3.14.0); tooltip
   "Devices whose security state is not known: never read, settings not readable at the last
   check, not reachable, certificate not trusted, asleep or ignored (never checked)." (F7 a,
   approved 2026-11-29; certificate 2026-11-30); all 0, "Unknown"
@@ -367,7 +377,7 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   the shown list at once (search, filter, area filter, sort order): Name, Shelly name, Area,
   Model, Generation, IP, Firmware, Available, Status, Last check; semicolon, UTF-8. Status
   and its sorting use the pill text (a certificate to review: "Trust certificate" /
-  "Certificate changed").
+  "Certificate changed" / "HTTPS switched off").
 - **Empty times (T7, 11 a):** "Last update" and "Last backup" without a value show "never".
 
 ## Running installation and weak Wi-Fi (3.13.1, mockups `3.13.1`, approved 2026-11-26)
@@ -419,7 +429,11 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   inside the cell padding (not clipped by the scrolling table or the card). Status column
   175 px in every language (one line for "Certificate changed"); a longer translation
   wraps inside the pill. Phones: the pill right-aligned on the version line; the HA name of
-  a tile may use the space above the status (no cut name beside a wide pill).
+  a tile may use the space above the status (no cut name beside a wide pill). Third variant
+  (2026-12-01): red "HTTPS switched off" with an exclamation mark instead of the lock for a
+  pinned Shelly that refuses HTTPS while the same device answers over plain HTTP (cert state
+  `https_off`); the installation blocker then reads "HTTPS is switched off on the Shelly –
+  decide on its own in the device's status".
 - **Dialogs (zertifikat-dialoge.png):** each reads the certificate from the Shelly first
   ("Reading the certificate from the Shelly …"; a closed dialog stays closed). "Trust this
   certificate?" (lock): text "“<name>” (<model>) only accepts encrypted connections
@@ -433,6 +447,19 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   certificate again gets a success message instead, and the server checks it (its error
   status clears). After trusting: toast "<name>: certificate trusted"; the server checks
   the device.
+- **Back to HTTP (2026-12-01):** "HTTPS switched off" opens "Back to HTTP?" at once (red "!";
+  nothing is read over HTTPS first; same shape as "Certificate changed"): red X message
+  "“<name>” refuses HTTPS, but the same Shelly answers over plain HTTP at <IP>. Nothing is
+  checked, installed or backed up until you decide.", section "Trusted since <date>"
+  (SHA-256 of the pin), red box "Expected after a factory reset or when HTTPS was switched
+  off on the Shelly. If you did neither, someone may be tampering with your network.", hint
+  "Back to HTTP drops the trusted certificate; the app then reaches the Shelly over HTTP and
+  checks it.", required tick "I understand that the password of this Shelly is then sent
+  unencrypted in my network", Close / red "Back to HTTP" (disabled until ticked). The server
+  takes the evidence again (refusals translated); after it: toast "<name>: back to HTTP",
+  the server checks the device. Never part of "Trust n certificates?". Log entry (kind
+  Device): "<name>: back to HTTP – HTTPS is switched off on the Shelly, its certificate is no
+  longer trusted".
 - **Trust several (F4):** "Trust n certificates?" (lock) lists every device whose
   certificate is not trusted yet (not ignored, not removed) from the state (`cert.seen`;
   the server reads each one again): table Device | IP | SHA-256 (start … end)
@@ -445,7 +472,11 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   removed), a line above the device cards on every width (below the strip "Security"):
   lock, "1 Shelly needs its certificate trusted" / "n Shellys need their certificates
   trusted", link text "Review" at the right; warning tint. One device: its trust dialog;
-  several: "Trust n certificates?".
+  several: "Trust n certificates?". Own red line (error tint, exclamation mark) while at
+  least one Shelly switched HTTPS off (not ignored, not removed), above the trust line: "1
+  Shelly no longer answers over HTTPS" / "n Shellys no longer answer over HTTPS", "Review";
+  one device: "Back to HTTP?", several: the filter Attention (each one is decided on its own).
 - **Device details:** row "Certificate" in section Device (phones: in the tile details)
-  for Shellys reached over HTTPS: "Trusted since <date>", "Not trusted yet" or "Changed";
+  for Shellys reached over HTTPS: "Trusted since <date>", "Not trusted yet", "Changed" or
+  "HTTPS switched off";
   none for HTTP. The IP link, "Open web UI" and the Diagnostics link accept `https://`.

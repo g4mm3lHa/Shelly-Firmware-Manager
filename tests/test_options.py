@@ -196,12 +196,16 @@ async def test_stored_public_ip_blocks_installations_until_corrected(net):
 
 
 async def test_changing_the_url_drops_the_connection_test(net):
-    """A new address drops the result of the last connection test."""
+    """A new address drops the result of the last connection test and the recorded
+    complete downloads (per device and the newest one)."""
     m = make_manager(net)
     m.connection_test = {"ok": False, "url": OPTIONS["download_base_url"], "at": 1, "device": "Hall", "error": "timeout"}
+    m.devices[A] = {"name": "Kitchen", "served_ok": {"at": 5, "url": OPTIONS["download_base_url"]}}
+    m.last_download = {"at": 5, "url": OPTIONS["download_base_url"], "device": "Kitchen"}
     assert await m.save_options({"download_base_url": "http://192.168.1.5:8098"}) == ["download_base_url"]
-    assert m.connection_test is None
-    assert json.loads(data_paths.STATE_FILE.read_text())["connection_test"] is None
+    assert m.connection_test is None and m.last_download is None and "served_ok" not in m.devices[A]
+    stored = json.loads(data_paths.STATE_FILE.read_text())
+    assert stored["connection_test"] is None and stored["last_download"] is None
 
 
 def test_empty_url_unsets_the_option():

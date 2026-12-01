@@ -7,6 +7,7 @@ All HA/Shelly/vendor traffic is mocked (conftest.FakeNet) or goes to local test 
 import asyncio
 import hashlib
 import json
+import os
 import time
 from types import SimpleNamespace
 
@@ -20,7 +21,7 @@ import shelly
 import shelly_cloud
 from aiohttp import WSMsgType, web
 from aiohttp.test_utils import TestClient, TestServer
-from conftest import A, B, C
+from conftest import OPTIONS, A, B, C
 from helpers import store
 
 
@@ -1220,6 +1221,116 @@ async def test_only_get_counts_as_served(mgr, monkeypatch):
         r = await client.get(f"/{name}")
         assert r.status == 200 and await r.read() == content
     assert mgr.downloads[name]["served"] == {"127.0.0.1": 1}
+
+
+async def test_a_complete_download_counts_as_a_passed_test(mgr):
+    """Only a GET of the installing device from its own address that sent the whole file
+    (200, or 206 up to the last byte) is recorded (served_ok, last_download, persisted):
+    never HEAD, a partial range or a device that is not installing. The file answer carries
+    the security headers. Shown only while the download base URL stays the same."""
+    content = b"x" * 2048
+    name = hashlib.sha256(content).hexdigest() + ".zip"
+    data_paths.FW_DIR.mkdir(parents=True, exist_ok=True)
+    (data_paths.FW_DIR / name).write_bytes(content)
+    dev = mgr.devices[A] = {"name": "Kitchen", "status": manager_core.STATUS_READY, "file": name, "origin": "http://127.0.0.1"}
+    async with TestClient(TestServer(download_server.build_download_app(mgr))) as client:
+        r = await client.get(f"/{name}")
+        assert r.status == 200 and await r.read() == content and "served_ok" not in dev  # not installing
+        assert "sandbox" in r.headers["Content-Security-Policy"] and r.headers["X-Content-Type-Options"] == "nosniff"
+        assert r.headers["Cache-Control"] == "no-store" and "Server" not in r.headers
+        dev["status"] = manager_core.STATUS_INSTALLING
+        mgr.installing.add(A)
+        assert (await client.head(f"/{name}")).status == 200 and "served_ok" not in dev
+        r = await client.get(f"/{name}", headers={"Range": "bytes=0-99"})
+        assert r.status == 206 and len(await r.read()) == 100 and "served_ok" not in dev
+        r = await client.get(f"/{name}", headers={"Range": "bytes=100-"})
+        assert r.status == 206 and len(await r.read()) == 1948
+        assert "sandbox" in r.headers["Content-Security-Policy"] and r.headers["X-Content-Type-Options"] == "nosniff"
+        assert r.headers["Cache-Control"] == "no-store" and "Server" not in r.headers  # the counted answer as well
+    assert dev["served_ok"]["url"] == OPTIONS["download_base_url"] and dev["served_ok"]["at"] > 0
+    assert mgr.last_download == {**dev["served_ok"], "device": "Kitchen"}
+    stored = json.loads(data_paths.STATE_FILE.read_text())
+    assert stored["last_download"] == mgr.last_download and stored["devices"][A]["served_ok"] == dev["served_ok"]
+    state = mgr.public_state()
+    view = next(d for d in state["devices"] if d["id"] == A)
+    assert view["served_ok"] == dev["served_ok"]["at"]
+    assert state["last_download"] == {"at": dev["served_ok"]["at"], "device": "Kitchen"}
+    mgr.download_base = "http://192.168.1.3:8098"  # recorded with another address: not shown
+    state = mgr.public_state()
+    assert state["last_download"] is None and next(d for d in state["devices"] if d["id"] == A)["served_ok"] is None
+
+
+async def test_a_download_is_shown_only_with_the_host_port_it_was_made_with(mgr):
+    """A complete download stores the host port of the download server; after a change
+    of the port outside the app options (read anew from the Supervisor) it is not shown.
+    A port not known when recorded or now is not compared."""
+    dev = mgr.devices[A] = {"name": "Kitchen", "status": manager_core.STATUS_INSTALLING, "file": "f.zip"}
+    mgr.host_port, mgr.host_port_known = 8098, True
+    mgr.record_served(A, "f.zip")
+    assert dev["served_ok"]["port"] == 8098 and mgr.last_download["port"] == 8098
+    assert mgr.current_download(dev["served_ok"]) == dev["served_ok"]["at"]
+    mgr.host_port = 8099
+    assert mgr.current_download(dev["served_ok"]) is None and mgr.public_state()["last_download"] is None
+    mgr.host_port_known = False
+    assert mgr.current_download(dev["served_ok"]) == dev["served_ok"]["at"]
+    mgr.record_served(A, "f.zip")
+    assert dev["served_ok"]["port"] is None
+    mgr.host_port_known = True
+    assert mgr.current_download(dev["served_ok"]) == dev["served_ok"]["at"]
+    assert manager_core.valid_served({"at": 5, "url": "u", "port": None})
+    assert not manager_core.valid_served({"at": 5, "url": "u", "port": True})
+    assert not manager_core.valid_served({"at": 5, "url": "u", "port": 0})
+
+
+async def test_a_download_cut_off_by_the_shelly_does_not_count(mgr, monkeypatch):
+    """The installing device closes the connection during the transfer: the download is
+    not recorded as a passed test (served_ok, last_download)."""
+    content = os.urandom(1024) * (32 * 1024)  # 32 MB: more than the socket buffers hold
+    name = hashlib.sha256(content).hexdigest() + ".zip"
+    data_paths.FW_DIR.mkdir(parents=True, exist_ok=True)
+    (data_paths.FW_DIR / name).write_bytes(content)
+    dev = mgr.devices[A] = {"name": "Kitchen", "status": manager_core.STATUS_INSTALLING, "file": name,
+                            "origin": "http://127.0.0.1"}
+    mgr.installing.add(A)
+    ended, failed = asyncio.Event(), []
+    prepare = download_server.CountedFile.prepare
+
+    async def watched(self, request):
+        """The counted answer; the event is set when it ended (sent or failed)."""
+        try:
+            return await prepare(self, request)
+        except OSError as err:
+            failed.append(err)
+            raise
+        finally:
+            ended.set()
+
+    monkeypatch.setattr(download_server.CountedFile, "prepare", watched)
+    async with TestServer(download_server.build_download_app(mgr)) as server:
+        reader, writer = await asyncio.open_connection(server.host, server.port)
+        writer.write(f"GET /{name} HTTP/1.1\r\nHost: x\r\n\r\n".encode())
+        await writer.drain()
+        assert (await reader.readuntil(b"\r\n")).startswith(b"HTTP/1.1 200")
+        await reader.readexactly(64 * 1024)
+        writer.transport.abort()  # cut off: unread data, the connection is reset
+        await asyncio.wait_for(ended.wait(), 10)
+    assert mgr.downloads[name]["served"] == {"127.0.0.1": 1}  # the transfer started
+    assert failed and "served_ok" not in dev and mgr.last_download is None
+
+
+def test_whole_file_rule():
+    """200 counts, 206 only up to the last byte, other statuses never."""
+    def answer(status, content_range=None):
+        response = web.StreamResponse(status=status)
+        if content_range:
+            response.headers["Content-Range"] = content_range
+        return response
+
+    assert download_server.sent_whole_file(answer(200))
+    assert download_server.sent_whole_file(answer(206, "bytes 100-2047/2048"))
+    assert not download_server.sent_whole_file(answer(206, "bytes 0-99/2048"))
+    assert not download_server.sent_whole_file(answer(206))
+    assert not download_server.sent_whole_file(answer(304))
 
 
 # ---------------------------------------------------------------- No check after installations

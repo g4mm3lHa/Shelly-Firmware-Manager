@@ -5,6 +5,28 @@
 Release candidate. Shellys that only accept HTTPS are checked, updated and backed up,
 with their certificate pinned after your confirmation; Gen1 passwords take a user name.
 
+Changes in rc2
+
+Added
+- Devices: a Shelly that switched HTTPS off again (same device answers over plain HTTP)
+  shows a red pill "HTTPS switched off", a line above the list and its own dialog.
+- "Back to HTTP?" dialog: the app talks plain HTTP to that Shelly again only after your
+  tick; the server checks HTTPS off and the same MAC again first.
+
+Changed
+- Install dialog: a file a Shelly loaded completely from the download server counts as a
+  passed connection test (green, with date; this or another Shelly); "Test now" stays.
+
+Fixed
+- Device password: picking another mode after "Change password" no longer leaves the
+  dialog stuck with "Continue" doing nothing.
+
+Security
+- A Shelly with a trusted certificate never falls back to HTTP: at a new IP the app
+  tries HTTPS with the pinned certificate only, else it reports that HTTPS no longer
+  answers.
+- A pinned Shelly stored with an HTTP address by rc1 is moved back to HTTPS at start.
+
 Changes in rc1
 
 Added

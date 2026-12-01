@@ -1283,6 +1283,33 @@ class Installs(Checks):
                 attributed = record.setdefault("attributed", {})
                 attributed[holders[0]] = attributed.get(holders[0], 0) + 1
 
+    def download_owner(self, name: str, client_ip: str) -> str | None:
+        """The device whose running installation fetches the file name from client_ip (its
+        own address), else None – taken when a GET arrives, before the transfer (see
+        record_served)."""
+        for device_id in self.installing:
+            dev = self.devices.get(device_id) or {}
+            if dev.get("file") == name and shelly_net.origin_ip(str(dev.get("origin") or "")) == client_ip:
+                return device_id
+        return None
+
+    def record_served(self, device_id: str, name: str) -> None:
+        """A complete download of the file name by the device device_id during its
+        installation (download_owner; the download server calls it only after the whole
+        file was sent): counts as a passed test of the download server. Stored on the
+        device (served_ok {"at", "url", "port"}) and as the newest one of all devices
+        (last_download {"at", "url", "port", "device"}), both with the download base URL
+        and the host port in use (None while the port is not known); shown only while both
+        stay the current ones (current_download)."""
+        dev = self.devices.get(device_id)
+        if dev is None or dev.get("file") != name or not self.download_base:
+            return
+        port = self.host_port if self.host_port_known else None
+        record: dict[str, Any] = {"at": int(time.time()), "url": self.download_base, "port": port}
+        dev["served_ok"] = record
+        self.last_download = {**record, "device": str(dev.get("name") or "?")}
+        self.save()
+
     def _known_addresses(self) -> set[str | None]:
         """IP addresses of all known devices (None: an origin without a usable address)."""
         return {shelly_net.origin_ip(d["origin"]) for d in self.devices.values() if d.get("origin")}
