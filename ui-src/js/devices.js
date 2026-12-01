@@ -12,6 +12,7 @@ import {
 import {load, render} from "./main.js";
 import {openDeviceBackups, reasonLabel} from "./backups.js";
 import {afterUpdateNote, gettingStartedCard, openComparison, openReport, unreachableBlock} from "./diagnosis.js";
+import {certPill, certificateLine, certificateState, needsReview} from "./certificates.js";
 import {SECURITY_ITEMS, anyArea, areaFilterNode, areaMatch, saveCsv, securityStrip, syncAreaFilter} from "./overview.js";
 
 // ---------------------------------------------------------------- Devices
@@ -51,7 +52,8 @@ const BLOCKER_TEXTS = {installing: () => t("Installation is running"), checking:
   removed: () => t("“Install at” is not possible: the device was removed from Home Assistant"),
   store_fallback: () => t("A stored version is offered without the answer of the Shelly update server – check the device again first"),
   first_start: () => t("Not before the first-start question is answered (import a firmware store or skip it)"),
-  store_import: () => t("Store import in progress"), backup_running: () => t("A backup run is in progress")};
+  store_import: () => t("Store import in progress"), backup_running: () => t("A backup run is in progress"),
+  certificate: () => t("The certificate of the Shelly needs your review")};
 /** Text of a blocker code of the server ("" for none). */
 export function blockerText(code, d, s = ui.state || {}) {
   if (!code) return "";
@@ -90,7 +92,7 @@ const FILTERS = [
   ["updates", t("Updates"), inSection("updates")],
   ["beta", t("Beta updates"), inSection("beta"), t("Devices with a beta version on offer (Settings → “Offer beta firmware”)")],
   ["planned", t("Scheduled"), d => !!d.planned, t("Devices with an approved installation waiting for its time")],
-  ["attention", t("Attention"), inSection("attention"), t("Devices with an error, an unconfirmed installation or no usable address")],
+  ["attention", t("Attention"), inSection("attention"), t("Devices with an error, an unconfirmed installation, a certificate to review or no usable address")],
   ["not_checked", t("Not checked"), inSection("not_checked"), t("Devices never checked, and Gen1 devices while Gen1 updates are disabled")],
   ["up_to_date", t("Up-To-Date"), inSection("up_to_date")],
   // Same tests as the strip "Security" (a device with an unknown state counts in "Unknown" only)
@@ -193,9 +195,10 @@ function backupsSection(d) {
 function showStatus(d) {
   const key = shownStatus(d), bad = ["error", "unconfirmed"].includes(d.status), unreachable = !!d.unreachable && !asleep(d);
   // A running installation: its step and the lines of the pill's tooltip (phones have no tooltip)
+  // A certificate to review: the pill of the status cell (opens its dialog)
   const head = d.install_step ? box("div", "dstatus", el("p", stepLines(d).join("\n"), "dmsg lines"), stepPill(d, "span")) :
     box("div", "dstatus", el("p", unreachable ? t("Not reachable") : d.message || "", "dmsg" + (bad ? " bad" : "")),
-      el("span", STATUS_LABELS[key] || d.status, "pill p-" + (key || "").replace(/[^a-z]/g, "")));
+      needsReview(d) ? certPill(d) : el("span", STATUS_LABELS[key] || d.status, "pill p-" + (key || "").replace(/[^a-z]/g, "")));
   const provided = d.has_update || d.retry;
   modal(d.name, [head, unreachable ? unreachableBlock(d) : null,
     section(t("Firmware"), valueList([[t("Installed"), d.version],
@@ -205,7 +208,7 @@ function showStatus(d) {
       [t("Build date"), held(d) ? d.hold.built : d.offer_version ? d.offer_date : null],
       [t("Previous version"), d.way_back ? (d.way_back.stored ? t("{version} is stored", {version: d.way_back.version}) : t("{version} is not stored", {version: d.way_back.version})) : null],
       [t("Source"), provided ? OFFER_SOURCES[d.offer_source] : null]])),
-    section(t("Device"), valueList([[t("Model"), modelGen(d)], [t("Firmware ID"), d.type], ["NTP", d.ntp]])),
+    section(t("Device"), valueList([[t("Model"), modelGen(d)], [t("Firmware ID"), d.type], ["NTP", d.ntp], [t("Certificate"), certificateState(d)]])),
     section(t("History"), valueList([[t("Last check"), fmt(d.last_check)], [t("Last success"), fmt(d.last_success)],
       [t("Last update"), fmt(d.last_update)]])),
     backupsSection(d)].filter(Boolean),
@@ -356,6 +359,11 @@ const NO_ADDRESS = t("No usable address");
 const ADDRESS_REASONS = {missing: t("No address in Home Assistant"), unresolved: t("Host name does not resolve"),
   not_private: t("Address not allowed (public IP)")};
 const addressReason = d => ADDRESS_REASONS[d.address_issue.reason] || d.address_issue.message || NO_ADDRESS;
+/** Status as text (sorting, CSV): the label of the pill; a certificate to review names it. */
+function statusLabel(d) {
+  if (needsReview(d)) return d.cert.state === "changed" ? t("Certificate changed") : t("Trust certificate");
+  return STATUS_LABELS[shownStatus(d)] || d.status;
+}
 /** Status cell: while a check runs the activity replaces the (then outdated) status. */
 function statusCell(d) {
   if (d.activity !== "server") serverSince.delete(d.id);
@@ -375,6 +383,11 @@ function statusCell(d) {
     p.onclick = () => showStatus(d); attachTip(p, () => statusText(d));
     return p;
   }
+  // HTTPS device whose certificate needs a review: the pill opens the dialog (no Install)
+  if (needsReview(d)) {
+    const p = certPill(d); attachTip(p, () => statusText(d) + "\n" + t("Click to review"));
+    return p;
+  }
   const key = shownStatus(d);
   // Gen2+ installations report the device's own download progress, then its restart
   const restarting = key === "installing" && d.ota_phase === "restarting";
@@ -389,7 +402,7 @@ function statusCell(d) {
  *  possible (same conditions as "Install update"). Not shown while a check runs for
  *  the device or its installation is queued. */
 function installButton(d) {
-  if (!(d.status === "ready" || d.retry) || d.activity || d.installing || d.planned) return null;
+  if (!(d.status === "ready" || d.retry) || d.activity || d.installing || d.planned || needsReview(d)) return null;
   const blocker = installBlocker(d), go = el("button", t("Install"), "danger small install");
   go.disabled = !!blocker;
   setTip(go, blocker || (d.store_fallback ? t("Install the stored version (not verified by the Shelly update server)") : t("Install the provided update")));
@@ -405,7 +418,7 @@ function detailsCell(d) {
   const fill = () => {
     const controls = box("div", "detail-actions", actionStrip(d, true));
     const list = valueList([...(anyArea(ui.state.devices) ? [[t("Area"), d.area || "–"]] : []), [t("Model"), modelGen(d)], [t("Firmware ID"), d.type],
-      ...(ui.state.host_names ? [[t("Host name"), d.host_name]] : []), ["NTP", d.ntp],
+      ...(ui.state.host_names ? [[t("Host name"), d.host_name]] : []), ["NTP", d.ntp], [t("Certificate"), certificateState(d)],
       [t("Last check"), fmt(d.last_check)], [t("Last success"), fmt(d.last_success)],
       [t("Last update"), fmt(d.last_update)]], "tile-kv");
     det.replaceChildren(det.firstChild, box("div", "detail-body", controls, list));
@@ -498,7 +511,7 @@ const COLUMNS = {
     // Updated: what the comparison with the backup before the update found
     return [line, sub, justUpdated(d) ? afterUpdateNote(d) : null].filter(Boolean);
   }},
-  status: {label: t("Status"), sort: d => STATUS_LABELS[shownStatus(d)] || d.status, cell: d => [box("div", "status-cell", statusCell(d), installButton(d), ignoredPill(d), removedPill(d))]},
+  status: {label: t("Status"), sort: statusLabel, cell: d => [box("div", "status-cell", statusCell(d), installButton(d), ignoredPill(d), removedPill(d))]},
   action: {label: t("Action"), cell: d => [actionStrip(d)]},
   last_update: {label: t("Last update"), optional: true, sort: d => d.last_update, cell: d => [el("span", fmt(d.last_update), "nowrap")]},
   host_name: {label: t("Host name"), optional: true, sort: d => d.host_name, cell: d => [el("span", d.host_name || "–", "num")]},
@@ -716,8 +729,10 @@ export function renderDevices() {
   if (others.length && ["all", "others"].includes(ui.devFilter)) cards.push(othersCard(others));
   if (!cards.length) cards.push(box("div", "card", el("div", s.devices.length || (s.others || []).length ? t("No devices match.") :
     s.first_start_open ? t("No devices yet – they are found by the first check.") : t("No devices yet – run “Check now”."), "empty")));
-  // Above the cards: the strip "Security" (while devices are known), above it the card
+  // Above the cards: the line of the certificates to trust (all devices, not only the shown
+  // ones), above it the strip "Security" (while devices are known), above it the card
   // "Getting started" of a fresh installation, on phones the line of the missing Shellys first
+  const certs = certificateLine(s.devices); if (certs) cards.unshift(certs);
   if (s.devices.length) cards.unshift(securityStrip(found));
   const start = gettingStartedCard(); if (start) cards.unshift(start);
   listingLine(s, cards);
@@ -741,7 +756,7 @@ let shownRows = [];
 function exportCsv() {
   const heads = [t("Name"), t("Shelly name"), t("Area"), t("Model"), t("Generation"), "IP", t("Firmware"), t("Available"), t("Status"), t("Last check")];
   const lines = sortRows(shownRows).map(d => [d.name, d.shelly_name, d.area, d.model, d.gen, d.ip, d.version, d.has_update ? d.offer_version : "",
-    STATUS_LABELS[shownStatus(d)] || d.status, d.last_check ? fmt(d.last_check) : ""]);
+    statusLabel(d), d.last_check ? fmt(d.last_check) : ""]);
   const now = new Date();
   saveCsv([heads, ...lines], `shelly-devices-${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}.csv`);
 }

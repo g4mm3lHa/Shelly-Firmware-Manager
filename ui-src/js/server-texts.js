@@ -87,6 +87,7 @@ const SERVER_TEXTS = [
   "A backup run is in progress – please wait",
   "Schedule “{name}” is running – please try again afterwards",
   "Device has not been checked successfully yet",
+  "The certificate of the Shelly needs your review",
   // Scheduled installation ("Install at" of the installation dialog)
   "Install at: date and time expected",
   "Install at: choose a time in the future",
@@ -94,6 +95,8 @@ const SERVER_TEXTS = [
   "“Install at” is not possible: the device was removed from Home Assistant",
   // Device passwords (answer of the server; the dialogs check the same before)
   "Gen1 devices accept 1–50 characters – choose a shorter password or leave the Gen1 devices out.",
+  "The user name must have 1–50 characters: letters, digits and symbols without spaces or colons",
+  "The Shelly reports the user name “{name}” instead of the one sent",
   // Access point form (answer of the server; the form checks the same before)
   "The password contains a character the Shelly cannot use: {char}",
   "Invalid access point password (8 to 63 characters)",
@@ -118,6 +121,7 @@ const SERVER_TEXTS = [
   // Answers of a Shelly and its address
   "Device not reachable ({error})",
   "The Shelly rejected the password",
+  "The Shelly rejected the user name or password",
   "The Shelly requires a password – store it in the device's password dialog",
   "The Shelly temporarily blocks sign-ins (too many attempts) – wait a few minutes and try again",
   "The Shelly rejected the stored current password – nothing was changed",
@@ -137,7 +141,17 @@ const SERVER_TEXTS = [
   "Invalid authentication request from the Shelly",
   "The Shelly answered the WebSocket request with a redirect",
   "The Shelly answered with a redirect (HTTP {status}) – redirects are not followed",
-  "The Shelly requires HTTPS (Enhanced Security) – not supported by this app yet",
+  "The Shelly requires HTTPS – check the device again so the app switches to HTTPS",
+  "The Shelly only accepts HTTPS and its certificate is not trusted yet – review it in the device's status",
+  "The Shelly presents a different certificate than the one you trusted – nothing is checked, installed or backed up until you decide",
+  "The Shelly is reached over HTTP – it has no certificate to review",
+  "The certificate of the Shelly could not be read ({error})",
+  "The certificate changed while you reviewed it – open the dialog again",
+  "A password action is running on this Shelly – please try again afterwards",
+  "The certificate of this Shelly is being trusted – please try again in a moment",
+  "The certificate changed – review it on its own in the device's status",
+  "The certificate is trusted already",
+  "Unknown device",
   "The device reported no usable Wi-Fi signal",
   "Unknown version format: {value}",
   "Invalid value for {key} in the answer",

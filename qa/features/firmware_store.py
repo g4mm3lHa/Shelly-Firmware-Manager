@@ -7,6 +7,7 @@ from features.base import FEATURES, FULL, IDLE, MISSING, OVERFLOW_JS, check, men
 from features.devices import (
     _action_popups,
     _battery,
+    _certificates,
     _device_list,
     _install_steps,
     _keep_listed,
@@ -57,6 +58,7 @@ def firmware_store(browser, out):
         _name_tips(c)
         _battery(c)
         _sections(c)
+        _certificates(c)
         _install_steps(c)
         _next_steps(c)
         _downgrade(c)

@@ -148,9 +148,9 @@ export function fmt(ts) {
 }
 export const mb = n => (n / 1048576).toFixed(1) + " MB";
 export const devUrl = d => `api/devices/${encodeURIComponent(d.id)}`;
-// Link to the Shelly web UI. The server only sends checked private IP addresses;
-// the format is checked here once more.
-const WEB_URL_RE = /^http:\/\/(\d{1,3}(\.\d{1,3}){3}|\[[0-9a-fA-F:]+\])(:\d{1,5})?\/$/;
+// Link to the Shelly web UI (http, or https for a Shelly reached over HTTPS). The server
+// only sends checked private IP addresses; the format is checked here once more.
+const WEB_URL_RE = /^https?:\/\/(\d{1,3}(\.\d{1,3}){3}|\[[0-9a-fA-F:]+\])(:\d{1,5})?\/$/;
 export const webUrl = d => WEB_URL_RE.test(d.web_url || "") ? d.web_url : null;
 export const collator = new Intl.Collator("en", {numeric: true, sensitivity: "base"});
 

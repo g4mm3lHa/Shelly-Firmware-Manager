@@ -54,13 +54,14 @@ both servers in parallel (cancels checks/installations, saves the state), exit 0
 - `diagnostics.py`: text of "Details for a bug ticket", masking (pure functions) → `test_diagnosis.py`
 - `changelog.py`: changelog pages → `test_changelog.py`, `test_changelog_pages.py`
 - `tls.py`: certificate pinning → `test_security.py`, `test_tls.py`
+- `device_tls.py`: device certificates: pin registry per https origin, certificate reader (DER issuer/validity) → `test_tls.py`, `test_device_transport.py`, `test_install.py`
 - `data_paths.py`: paths below `/data` (read as `data_paths.NAME`)
 
 ## UI (`ui-src/js/*.js`, `ui-src/style.css`; built into `app/static/` – never read the build)
 
 `start.js` loader (language, its dictionary, then `app.js`) · `core.js` shared state and
 helpers · `lang.js` language choice · `i18n.js` `t()` (`i18n-<lang>.js` texts of de, nl, fr, it,
-es, pl, pt; loaded one at a time) · `server-texts.js` translation of server texts · `devices.js` Devices tab · `diagnosis.js` connection test,
+es, pl, pt; loaded one at a time) · `server-texts.js` translation of server texts · `devices.js` Devices tab · `certificates.js` certificate pill, dialogs and hint line of Shellys reached over HTTPS · `diagnosis.js` connection test,
 Getting started, Try again, bug ticket text, comparison after an update · `overview.js`
 areas, Security strip, CSV export · `install.js` install and downgrade dialogs ·
 `device-settings.js` device dialogs · `firmware.js` Firmware tab · `schedules.js`

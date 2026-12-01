@@ -62,18 +62,26 @@ def test_other_addresses_refused(address):
 
 
 async def test_device_origin_from_a_private_address():
-    """An http URL with a private address becomes the origin; the port is kept."""
+    """An http URL with a private address becomes the origin; the port is kept. An https
+    URL on port 443 (written or implied) becomes 'https://<ip>:443', IPv6 in brackets."""
     assert await shelly_net.resolve_device_origin("http://192.168.1.10/") == "http://192.168.1.10:80"
     assert await shelly_net.resolve_device_origin("http://10.0.0.7:8080/path") == "http://10.0.0.7:8080"
     assert await shelly_net.resolve_device_origin("http://[fd00::7]/") == "http://[fd00::7]:80"
+    assert await shelly_net.resolve_device_origin("https://192.168.1.10/") == "https://192.168.1.10:443"
+    assert await shelly_net.resolve_device_origin("https://192.168.1.10:443/path") == "https://192.168.1.10:443"
+    assert await shelly_net.resolve_device_origin("HTTPS://[fd00::7]/") == "https://[fd00::7]:443"
+    assert await shelly_net.resolve_device_origin("https://[fd00::7]:443") == "https://[fd00::7]:443"
 
 
 @pytest.mark.parametrize(
     "url",
     [
         None, "", "192.168.1.10",  # no URL
-        "https://192.168.1.10/",  # devices are only reached over http
+        "https://192.168.1.10:8443/", "https://192.168.1.10:80/",  # https only on port 443
+        "ftp://192.168.1.10/", "ws://192.168.1.10/", "wss://192.168.1.10/",  # other schemes
         "http://admin:secret@192.168.1.10/", "http://admin@192.168.1.10/",  # no credentials in the address
+        "https://admin:secret@192.168.1.10/", "https://admin@192.168.1.10:443/",
+        "https://8.8.8.8/", "https://127.0.0.1/", "https://[::1]/", "https://[fe80::1]/",  # https: LAN only
         "http://127.0.0.1/", "http://169.254.169.254/", "http://8.8.8.8/", "http://[::1]/", "http://100.64.0.1/",
         "http://[::ffff:192.168.1.10]/",
     ],
@@ -86,15 +94,25 @@ async def test_device_origin_refused(url):
 
 async def test_device_origin_needs_every_resolved_address_private(monkeypatch):
     """A host name that also resolves to a public address is refused as a whole."""
-    answers = {"good.lan": ["192.168.1.20", "10.0.0.20"], "mixed.lan": ["192.168.1.20", "203.0.113.5"]}
+    answers = {"good.lan": ["192.168.1.20", "10.0.0.20"], "mixed.lan": ["192.168.1.20", "203.0.113.5"],
+               "v6.lan": ["fd00::20"]}
+    ports = []
 
     async def getaddrinfo(host, port, **_kwargs):
+        ports.append(port)
         return [(None, None, None, "", (address, port)) for address in answers[host]]
 
     monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", getaddrinfo)
     assert await shelly_net.resolve_device_origin("http://good.lan/") == "http://10.0.0.20:80"
     with pytest.raises(ShellyError, match=r"203\.0\.113\.5 is not in a private network"):
         await shelly_net.resolve_device_origin("http://mixed.lan/")
+    # https: the same pinning of the lowest LAN address, port 443
+    assert await shelly_net.resolve_device_origin("https://good.lan/") == "https://10.0.0.20:443"
+    assert await shelly_net.resolve_device_origin("https://v6.lan/") == "https://[fd00::20]:443"
+    with pytest.raises(shelly_net.AddressError) as err:
+        await shelly_net.resolve_device_origin("https://mixed.lan/")
+    assert err.value.reason == shelly_net.ADDRESS_NOT_PRIVATE
+    assert ports == [80, 80, 443, 443, 443]
 
 
 async def test_lan_address_of_a_host(monkeypatch):
@@ -119,12 +137,23 @@ async def test_lan_address_of_a_host(monkeypatch):
 
 
 def test_gen1_answers_basic_only():
-    """Gen1: Basic Auth with the fixed user; another scheme is refused."""
+    """Gen1: Basic Auth with the user "admin" or the user name of the credentials; another
+    scheme is refused."""
     auth = DeviceAuth(gen=1, password="pw")
     token = base64.b64encode(b"admin:pw").decode()
     assert auth.authorization('Basic realm="shelly"', "GET", "/settings") == f"Basic {token}"
     with pytest.raises(ShellyError):
         auth.authorization('Digest realm="x", nonce="1"', "GET", "/settings")
+    named = DeviceAuth(gen=1, password="pw", user="ops")
+    assert named.authorization('Basic realm="shelly"', "GET", "/settings") == "Basic " + base64.b64encode(
+        b"ops:pw").decode()
+
+
+def test_gen2_digest_ignores_the_gen1_user_name():
+    """Gen2+ always signs as "admin", also when credentials carry another user name."""
+    auth = DeviceAuth(gen=2, password="pw", user="ops")
+    header = auth.authorization('Digest qop="auth", realm="r", nonce="1", algorithm=SHA-256', "GET", "/rpc")
+    assert 'username="admin"' in header
 
 
 def test_gen2_digest_response_is_sha256():
@@ -375,7 +404,8 @@ def test_zip_directory_limit(tmp_path, monkeypatch):
 async def test_device_address_problems_have_a_reason(monkeypatch):
     """No usable address in the registry: AddressError with the reason (missing, a
     host name that does not resolve, an address outside the private networks)."""
-    for url in (None, "", "https://192.168.1.5/", "http://user:pw@192.168.1.5/", "http://[::1"):
+    for url in (None, "", "https://192.168.1.5:8443/", "https://user:pw@192.168.1.5/", "http://user:pw@192.168.1.5/",
+                "http://[::1", "ftp://192.168.1.5/"):
         with pytest.raises(shelly_net.AddressError) as err:
             await shelly_net.resolve_device_origin(url)
         assert err.value.reason == shelly_net.ADDRESS_MISSING

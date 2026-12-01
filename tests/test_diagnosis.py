@@ -211,6 +211,52 @@ async def test_probe_of_a_device_that_did_not_answer(mgr, net, monkeypatch):
         await mgr.probe_device(A)
 
 
+async def test_probe_of_a_device_switched_to_https(mgr, net, monkeypatch):
+    """A device switched to HTTPS while Home Assistant still reports http at its IP: not
+    moved, the port of its https origin is tested and the answer is asked there (with its
+    pin: without one the certificate error is the result, never "not reachable"). A new IP
+    is "moved" and tested at the address Home Assistant reports."""
+    net.https[B] = bytes(range(32))
+    await mgr.scan()
+    assert mgr.devices[B]["origin"] == "https://192.168.1.11:443"
+    opened, asked = [], []
+
+    async def port_ok(ip, port):
+        opened.append((ip, port))
+        return 0.01
+
+    async def answers(_session, origin):
+        asked.append(origin)
+        shelly.ssl_for(origin)
+        return 0.1
+
+    monkeypatch.setattr(shelly, "port_open", port_ok)
+    monkeypatch.setattr(shelly, "answers", answers)
+    steps = await mgr.probe_device(B)
+    assert steps["address"] == {"state": "ok", "ip": "192.168.1.11", "moved": False}
+    assert opened == [("192.168.1.11", 443)] and asked == ["https://192.168.1.11:443"]
+    assert steps["device"] == {"state": "error", "text": shelly.CERT_UNTRUSTED}
+    net.devices[B] = ("Hall", "192.168.1.31", "1.5.0", "1.5.0")
+    steps = await mgr.probe_device(B)
+    assert steps["address"]["moved"] is True and opened[-1] == ("192.168.1.31", 80)
+    assert asked[-1] == "http://192.168.1.31"
+
+
+async def test_report_names_the_certificate_state_only(mgr, net, monkeypatch):
+    """The text for a bug ticket names the certificate state of an HTTPS device, never its
+    fingerprint; an http device has no certificate line."""
+    net.https[B] = bytes(range(32))
+    await mgr.scan()
+
+    async def ha_version():
+        return "2026.11.2"
+
+    monkeypatch.setattr(mgr, "ha_version", ha_version)
+    text = await mgr.device_report(B, "3.14.0")
+    assert "HTTPS certificate: untrusted" in text and bytes(range(32)).hex() not in text and "00:01:02" not in text
+    assert "HTTPS certificate" not in await mgr.device_report(A, "3.14.0")
+
+
 async def test_probe_over_http(client, mgr, monkeypatch):
     """POST /api/devices/{id}/probe answers with the steps."""
     await mgr.scan()

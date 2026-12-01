@@ -13,11 +13,13 @@ from typing import Any
 
 import aiohttp
 import shelly
-from credentials import MAX_GEN1_PASSWORD, max_password, validate_password
+from credentials import GEN2_FIXED_USER, MAX_GEN1_PASSWORD, max_password, validate_password, validate_username
 from manager_core import (
     ACTIVITY_RELOADING,
     BATTERY_FROM_DEVICE,
     BLOCKER_TEXTS,
+    CERT_TRUSTING,
+    CERTIFICATE_ERRORS,
     STATUS_AVAILABLE,
     STATUS_CURRENT,
     STATUS_INSTALLING,
@@ -57,6 +59,9 @@ BULK_TEXTS = {
 }
 # Refusal of a password for several devices that include a Gen1 device (the text of the dialog's own check)
 GEN1_TOO_LONG = "Gen1 devices accept 1–50 characters – choose a shorter password or leave the Gen1 devices out."
+# Refusal of "store": Gen2+ always signs in as admin; Gen1 Basic Auth refuses user name and password as one pair
+PASSWORD_REJECTED = "The Shelly rejected the password"  # noqa: S105
+GEN1_LOGIN_REJECTED = "The Shelly rejected the user name or password"
 
 # Settings returned after a change (the device dialogs show what the device stored)
 SETTINGS_ANSWER = (
@@ -86,9 +91,10 @@ class DeviceSettings(Transfers):
         A failure must not stop the firmware check: the old values stay, but
         settings_error marks them as unknown (shown as such, logged as warning or
         error) – a failed read-back is never reported as confirmed. Exception
-        raise_auth: a missing or refused password (AuthError) and a device that
-        requires HTTPS (HttpsRequiredError) are raised after settings_error is set, so
-        the check fails as an error of the device. A
+        raise_auth: a missing or refused password (AuthError), a device that requires
+        HTTPS (HttpsRequiredError) and a certificate that needs a review
+        (CERTIFICATE_ERRORS) are raised after settings_error is set, so the check fails
+        as an error of the device. A
         battery state reported by the device replaces one derived from Home
         Assistant (battery_source)."""
         try:
@@ -98,11 +104,12 @@ class DeviceSettings(Transfers):
             dev.update(answer)
             if "battery" in answer:
                 dev["battery_source"] = BATTERY_FROM_DEVICE
+            self._pin_accepted(dev)
         except (TimeoutError, ShellyError, aiohttp.ClientError, KeyError, ValueError) as err:
             log.warning("%s: reading settings failed: %s", dev.get("name"), err)
             message = error_text(err, 300) or type(err).__name__
             dev["settings_error"] = {"message": message, "severity": severity_of(err)}
-            if raise_auth and isinstance(err, (AuthError, HttpsRequiredError)):
+            if raise_auth and isinstance(err, (AuthError, HttpsRequiredError, *CERTIFICATE_ERRORS)):
                 raise
             return False
         except Exception as err:
@@ -131,6 +138,7 @@ class DeviceSettings(Transfers):
             self.session, dev["gen"], dev["origin"], dev["type"], self._auth(device_id, dev)
         )
         dev.update(settings)
+        self._pin_accepted(dev)
         dev.pop("settings_error", None)
         dev["settings_at"] = int(time.time())
         self.save()
@@ -139,15 +147,22 @@ class DeviceSettings(Transfers):
     async def read_protection(self, device_id: str) -> dict[str, Any]:
         """Read the password protection live from the Shelly before the password dialog
         opens (/shelly, no authentication): {"protected": True | False | None (not
-        reported), "password_set"}. The value replaces the one of the last check (the lock
+        reported), "password_set"}, for Gen1 also "username" (the stored user name, else
+        "admin"; not secret). The value replaces the one of the last check (the lock
         icon shows it too). A Gen2+ answer of another Shelly at the address is refused."""
         dev = self._settings_device(device_id)
         state = await shelly.protection_status(self.session, dev["origin"])
         if (dev.get("gen") or 1) >= 2 and not state.same_device(dev.get("shelly_id"), dev.get("mac")):
             raise ShellyError("Another Shelly answers at this address – check the device again")
+        self._pin_accepted(dev)
         dev["auth_enabled"] = state.enabled
         self.save()
-        return {"protected": state.enabled, "password_set": self.credentials.has_device_password(device_id)}
+        result: dict[str, Any] = {
+            "protected": state.enabled, "password_set": self.credentials.has_device_password(device_id)
+        }
+        if (dev.get("gen") or 1) == 1:
+            result["username"] = self.credentials.username_for(device_id)
+        return result
 
     async def reload_device(self, device_id: str) -> dict[str, str | None]:
         """Reload Device Info: identity, installed firmware and the settings/feature
@@ -170,6 +185,7 @@ class DeviceSettings(Transfers):
                 self._auth_for(device_id),
                 lambda gen, sid: dev.update(gen=gen, shelly_id=sid),
             )
+            self._pin_accepted(dev)
             self._apply_info(dev, info)
             ok = await self._read_settings(device_id, dev, extended=True)
             if dev.get("status") in (STATUS_READY, STATUS_AVAILABLE, STATUS_UNCLEAR) and dev.get("offer_version"):
@@ -211,8 +227,10 @@ class DeviceSettings(Transfers):
 
     def forget_device(self, device_id: str, confirm: object = False, user: str = "unknown") -> None:
         """Remove from list: forget a device that was removed from Home Assistant
-        (marker removed) – its stored data and stored password. Only with confirm,
-        and not while the device is checked, installed or reloaded. A device that
+        (marker removed) – its stored data (also its certificate pin: the pin registry
+        is rebuilt) and stored password. Only with confirm,
+        and not while the device is checked, installed, reloaded or its certificate is
+        being trusted. A device that
         shows up in the registry again is found anew by the next full check. Logged."""
         if device_id not in self.devices:
             raise KeyError(device_id)
@@ -224,9 +242,12 @@ class DeviceSettings(Transfers):
         busy = device_id in self.installing or dev.get("status") == STATUS_INSTALLING or device_id in self.restoring
         if busy or device_id in self.device_checks or device_id in self.reloading or self.checking:
             raise ShellyError("Device is being checked, installed or restored – please try again afterwards")
+        if device_id in self._trusting:
+            raise ShellyError(CERT_TRUSTING)
         name = str(dev.get("name") or device_id)
         self.credentials.remove(device_id)  # a write error raises ShellyError: the device stays listed
         self.devices.pop(device_id)
+        self._rebuild_pins()
         log.info("Removed device %s removed from the list by %s", name, user)
         self.events.add("device", action="forgotten", device=name, user=user)
         self.cleanup_firmware()
@@ -444,6 +465,8 @@ class DeviceSettings(Transfers):
         acknowledged: object = False,
         user: str | None = None,
         keep: object = True,
+        *,
+        username: object = None,
     ) -> dict[str, Any]:
         """Password dialog. Modes:
 
@@ -465,7 +488,13 @@ class DeviceSettings(Transfers):
         each further signed request would count as one more failed attempt on the
         device. Results are logged – never the password or hash. A password longer than
         the generation accepts (Gen1: 50 characters) is refused before the device is
-        contacted."""
+        contacted.
+
+        user is the Home Assistant user (log). username is the Gen1 user name for
+        store/enable (None: "admin"); change keeps the stored user name, remove and
+        forget do not use it. A Gen2+ device refuses any user name other than "admin"
+        (ValueError), as does an invalid name (validate_username), both before the
+        device is contacted."""
         if mode not in PASSWORD_MODES:
             raise ValueError("Unknown password action")
         if confirm is not True:
@@ -476,6 +505,10 @@ class DeviceSettings(Transfers):
             raise ValueError("Invalid storage choice")
         dev = self._settings_device(device_id)
         name = dev.get("name")
+        if username is not None:
+            validate_username(username)
+            if (dev.get("gen") or 1) >= 2 and username != shelly.AUTH_USER:
+                raise ValueError(GEN2_FIXED_USER)
         if mode == "forget":
             if self.credentials.has_device_password(device_id):
                 self.credentials.remove(device_id)
@@ -488,7 +521,9 @@ class DeviceSettings(Transfers):
         # A full check leaves the device listed meanwhile (second registry entry)
         self.password_actions[device_id] = self.password_actions.get(device_id, 0) + 1
         try:
-            result = await self._password_action(device_id, dev, mode, password, gen, origin, realm, keep)
+            result = await self._password_action(
+                device_id, dev, mode, password, gen, origin, realm, keep, username=username
+            )
         except (TimeoutError, ShellyError, aiohttp.ClientError, ValueError) as err:
             error = error_text(err, 300) or type(err).__name__
             if not isinstance(err, ValueError):  # input errors never reached the device
@@ -551,6 +586,8 @@ class DeviceSettings(Transfers):
         acknowledged: object = False,
         user: str | None = None,
         keep: object = True,
+        *,
+        username: object = None,
     ) -> list[dict[str, Any]]:
         """Password action for several devices in one step – each device is set,
         verified, stored and logged on its own exactly like the single-device dialog
@@ -559,7 +596,10 @@ class DeviceSettings(Transfers):
         devices the action does not fit or that are busy are skipped.
         Returns one result per device: {"id", "name", "result": ok|error|skipped,
         "action", "message"}. A password longer than 50 characters is refused as a whole
-        while a chosen device is Gen1 (as the dialog checks it)."""
+        while a chosen device is Gen1 (as the dialog checks it). username (optional,
+        checked once up front) is the user name for the Gen1 devices that get a password
+        enabled or stored; Gen1 devices whose password is changed keep their stored user
+        name, Gen2+ devices always use "admin"."""
         if mode not in BULK_MODES:
             raise ValueError("Unknown password action")
         if confirm is not True:
@@ -577,6 +617,8 @@ class DeviceSettings(Transfers):
         ids = list(dict.fromkeys(device_ids))
         if len(password) > MAX_GEN1_PASSWORD and any(self.devices[i].get("gen") == 1 for i in ids):
             raise ValueError(GEN1_TOO_LONG)
+        if username is not None:
+            validate_username(username)
         slots = asyncio.Semaphore(int(self.options.get("max_parallel_installs", 5)))
 
         async def one(device_id: str) -> dict[str, Any]:
@@ -586,10 +628,12 @@ class DeviceSettings(Transfers):
                 single, reason = self.bulk_password_step(device_id, mode)
                 if single is None:
                     return {"id": device_id, "name": name, "result": "skipped", "action": None, "message": reason}
+                gen1 = (self.devices[device_id].get("gen") or 1) == 1
                 try:
                     await self.set_device_password(
                         device_id, single, password, confirm=True, acknowledged=single != "store" or None,
                         user=user, keep=keep if single != "store" else True,
+                        username=username if gen1 and single != "change" else None,
                     )
                 except (TimeoutError, ShellyError, aiohttp.ClientError, ValueError, KeyError) as err:
                     message = error_text(err, 300) or type(err).__name__
@@ -616,8 +660,13 @@ class DeviceSettings(Transfers):
         origin: str,
         realm: str | None,
         keep: bool = True,
+        *,
+        username: object = None,
     ) -> dict[str, Any]:
         """Device part of set_device_password (see there); raises on any failure.
+
+        Gen1 user name: store and enable use username (None: "admin"), change keeps
+        the user name of the stored password, so verification and storing use it too.
 
         Gen2+: the device ID of the live /shelly answer replaces the known one (as a
         check does) and is the realm sent to Shelly.SetAuth – a known ID from before a
@@ -634,6 +683,7 @@ class DeviceSettings(Transfers):
         one of both tests signs a request. Nothing is changed on the device by
         "store"."""
         state = await shelly.protection_status(self.session, origin)
+        self._pin_accepted(dev)
         protected = state.enabled
         dev["auth_enabled"] = protected
         live = gen >= 2 and state.device_id is not None and state.same_device(realm, dev.get("mac"))
@@ -643,7 +693,9 @@ class DeviceSettings(Transfers):
         candidate = None
         if mode in ("store", "enable", "change"):
             tested = (state.realm or realm) if mode == "store" and live else realm
-            candidate = self.credentials.candidate(gen, tested, password)
+            if mode == "change":
+                username = current.user if current is not None and gen == 1 else None
+            candidate = self.credentials.candidate(gen, tested, password, username)
         if mode == "store" and candidate is not None:
             if protected is False:
                 raise ShellyError("The device is not password protected – use 'Enable password protection' instead")
@@ -652,10 +704,10 @@ class DeviceSettings(Transfers):
                 # The device may challenge with its device ID after all. Only the
                 # candidate of the challenge realm signs; the other one is refused
                 # locally (DeviceAuth), so this sends no second signed attempt
-                candidate = self.credentials.candidate(gen, realm, password)
+                candidate = self.credentials.candidate(gen, realm, password, username)
                 works = await self._auth_works(dev, candidate)
             if not works:
-                raise AuthError("The Shelly rejected the password")
+                raise AuthError(GEN1_LOGIN_REJECTED if gen == 1 else PASSWORD_REJECTED)
             self.credentials.store(device_id, candidate)
             if gen >= 2 and candidate.realm != realm:
                 log.info(

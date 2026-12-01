@@ -33,7 +33,21 @@ from typing import Any
 
 import aiohttp
 import shelly
-from shelly import BLE_PROXY_SCRIPT, AuthError, DeviceAuth, ShellyError, UnsupportedError, clip, error_text
+from shelly import (
+    BLE_PROXY_SCRIPT,
+    AuthError,
+    CertificateChangedError,
+    CertificateUntrustedError,
+    DeviceAuth,
+    ShellyError,
+    UnsupportedError,
+    clip,
+    error_text,
+)
+
+# Errors that stop a restore at once instead of counting as "no answer": a refused password
+# and a certificate that needs the user's review (the device answers, but must not be trusted)
+STOP_ERRORS = (AuthError, CertificateUntrustedError, CertificateChangedError)
 
 PART_SETTINGS = "settings"
 PART_SCRIPTS = "scripts"
@@ -233,7 +247,7 @@ async def read(target: Target) -> dict[str, Any]:
     try:
         answer = await target.get("/settings/actions")
         actions = answer["actions"] if isinstance(answer.get("actions"), dict) else None
-    except AuthError:
+    except STOP_ERRORS:
         raise
     except ShellyError:  # also: the device has no such endpoint
         actions = None
@@ -684,7 +698,7 @@ async def _write_config(target: Target, rows: list[Row], errors: dict[str, str])
         try:
             restart |= await _set_config(target, component, group)
             continue
-        except AuthError:
+        except STOP_ERRORS:
             raise
         except ShellyError as err:
             if len(group) == 1:
@@ -712,11 +726,11 @@ def _chunks(code: str) -> Iterator[str]:
 @contextlib.contextmanager
 def _noted(errors: dict[str, str], key: str) -> Iterator[None]:
     """Write of one row: a refusal of the device (ShellyError) is noted under the row's
-    key and the restore goes on; an authentication error ends the restore, and any other
-    exception (lost connection, timeout) propagates as well."""
+    key and the restore goes on; an authentication or certificate error (STOP_ERRORS) ends
+    the restore, and any other exception (lost connection, timeout) propagates as well."""
     try:
         yield
-    except AuthError:
+    except STOP_ERRORS:
         raise
     except ShellyError as err:
         errors[key] = error_text(err)
@@ -726,7 +740,7 @@ async def _stop_script(target: Target, script_id: int) -> None:
     """Stop a script before it is written or removed (one that does not run answers with an error)."""
     try:
         await target.rpc("Script.Stop", {"id": script_id})
-    except AuthError:
+    except STOP_ERRORS:
         raise
     except ShellyError:
         pass
@@ -769,7 +783,7 @@ async def _start_scripts(target: Target, backup: dict[str, Any], errors: dict[st
         if current.get("running") is not True:
             try:
                 await target.rpc("Script.Start", {"id": current.get("id")})
-            except AuthError:
+            except STOP_ERRORS:
                 raise
             except ShellyError as err:
                 errors.setdefault(str(script.get("name")), f"Not started: {error_text(err)}")
@@ -834,7 +848,7 @@ async def _write_gen1(target: Target, rows: list[Row], errors: dict[str, str]) -
         try:
             await target.get(endpoint, [pair for _row, pair in group])
             continue
-        except AuthError:
+        except STOP_ERRORS:
             raise
         except ShellyError as err:
             if len(group) == 1:
@@ -870,10 +884,11 @@ async def _write(target: Target, part: str, rows: list[Row], errors: dict[str, s
 
 
 async def _restart(target: Target) -> bool:
-    """Restart the device and wait until it answers again. False if it does not within RESTART_WAIT_S."""
+    """Restart the device and wait until it answers again. False if it does not within RESTART_WAIT_S;
+    a refused password or a certificate that needs a review (STOP_ERRORS) is raised at once."""
     try:
         await shelly.restart(target.session, target.gen, target.origin, target.auth)
-    except AuthError:
+    except STOP_ERRORS:
         raise
     except (TimeoutError, ShellyError, aiohttp.ClientError, OSError):
         return False
@@ -882,6 +897,8 @@ async def _restart(target: Target) -> bool:
     while time.monotonic() < deadline:
         try:
             await shelly.device_get(target.session, target.origin, "/shelly")
+        except STOP_ERRORS:
+            raise
         except (TimeoutError, ShellyError, aiohttp.ClientError, OSError):
             await asyncio.sleep(RESTART_POLL_S)
         else:
@@ -930,7 +947,7 @@ async def restore(
         if PART_SCRIPTS in chosen:
             running = await _start_scripts(target, backup, errors[PART_SCRIPTS])
         after = compare(target.gen, backup, await read(target))
-    except AuthError:
+    except STOP_ERRORS:
         raise
     except (TimeoutError, ShellyError, aiohttp.ClientError, OSError) as err:
         lost = lost or error_text(err) or type(err).__name__

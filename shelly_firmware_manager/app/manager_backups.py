@@ -38,6 +38,7 @@ from manager_core import (
     BLOCK_RESTORING,
     BLOCK_SCANNING,
     BLOCK_SCHEDULE,
+    CERTIFICATE_ERRORS,
     STATUS_ERROR,
     STATUS_INSTALLING,
     Device,
@@ -145,6 +146,7 @@ class Backups(DeviceSettings):
         known = normalize_mac(dev.get("mac"))
         if known is not None and mac != known:
             raise ShellyError("Another device answers at the address – no backup was stored")
+        self._pin_accepted(dev)
         gen = int(info["gen"])
         target = shelly_backup.Target(self.session, gen, dev["origin"], self._auth(device_id, dev))
         data = await shelly_backup.read(target)
@@ -192,6 +194,7 @@ class Backups(DeviceSettings):
             meta.update(id=secrets.token_hex(8), at=int(time.time()), reason=reason, note=note)
             entry = self.backups.add(meta, data)
         except (TimeoutError, ShellyError, aiohttp.ClientError, OSError, KeyError, ValueError) as err:
+            await self._note_certificate(dev, err)  # a certificate that needs a review: keep the presented one
             severity = _failure_severity(err, dev)
             self._backup_failed(dev, reason, note, user, err, _failure_text(err), severity, log_entry)
             raise
@@ -261,7 +264,8 @@ class Backups(DeviceSettings):
     async def backup_before_installation(self, device_id: str, dev: Device, user: str) -> None:
         """The backup right before an update or downgrade is installed (option
         backup_before_install); its ID is kept for the comparison after the update
-        (_before_backups). ShellyError if it fails: nothing is installed then."""
+        (_before_backups). ShellyError if it fails: nothing is installed then (a
+        certificate that needs a review keeps its own error and text)."""
         self._before_backups.pop(device_id, None)
         if not self.backup_before_install:
             return
@@ -273,6 +277,8 @@ class Backups(DeviceSettings):
             )
             if entry is not None and reason == "update":
                 self._before_backups[device_id] = entry["id"]
+        except CERTIFICATE_ERRORS:
+            raise  # the certificate needs a review: its own error and text (nothing was sent)
         except (TimeoutError, ShellyError, aiohttp.ClientError, OSError, KeyError, ValueError) as err:
             raise ShellyError(
                 f"Backup before the installation failed – nothing was installed: {_failure_text(err)}"
@@ -764,6 +770,7 @@ class Backups(DeviceSettings):
             info = await shelly.device_info(self.session, dev["origin"], self._auth_for(device_id))
             if self._other_device(entry, info.get("mac"), info.get("model")) or int(info["gen"]) != entry["gen"]:
                 raise ShellyError("Another device answers at the address – nothing was restored")
+            self._pin_accepted(dev)
             _meta, data = self.backups.load(job["backup"])
             try:
                 safety = await self._backup(device_id, dev, "restore", user=user, spare=job["backup"])
@@ -776,6 +783,7 @@ class Backups(DeviceSettings):
             job["result"] = result
             self._log_restore(dev, entry, job, result)
         except (TimeoutError, ShellyError, aiohttp.ClientError, OSError, KeyError, ValueError) as err:
+            await self._note_certificate(dev, err)  # a certificate that needs a review: keep the presented one
             self._restore_failed(dev, entry, job, _failure_text(err))
         except Exception as err:
             # An error no code path expects must not leave the device "restoring"

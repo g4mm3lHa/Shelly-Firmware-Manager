@@ -1,7 +1,12 @@
 """Routes of the Devices tab: checks, installations (also scheduled and downgrades),
 device settings, restart, passwords (single and several devices), ignore, reload,
-remove from list, the diagnosis of a device that did not answer ("Try again"), the text
+remove from list, the diagnosis of a device that did not answer ("Try again"), the
+certificate of a device reached over HTTPS (read it, trust it, trust several), the text
 for a bug ticket and hiding the card "Getting started".
+
+A certificate is trusted only with confirm and the SHA-256 the user reviewed (the
+manager reads the certificate again and refuses another one); a changed certificate and
+"Trust all" also need acknowledged.
 
 An installation is bound to the SHA-256 shown to the user and needs the confirmation
 flags (confirm; a downgrade or a store fallback also acknowledged; a beta version
@@ -36,6 +41,49 @@ class DeviceRoutes(Handlers):
         device_id = self.device_id_from(request)
         await json_body(request)  # no parameters, but the JSON/CSRF rules apply
         return web.json_response(await guarded(self.mgr.probe_device(device_id)))
+
+    async def certificate_probe(self, request: web.Request) -> web.StreamResponse:
+        """Read the certificate the device presents now (read only, for the review
+        dialogs); answers the certificate view with it. A changed certificate that is the
+        trusted one again: the device is checked in the background if nothing blocks it
+        (so its status clears)."""
+        device_id = self.device_id_from(request)
+        await json_body(request)  # no parameters, but the JSON/CSRF rules apply
+        cert, restored = await guarded(self.mgr.probe_certificate(device_id))
+        if restored:
+            self.check_if_free(device_id, user_from(request.headers))
+        return web.json_response(cert)
+
+    async def certificate_trust(self, request: web.Request) -> web.StreamResponse:
+        """Trust the certificate of a device: {"confirm": true, "sha256": the reviewed
+        SHA-256 (64 hex), "acknowledged": true for a changed certificate}. Afterwards the
+        device is checked in the background if nothing blocks it. Answers the certificate
+        view."""
+        device_id = self.device_id_from(request)
+        body = await confirmed_body(request)
+        sha = body.get("sha256")
+        acknowledged = body.get("acknowledged", False)
+        if not isinstance(sha, str) or not SHA_RE.fullmatch(sha) or not isinstance(acknowledged, bool):
+            raise unconfirmed()
+        user = user_from(request.headers)
+        cert = await guarded(self.mgr.trust_certificate(device_id, sha, acknowledged=acknowledged, user=user))
+        self.check_if_free(device_id, user)
+        return web.json_response(cert)
+
+    async def certificates_trust(self, request: web.Request) -> web.StreamResponse:
+        """"Trust all": {"confirm": true, "acknowledged": true, "devices": [{"id",
+        "sha256"}, …]} – devices whose certificate is not trusted yet, each trusted on its
+        own and then checked in the background if nothing blocks it. Answers
+        {"results": [{"id", "name", "result": ok|error|skipped, "message"}]}."""
+        body = await confirmed_body(request)
+        if body.get("acknowledged") is not True:
+            raise unconfirmed()
+        user = user_from(request.headers)
+        results = await guarded(self.mgr.trust_certificates(body.get("devices"), user=user))
+        for result in results:
+            if result["result"] == "ok":
+                self.check_if_free(result["id"], user)
+        return web.json_response({"results": results})
 
     async def report(self, request: web.Request) -> web.StreamResponse:
         """Text of "Details for a bug ticket" (names and addresses masked, no passwords)."""
@@ -81,6 +129,16 @@ class DeviceRoutes(Handlers):
         cannot start now)."""
         translated(lambda: self.mgr.reserve_check("device", device_id), bad=())  # synchronous: no double start
         self.run_device_check(device_id, user)
+
+    def check_if_free(self, device_id: str, user: str) -> bool:
+        """Start the check of one device in the background if nothing blocks it now
+        (reserve_check); False if it was not started."""
+        try:
+            self.mgr.reserve_check("device", device_id)
+        except (ShellyError, ValueError):  # busy, or the device left the list meanwhile
+            return False
+        self.run_device_check(device_id, user)
+        return True
 
     def run_device_check(self, device_id: str, user: str) -> None:
         """Run the reserved check of one device in the background."""
@@ -178,7 +236,8 @@ class DeviceRoutes(Handlers):
         return web.json_response(await guarded(self.mgr.refresh_settings(device_id)))
 
     async def password_state(self, request: web.Request) -> web.StreamResponse:
-        """Read the password protection live from the Shelly before the password dialog."""
+        """Read the password protection live from the Shelly before the password dialog
+        ({protected, password_set}, for Gen1 also the stored user name as username)."""
         device_id = self.device_id_from(request)
         return web.json_response(await guarded(self.mgr.read_protection(device_id)))
 
@@ -203,16 +262,18 @@ class DeviceRoutes(Handlers):
         """Password dialog actions (mode: store | enable | change | remove | forget).
 
         The confirmation flags are checked again by the manager; keep=false
-        (enable/change) verifies the new password without storing it. The password is
-        never returned – the answer only carries the device's protection status
+        (enable/change) verifies the new password without storing it; username is the
+        optional Gen1 user name of store/enable (validated by the manager). The password
+        is never returned – the answer only carries the device's protection status
         and whether credentials are stored."""
         device_id = self.device_id_from(request)
         body = await json_body(request)
-        mode, password = body.get("mode"), body.get("password")
+        mode, password, username = body.get("mode"), body.get("password"), body.get("username")
         keep = body.get("keep", True)   # enable/change: store the new password in this app
         if (
             not isinstance(mode, str)
             or (password is not None and not isinstance(password, str))
+            or (username is not None and not isinstance(username, str))
             or not isinstance(keep, bool)
         ):
             raise web.HTTPBadRequest(text="Invalid password request")
@@ -225,6 +286,7 @@ class DeviceRoutes(Handlers):
                 acknowledged=body.get("acknowledged"),
                 user=user_from(request.headers),
                 keep=keep,
+                username=username,
             )
         )
         return web.json_response(
@@ -233,16 +295,22 @@ class DeviceRoutes(Handlers):
 
     async def devices_passwords(self, request: web.Request) -> web.StreamResponse:
         """Password action for several devices (mode: store | set), each device on
-        its own; returns the result per device. The password is never returned."""
+        its own; returns the result per device. username is the optional user name of the
+        Gen1 devices. The password is never returned."""
         body = await json_body(request)
-        password = body.get("password")
+        password, username = body.get("password"), body.get("username")
         keep = body.get("keep", True)
-        if (password is not None and not isinstance(password, str)) or not isinstance(keep, bool):
+        if (
+            (password is not None and not isinstance(password, str))
+            or (username is not None and not isinstance(username, str))
+            or not isinstance(keep, bool)
+        ):
             raise web.HTTPBadRequest(text="Invalid password request")
         results = await guarded(
             self.mgr.set_passwords(
                 str(body.get("mode")), body.get("devices"), password, confirm=body.get("confirm"),
                 acknowledged=body.get("acknowledged"), user=user_from(request.headers), keep=keep,
+                username=username,
             )
         )
         return web.json_response({"results": results})
