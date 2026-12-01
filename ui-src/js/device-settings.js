@@ -1,8 +1,8 @@
 // Dialogs for the settings of a single Shelly: name, NTP, power-on action, eco mode, switches,
 // websocket debug log, password, restart; passwords of several devices in one step.
 import {
-  api, box, checkbox, closeModal, collator, confirmDialog, devUrl, el, field, formError, gateButton, guarded, icon, input,
-  message, messageBody, modal, modalOpen, radio, section, t, tn, ui, valueList, warnBox, webUrl,
+  api, box, bulkResults, checkbox, closeModal, collator, confirmDialog, devUrl, el, externalLink, field, formError, gateButton, guarded, icon, input,
+  message, messageBody, modal, radio, readFirst, reading, section, selectList, t, table, tn, ui, valueList, warnBox, webUrl,
 } from "./core.js";
 import {load} from "./main.js";
 
@@ -36,20 +36,11 @@ export function featureStrip(iconName, label, tone, pill) {
 /** Strip of an on/off switch; onTone = colour while it is on (action column colours). */
 const switchStrip = (iconName, label, on, onTone) => featureStrip(iconName, label, on ? onTone : "off", on ? t("On") : t("Off"));
 
-/** Show the reading dialog; returns a test whether it is still open (a dialog closed or
- *  replaced meanwhile must not reopen when the answer arrives). */
-function reading(title) {
-  const wait = el("p", t("Reading current values from the Shelly …"), "hint");
-  modal(title, [wait], [{text: t("Cancel")}]);
-  return () => wait.isConnected && modalOpen();
-}
+const READING = t("Reading current values from the Shelly …");
 /** Read the live settings, then continue with next(live); errors are shown. */
 async function withLive(d, title, next) {
-  const open = reading(title);
-  let live;
-  try { live = await api(`${devUrl(d)}/settings/refresh`, {}); }
-  catch (e) { if (open()) message(title, e.message, "error"); return; }
-  if (open()) next(live);
+  const live = await readFirst(title, READING, () => api(`${devUrl(d)}/settings/refresh`, {}));
+  if (live) next(live);
 }
 /** Send changes; quiet = close the dialog on success unless a restart is required.
  *  error: the formError of the form the changes come from (the error stays there). */
@@ -97,51 +88,61 @@ export function editAop(d) {
   const title = `${t("Power-on action")} – ${d.name}`;
   withLive(d, title, live => {
     if (!live.outputs.length) { message(title, t("This device has no outputs with a power-on action.")); return; }
-    const table = el("table", null, "aop-table"), h = el("tr"), selects = [];
-    for (const c of [t("Output"), t("Action on power on")]) h.append(el("th", c));
-    table.append(box("thead", null, h));
-    for (const o of live.outputs) {
-      const sel = el("select"); sel.setAttribute("aria-label", o.name);
-      for (const v of o.options) { const opt = el("option", aopLabel(v)); opt.value = v; opt.selected = v === o.aop; sel.append(opt); }
-      selects.push([o, sel]);
-      table.append(box("tr", null, el("td", o.name === o.key ? o.key : `${o.name} (${o.key})`), box("td", null, sel)));
-    }
+    const selects = live.outputs.map(o => {
+      const sel = selectList(o.options.map(v => [v, aopLabel(v)]), o.aop); sel.setAttribute("aria-label", o.name);
+      return [o, sel];
+    });
+    const rows = selects.map(([o, sel]) => box("tr", null, el("td", o.name === o.key ? o.key : `${o.name} (${o.key})`), box("td", null, sel)));
     const strip = featureStrip("aop", t("Power-on action"), aopTone(live.outputs), aopSummary(live.outputs)), error = formError();
-    modal(title, [strip, table, error.line], [{text: t("Cancel")}, {text: t("Save"), kind: "primary", action: () => {
+    modal(title, [strip, table("aop-table", [t("Output"), t("Action on power on")], rows), error.line],
+      [{text: t("Cancel")}, {text: t("Save"), kind: "primary", action: () => {
       const changed = selects.filter(([o, sel]) => sel.value !== o.aop);
       if (!changed.length) { message(title, t("Nothing changed.")); return; }
       saveSettings(d, title, {aop: Object.fromEntries(changed.map(([o, sel]) => [o.key, sel.value]))}, true, error);
     }}]);
   });
 }
-/** Eco mode: one confirmation; the button names the action ("Turn on" / "Turn off"). */
-export function editEco(d) {
-  const title = `${t("Eco mode")} – ${d.name}`;
-  withLive(d, title, live => {
-    if (typeof live.eco !== "boolean") { message(title, t("This device does not report an eco mode.")); return; }
-    const target = !live.eco, word = target ? t("Turn on") : t("Turn off");
-    modal(title, [switchStrip("eco", t("Eco mode"), live.eco, "good"),
-      el("p", t("The Shelly may restart to apply the change."), "hint")],
-    [{text: t("Cancel")}, {text: word, kind: "primary", action: () => saveSettings(d, title, {eco: target}, true)}]);
-  });
-}
-/** Bluetooth: only the on/off switch, no further configuration. [label, colour while on] */
-const SWITCHES = {ble: [t("Bluetooth"), "good"]};
 // Bluetooth while Home Assistant runs its proxy script on the Shelly: Home Assistant turns
 // Bluetooth on again unless its scanner mode is disabled in the Shelly integration
 const BLE_PROXY = t("Home Assistant uses this Shelly as a Bluetooth proxy (its script “aioshelly_ble_integration” is running).") + " " +
   t("If you turn Bluetooth off here, Home Assistant turns it on again. To switch it off for good, first set “Bluetooth scanner mode” to “Disabled” in the options of this device in the Shelly integration.");
 const CLOUD_TEXT = t("Only the cloud switch is changed. With the cloud off, the Shelly app and other Shelly cloud services no longer reach this device from outside your network. Home Assistant and this app keep working locally.");
-/** Shelly cloud: state strip (yellow while on), the connection, one confirmation. */
-export function editCloud(d) {
-  const title = `${t("Cloud")} – ${d.name}`;
+// Websocket debug log (Gen2+): the device streams its debug log over a websocket,
+// shown live on the Diagnostics page of its web UI. Below firmware 1.0.0 the stream
+// is not protected by the device password (Shelly API documentation).
+const DEBUG_TEXT = t("The Shelly streams its debug log over a websocket; the Diagnostics page of the Shelly web UI shows it live. Turn it off afterwards: the log may contain network and configuration details, and streaming uses device resources.");
+const DEBUG_UNPROTECTED = t("Firmware below 1.0.0: the debug stream is not protected by the device password.");
+/** Major version below 1 ("0.14.1") – the unprotected debug stream. */
+const belowOne = v => /^0\./.test(String(v || ""));
+/** On/off switches of a device, by the key of the setting: label, icon, colour while on (action column colours), the
+ *  text when the device does not report the switch, and extra(live, d): the content below the status strip. */
+const SWITCHES = {
+  eco: {label: t("Eco mode"), icon: "eco", onTone: "good", missing: t("This device does not report an eco mode."),
+    extra: () => [el("p", t("The Shelly may restart to apply the change."), "hint")]},
+  // Bluetooth: only the on/off switch, no further configuration
+  ble: {label: t("Bluetooth"), icon: "ble", onTone: "good", missing: t("This device does not offer a Bluetooth switch."),
+    extra: live => [el("p", t("Only the global Bluetooth switch is changed."), "hint"),
+      live.ble === true && live.ble_proxy ? el("div", BLE_PROXY, "warnbox") : null]},
+  // Shelly cloud: yellow while on, with its connection
+  cloud: {label: t("Cloud"), icon: "cloud", onTone: "warn", missing: t("This device does not offer a cloud switch."),
+    extra: live => [valueList([[t("Connection"),
+      live.cloud ? (live.cloud_connected ? t("Connected to the Shelly cloud") : t("Not connected at the moment")) : null]]),
+      el("p", CLOUD_TEXT, "hint")]},
+  // Websocket debug log: the Diagnostics page of the device web UI (Gen2+: /#/diagnostics) in a new tab
+  debug_ws: {label: t("Websocket debug log"), icon: "bug", onTone: "warn", missing: t("This device does not offer a websocket debug log."),
+    extra: (live, d) => [el("p", DEBUG_TEXT, "hint"),
+      webUrl(d) ? box("p", null, externalLink(t("Open Diagnostics in the Shelly web UI ↗"), webUrl(d) + "#/diagnostics")) : null,
+      belowOne(d.version) ? el("div", DEBUG_UNPROTECTED, "warnbox") : null]},
+};
+/** Turn a switch of SWITCHES on or off: status strip, its texts, one confirmation; the button names the action
+ *  ("Turn on" / "Turn off"). */
+export function editSwitch(d, key) {
+  const {label, icon: iconName, onTone, missing, extra} = SWITCHES[key], title = `${label} – ${d.name}`;
   withLive(d, title, live => {
-    if (typeof live.cloud !== "boolean") { message(title, t("This device does not offer a cloud switch.")); return; }
-    const target = !live.cloud, word = target ? t("Turn on") : t("Turn off");
-    modal(title, [switchStrip("cloud", t("Cloud"), live.cloud, "warn"),
-      valueList([[t("Connection"), live.cloud ? (live.cloud_connected ? t("Connected to the Shelly cloud") : t("Not connected at the moment")) : null]]),
-      el("p", CLOUD_TEXT, "hint")],
-    [{text: t("Cancel")}, {text: word, kind: "primary", action: () => saveSettings(d, title, {cloud: target}, true)}]);
+    if (typeof live[key] !== "boolean") { message(title, missing); return; }
+    const target = !live[key];
+    modal(title, [switchStrip(iconName, label, live[key], onTone), ...extra(live, d)].filter(Boolean),
+      [{text: t("Cancel")}, {text: target ? t("Turn on") : t("Turn off"), kind: "primary", action: () => saveSettings(d, title, {[key]: target}, true)}]);
   });
 }
 // Access point form (Gen2+): on/off, network name, protection and range extender in one
@@ -222,39 +223,6 @@ export function editAccessPoint(d) {
       enable, password, accept, ...radios.map(([r]) => r));
   });
 }
-export function editSwitch(d, key) {
-  const [label, onTone] = SWITCHES[key], title = `${label} – ${d.name}`;
-  withLive(d, title, live => {
-    if (typeof live[key] !== "boolean") { message(title, t("This device does not offer a Bluetooth switch.")); return; }
-    const target = !live[key], word = target ? t("Turn on") : t("Turn off");
-    modal(title, [switchStrip(key, label, live[key], onTone),
-      el("p", t("Only the global Bluetooth switch is changed."), "hint"),
-      key === "ble" && live.ble === true && live.ble_proxy ? el("div", BLE_PROXY, "warnbox") : null].filter(Boolean),
-    [{text: t("Cancel")}, {text: word, kind: "primary", action: () => saveSettings(d, title, {[key]: target}, true)}]);
-  });
-}
-// Websocket debug log (Gen2+): the device streams its debug log over a websocket,
-// shown live on the Diagnostics page of its web UI. Below firmware 1.0.0 the stream
-// is not protected by the device password (Shelly API documentation).
-const DEBUG_TEXT = t("The Shelly streams its debug log over a websocket; the Diagnostics page of the Shelly web UI shows it live. Turn it off afterwards: the log may contain network and configuration details, and streaming uses device resources.");
-const DEBUG_UNPROTECTED = t("Firmware below 1.0.0: the debug stream is not protected by the device password.");
-/** Major version below 1 ("0.14.1") – the unprotected debug stream. */
-const belowOne = v => /^0\./.test(String(v || ""));
-export function editDebug(d) {
-  const label = t("Websocket debug log"), title = `${label} – ${d.name}`;
-  withLive(d, title, live => {
-    if (typeof live.debug_ws !== "boolean") { message(title, t("This device does not offer a websocket debug log.")); return; }
-    const target = !live.debug_ws, word = target ? t("Turn on") : t("Turn off"), content = [switchStrip("bug", label, live.debug_ws, "warn"),
-      el("p", DEBUG_TEXT, "hint")];
-    const url = webUrl(d);
-    if (url) {   // Diagnostics page of the device web UI (Gen2+: /#/diagnostics), new tab
-      const a = el("a", t("Open Diagnostics in the Shelly web UI ↗")); a.href = url + "#/diagnostics"; a.target = "_blank";
-      a.rel = "noopener noreferrer"; content.push(box("p", null, a));
-    }
-    if (belowOne(d.version)) content.push(el("div", DEBUG_UNPROTECTED, "warnbox"));
-    modal(title, content, [{text: t("Cancel")}, {text: word, kind: "primary", action: () => saveSettings(d, title, {debug_ws: target}, true)}]);
-  });
-}
 /** Restart: one confirmation (not logged); the row then shows the restart. */
 export function restartDevice(d) {
   const title = `${t("Restart")} – ${d.name}`;
@@ -306,7 +274,7 @@ function passwordModes(d) {
  *  forgettable: the dialog then offers "forget" only, with the reason of the failed read. */
 export async function editPassword(d) {
   const title = `${t("Device password")} – ${d.name}`;
-  const open = reading(title);
+  const open = reading(title, READING);
   let live;
   try { live = await api(`${devUrl(d)}/password/state`, {}); }
   catch (e) {
@@ -329,8 +297,10 @@ function passwordDialog(d, title, unread) {
   const [keep, keepLabel] = checkbox(t("Store in this app"), true, "sub-check");
   const storedText = d.gen === 1 ? t("Gen1: the password is stored in plain text in the app's private storage (needed for Basic Auth); 1–50 characters.") :
     t("Gen2+: only a SHA-256 hash bound to this device is stored.");
+  // The chosen mode: only the radio group counts (the tick "Store in this app" sits inside it)
+  const modeInput = () => radios.querySelector("input[name=pw-mode]:checked");
   const update = () => {
-    const input = radios.querySelector("input:checked"), mode = input.value, m = PASSWORD_MODES[mode];
+    const input = modeInput(), mode = input.value, m = PASSWORD_MODES[mode];
     hint.textContent = mode === "enable" && d.gen === 1 ? t("Sets a user name and a password on the device.") : m.hint;
     pwField.hidden = !m.input; pw2Field.hidden = !m.repeat;
     // The name field replaces the user in the label; change keeps the stored name
@@ -361,7 +331,7 @@ function passwordDialog(d, title, unread) {
     unread ? warnBox([t("The protection could not be read ({error}): only the password stored in this app can be deleted.", {error: unread})]) : null,
     radios, hint, userField, pwField, pw2Field, storage, error.line].filter(Boolean),
   [{text: t("Cancel")}, {text: t("Continue"), kind: "primary", action: () => {
-    const mode = radios.querySelector("input:checked").value, m = PASSWORD_MODES[mode], password = pw.value;
+    const mode = modeInput().value, m = PASSWORD_MODES[mode], password = pw.value;
     if (m.input && !password) { error.show(t("No password entered.")); return; }
     if (m.repeat && password !== pw2.value) { error.show(t("The passwords do not match.")); return; }
     const username = userField.hidden ? undefined : user.value;
@@ -416,7 +386,7 @@ export function bulkPasswords() {
   const userHint = el("p", t("Gen1 devices whose password is changed keep their user name; Gen2+ devices always use “admin”."), "hint");
   const [keep, keepLabel] = checkbox(t("Store in this app"), true);
   let boxes = [];
-  const mode = () => modes.querySelector("input:checked").value;
+  const mode = () => modes.querySelector("input[name=bulk-mode]:checked").value;
   const chosen = () => boxes.filter(([cb]) => cb.checked).map(([, d]) => d);
   const update = () => {
     const set = mode() === "set", n = chosen().length, gen1 = chosen().some(d => d.gen === 1);
@@ -491,17 +461,12 @@ function bulkConfirm(mode, picked, password, keep, username) {
       bulkResult(mode, r.results, keep);
     }});
 }
-const BULK_ICONS = {ok: ["check", "msg-success"], error: ["close", "msg-error"], skipped: ["alert", "msg-warning"]};
 /** Result per device: green check, red X, yellow "!" (skipped). */
 function bulkResult(mode, results, keep) {
-  const count = k => results.filter(r => r.result === k).length;
   const text = r => r.result === "ok" ? (PASSWORD_DONE[r.action] || t("Done.")) + (keep || r.action === "store" ? "" : " " + t("Not stored in this app.")) :
     r.result === "skipped" ? t("Skipped: {reason}", {reason: r.message}) : t("{error} – nothing changed", {error: r.message});
-  const done = count("ok") > 0 && mode === "set";
-  modal(`${BULK_TITLE} – ${t("result")}`, [
-    el("p", t("{done} done · {failed} failed · {skipped} skipped", {done: count("ok"), failed: count("error"), skipped: count("skipped")}), "hint"),
-    box("div", "bulk-res", ...results.map(r => box("div", "bulk-res-row " + BULK_ICONS[r.result][1],
-      box("span", "msg-icon sm", icon(BULK_ICONS[r.result][0])), box("span", "bulk-dev", el("span", r.name, "name"), el("span", text(r), "sub"))))),
+  const done = mode === "set" && results.some(r => r.result === "ok");
+  modal(`${BULK_TITLE} – ${t("result")}`, [...bulkResults(results, text),
     done ? el("div", t("Also enter the new password for these devices in the Home Assistant Shelly integration."), "warnbox") : null].filter(Boolean),
   [{text: t("Close"), kind: "primary"}], "lock");
 }

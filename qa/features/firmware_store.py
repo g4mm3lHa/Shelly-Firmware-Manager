@@ -9,6 +9,7 @@ from features.devices import (
     _battery,
     _certificates,
     _device_list,
+    _download_line,
     _install_steps,
     _keep_listed,
     _layout,
@@ -49,7 +50,7 @@ def firmware_store(browser, out):
             ctx.close()
         ctx, page, f, errors = open_page(browser, FEATURES, width, scheme, embedded, ignore=("/upload/confirm", "/password/state"))
 
-        c = SimpleNamespace(case=case, f=f, page=page, out=out, width=width, index=index, last=last)
+        c = SimpleNamespace(case=case, f=f, page=page, out=out, width=width, index=index, last=last, errors=errors)
         _device_list(c)
         _security_strip(c)
         _layout(c)
@@ -60,6 +61,7 @@ def firmware_store(browser, out):
         _sections(c)
         _certificates(c)
         _install_steps(c)
+        _download_line(c)
         _next_steps(c)
         _downgrade(c)
         rows = _firmware_tab(c)

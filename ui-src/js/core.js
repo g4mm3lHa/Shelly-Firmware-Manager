@@ -140,11 +140,13 @@ export function el(tag, text, cls) { const e = document.createElement(tag); if (
 /** Element with children. */
 export function box(tag, cls, ...children) { const e = el(tag, null, cls); e.append(...children.filter(c => c != null)); return e; }
 export const pad = n => String(n).padStart(2, "0");
+/** YYYY-MM-DD of a date in local time. */
+export const isoDay = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 /** YYYY-MM-DD HH:MM in local time. */
 export function fmt(ts) {
   if (!ts) return t("never");   // every time without a value; other empty values show "–"
   const d = new Date(ts * 1000);
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  return `${isoDay(d)} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 export const mb = n => (n / 1048576).toFixed(1) + " MB";
 export const devUrl = d => `api/devices/${encodeURIComponent(d.id)}`;
@@ -219,7 +221,7 @@ export function icon(name) {
 }
 /** Round icon button with accessible label; the label is its tooltip. */
 export function iconButton(name, label, onclick, cls) {
-  const b = el("button", null, "icon" + (cls ? " " + cls : "")); setTip(b, label); b.setAttribute("aria-label", label);
+  const b = el("button", null, "icon" + (cls ? " " + cls : "")); labelTip(b, label);
   b.append(icon(name)); if (onclick) b.onclick = onclick; return b;
 }
 /** Settings kept per end device (browser storage); null if missing or unreadable. */
@@ -297,7 +299,7 @@ export function sortControl(fields, onChange) {
     for (const b of byDir) b.setAttribute("aria-checked", String(b.dataset.value === value[1]));
     const field = (fields.find(f => f[0] === value[0]) || fields[0])[1];
     const text = t("Sort: {field} · {direction}", {field, direction: value[1] === "desc" ? t("Descending") : t("Ascending")});
-    setTip(tool.button, text); tool.button.setAttribute("aria-label", text);
+    labelTip(tool.button, text);
   };
   set(current);
   return {node: tool.node, set};
@@ -326,15 +328,15 @@ export function filterControl(items, onChange) {
     const label = (items.find(i => i[0] === current) || items[0])[1];
     tool.button.classList.toggle("has-value", current !== items[0][0]);
     const text = t("Filter: {label}", {label});
-    setTip(tool.button, text); tool.button.setAttribute("aria-label", text);
+    labelTip(tool.button, text);
   };
   return {node: tool.node, set};
 }
-/** <details> whose open state survives re-rendering. */
+/** <details> whose open state survives re-rendering; summary: a text or a list of nodes. */
 export function keptDetails(key, summary, content) {
   const d = el("details"); d.open = openDetails.has(key);
   d.ontoggle = () => { d.open ? openDetails.add(key) : openDetails.delete(key); };
-  d.append(el("summary", summary), content); return d;
+  d.append(Array.isArray(summary) ? box("summary", null, ...summary) : el("summary", summary), content); return d;
 }
 /** Copy text to the clipboard. True if copied.
  *  The Clipboard API is missing or refused outside a secure context (e.g. Home
@@ -400,6 +402,8 @@ export function setTip(node, text) {
   node.dataset.tip = text || "";
   if (!tipped.has(node)) { tipped.add(node); attachTip(node, () => node.dataset.tip); }
 }
+/** Tooltip and accessible name of a control without a visible label (both the same text). */
+export function labelTip(node, text) { setTip(node, text); node.setAttribute("aria-label", text); }
 // Touch: a tap elsewhere and scrolling hide the tooltip. A tap on a disabled button
 // shows its tooltip (the reason why it is disabled): it has no action and receives no
 // click, but pointer events.
@@ -571,6 +575,61 @@ export const modelGen = d => [d.model, d.gen ? `Gen ${d.gen}` : null].filter(Boo
 export const searchText = input => input.value.trim().toLowerCase();
 /** True if the search text q is empty or part of one of the values. */
 export const matches = (q, values) => !q || values.some(v => String(v || "").toLowerCase().includes(q));
+/** Link that opens in a new tab without access to this page (the Shelly web UI). */
+export function externalLink(text, href, cls) {
+  const a = el("a", text, cls); a.href = href; a.target = "_blank"; a.rel = "noopener noreferrer"; return a;
+}
+/** Drop-down list of the options [[value, text]]; the one with value is selected. */
+export function selectList(options, value) {
+  const select = el("select");
+  for (const [v, text] of options) { const o = el("option", text); o.value = v; o.selected = v === value; select.append(o); }
+  return select;
+}
+/** Table with a head row: the texts heads, then the rows (<tr> nodes); cls: class of the table. */
+export const table = (cls, heads, rows) => box("table", cls, box("thead", null, box("tr", null, ...heads.map(h => el("th", h)))),
+  box("tbody", null, ...rows));
+/** Table of differences (backups, comparison after an update): rows of cells, the first one the setting, the last one
+ *  in the class last (highlighted as a new value by default, "muted" for values that no longer apply). */
+export const diffTable = (heads, rows, last = "bk-new") => table("bk-diff", heads,
+  rows.map(row => box("tr", null, ...row.map((v, i) => el("td", v, i === 0 ? "bk-key" : i === row.length - 1 ? last : "")))));
+/** Head line of a card: the title, then extras (tags, a hint, a spacer and buttons). */
+export const cardHead = (title, ...extra) => box("div", "card-head", el("h2", title), ...extra);
+/** Card with a head line of the title (null: none) and the children; cls: further classes. */
+export const card = (cls, title, ...children) => box("div", cls ? "card " + cls : "card", title == null ? null : cardHead(title), ...children);
+/** Line of a list without entries ("No … yet"); emptyCard: a card holding only that line. */
+export const empty = text => el("div", text, "empty");
+export const emptyCard = text => card(null, null, empty(text));
+/** Reload the state once the request is done; its error is shown in a message with title. */
+export const reloadAfter = (request, title) => request.then(() => load(true)).catch(e => message(title, e.message, "error"));
+/** Show the reading dialog (text: what is read from the Shelly); returns a test whether it is still open (a dialog
+ *  closed or replaced meanwhile must not reopen when the answer arrives). */
+export function reading(title, text, titleIcon) {
+  const wait = el("p", text, "hint");
+  modal(title, [wait], [{text: t("Cancel")}], titleIcon);
+  return () => wait.isConnected && modalOpen();
+}
+/** The reading dialog while request() runs. Resolves to the answer, or to undefined when the request failed (the
+ *  error replaces the dialog) or the dialog was closed or replaced meanwhile. */
+export async function readFirst(title, text, request, titleIcon) {
+  const open = reading(title, text, titleIcon);
+  try {
+    const answer = await request();
+    return open() ? answer : undefined;
+  } catch (e) {
+    if (open()) message(title, e.message, "error", titleIcon);
+    return undefined;
+  }
+}
+// Result per device of a step over several devices: icon and tone
+const RESULT_ICONS = {ok: ["check", "msg-success"], error: ["close", "msg-error"], skipped: ["alert", "msg-warning"]};
+/** Result of a step over several devices (passwords, certificates): the counts, then per device a green check, a red X
+ *  or a yellow "!" (skipped) with its name and text(r). */
+export function bulkResults(results, text) {
+  const count = k => results.filter(r => r.result === k).length;
+  return [el("p", t("{done} done · {failed} failed · {skipped} skipped", {done: count("ok"), failed: count("error"), skipped: count("skipped")}), "hint"),
+    box("div", "bulk-res", ...results.map(r => box("div", "bulk-res-row " + RESULT_ICONS[r.result][1],
+      box("span", "msg-icon sm", icon(RESULT_ICONS[r.result][0])), box("span", "bulk-dev", el("span", r.name, "name"), el("span", text(r), "sub")))))];
+}
 /** Cell of a grid row; on phones a labelled line of the tile (data-label). */
 export function cell(cls, label, ...nodes) { const c = box("div", cls, ...nodes); if (label) c.dataset.label = label; return c; }
 /** Input element of a type with properties (value, checked, placeholder, maxLength …). */

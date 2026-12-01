@@ -21,6 +21,7 @@ export default {
   "1 setting no longer exists in this firmware.": "1 definição já não existe neste firmware.",
   "1 Shelly found": "1 Shelly encontrado",
   "1 Shelly needs its certificate trusted": "1 Shelly aguarda que confie no seu certificado",
+  "1 Shelly no longer answers over HTTPS": "1 Shelly já não responde por HTTPS",
   "1 Shelly only accepts HTTPS and has no trusted certificate yet.": "1 Shelly só aceita HTTPS e ainda não tem um certificado de confiança.",
   "1 update": "1 atualização",
   "1 value differs from before the update.": "1 valor difere do que era antes da atualização.",
@@ -40,6 +41,7 @@ export default {
   "A password action is running on this Shelly – please try again afterwards": "Está em curso uma ação de palavra-passe neste Shelly – tente novamente depois",
   "A Shelly fetches a test address from the download server of this app. This shows before the first installation whether the address, the port and the firewall are right. Nothing is changed or installed on the device.": "Um Shelly obtém um endereço de teste no servidor de transferências desta app. Assim vê-se antes da primeira instalação se o endereço, a porta e a firewall estão certos. Nada é alterado nem instalado no dispositivo.",
   "A Shelly fetches a test address. This shows before the first installation whether the address, the port and the firewall are right.": "Um Shelly obtém um endereço de teste. Assim vê-se antes da primeira instalação se o endereço, a porta e a firewall estão certos.",
+  "A Shelly loaded from the server on {date}.": "Um Shelly descarregou do servidor em {date}.",
   "A Shelly that Home Assistant does not know cannot be listed – add it to the Shelly integration first. ": "Um Shelly que o Home Assistant não conhece não pode ser listado – adicione-o primeiro à integração Shelly. ",
   "A stored version is offered without the answer of the Shelly update server – check the device again first": "Uma versão guardada é oferecida sem resposta do servidor de atualizações da Shelly – verifique primeiro o dispositivo novamente",
   "Access point": "Ponto de acesso",
@@ -87,6 +89,7 @@ export default {
   "and choose “Changelog” next to the version.": "e escolha “Changelog” junto à versão.",
   "and {n} more": "e mais {n}",
   "Another device": "Outro dispositivo",
+  "Another Shelly loaded from the server on {date}.": "Outro Shelly descarregou do servidor em {date}.",
   "Another web server answered at {url} (HTTP {status}) – check the IP address and the port": "Outro servidor web respondeu em {url} (HTTP {status}) – verifique o endereço IP e a porta",
   "answers · {s} s": "responde · {s} s",
   "Anyone within Wi-Fi range can connect to this Shelly and – without a device password – change its settings.": "Qualquer pessoa ao alcance do Wi-Fi pode ligar-se a este Shelly e – sem palavra-passe do dispositivo – alterar as suas definições.",
@@ -120,6 +123,10 @@ export default {
   "Available": "Disponível",
   "Available: {version}": "Disponível: {version}",
   "Back": "Voltar",
+  "Back to HTTP": "Voltar a HTTP",
+  "Back to HTTP drops the trusted certificate; the app then reaches the Shelly over HTTP and checks it.":
+    "Voltar a HTTP descarta o certificado de confiança; a app passa a aceder ao Shelly por HTTP e verifica-o.",
+  "Back to HTTP?": "Voltar a HTTP?",
   "Back up 1 device": "Fazer cópia de segurança de 1 dispositivo",
   "Back up before every installation": "Fazer cópia de segurança antes de cada instalação",
   "Back up now": "Fazer cópia de segurança agora",
@@ -362,6 +369,8 @@ export default {
   "Everything is set up. Updates are installed only after your approval.": "Está tudo configurado. As atualizações só são instaladas após a sua aprovação.",
   "Expected after a factory reset or a certificate upload on the Shelly. If you did neither, someone may be tampering with your network: do not trust it.":
     "Esperado após uma reposição de fábrica ou o carregamento de um certificado no Shelly. Se não fez nenhuma das duas coisas, alguém pode estar a manipular a sua rede: não confie nele.",
+  "Expected after a factory reset or when HTTPS was switched off on the Shelly. If you did neither, someone may be tampering with your network.":
+    "Esperado após uma reposição de fábrica ou quando o HTTPS foi desligado no Shelly. Se não fez nenhuma das duas coisas, alguém pode estar a manipular a sua rede.",
   "Expected SHA-256": "SHA-256 esperado",
   "Export": "Exportar",
   "Export expired – please start it again.": "A exportação expirou – inicie-a novamente.",
@@ -443,6 +452,10 @@ export default {
   "Host port": "Porta do anfitrião",
   "host, e.g. updates.shelly.cloud": "anfitrião, p. ex. updates.shelly.cloud",
   "HTTP only": "Apenas HTTP",
+  "HTTPS is not switched off on this Shelly": "O HTTPS não está desativado neste Shelly",
+  "HTTPS is switched off on the Shelly – decide on its own in the device's status":
+    "O HTTPS está desativado no Shelly – decida individualmente no estado do dispositivo",
+  "HTTPS switched off": "HTTPS desligado",
   "I accept the risk of an open access point": "Aceito o risco de um ponto de acesso aberto",
   "I accept the risk of installing a file that Shelly has not confirmed": "Aceito o risco de instalar um ficheiro que a Shelly não confirmou",
   "I accept the risk of installing without the update server's verification": "Aceito o risco de instalar sem a verificação do servidor de atualizações",
@@ -455,6 +468,8 @@ export default {
   "I trust this certificate": "Confio neste certificado",
   "I understand that beta firmware is a pre-release and may contain bugs.": "Compreendo que o firmware beta é uma versão preliminar e pode conter erros.",
   "I understand that the device can become unreachable if the network settings no longer fit.": "Compreendo que o dispositivo pode ficar inacessível se as definições de rede deixarem de ser adequadas.",
+  "I understand that the password of this Shelly is then sent unencrypted in my network":
+    "Compreendo que a palavra-passe deste Shelly passa então sem encriptação na minha rede",
   "I understand that this file cannot be restored by the app": "Compreendo que este ficheiro não pode ser restaurado pela app",
   "I understand the risk": "Compreendo o risco",
   "I understand the risk and that the Shelly update server has not confirmed this file": "Compreendo o risco e que o servidor de atualizações da Shelly não confirmou este ficheiro",
@@ -1039,8 +1054,11 @@ export default {
   "The Shelly accepted the request but did not apply: {settings}. The value read back is shown.": "O Shelly aceitou o pedido mas não o aplicou: {settings}. É mostrado o valor relido.",
   "The Shelly answered the WebSocket request with a redirect": "O Shelly respondeu ao pedido WebSocket com um redirecionamento",
   "The Shelly answered with a redirect (HTTP {status}) – redirects are not followed": "O Shelly respondeu com um redirecionamento (HTTP {status}) – os redirecionamentos não são seguidos",
+  "The Shelly answers over HTTPS again – check it again": "O Shelly volta a responder por HTTPS – verifique-o novamente",
   "The Shelly applied the update but did not restart within {seconds} s": "O Shelly aplicou a atualização mas não reiniciou em {seconds} s",
   "The Shelly cannot reach the download server. An installation would fail like this.": "O Shelly não alcança o servidor de transferências. Uma instalação falharia assim.",
+  "The Shelly did not answer over HTTP as the same device – nothing was changed":
+    "O Shelly não respondeu por HTTP como o mesmo dispositivo – nada foi alterado",
   "The Shelly downloaded the firmware but still reports {version} – check the device log or the Shelly's web interface and try again with enabled websocket debugging": "O Shelly transferiu o firmware mas continua a indicar {version} – consulte o registo do dispositivo ou a interface web do Shelly e tente novamente com a depuração por websocket ativada",
   "the Shelly downloads and writes the firmware": "o Shelly transfere e grava o firmware",
   "the Shelly installs the update a second time (two-step update)": "o Shelly instala a atualização uma segunda vez (atualização em dois passos)",
@@ -1050,6 +1068,8 @@ export default {
   "The Shelly is restarting – please try again in a moment": "O Shelly está a reiniciar – tente novamente dentro de momentos",
   "The Shelly may restart to apply the change.": "O Shelly pode reiniciar para aplicar a alteração.",
   "The Shelly never requested the firmware – is {url} reachable from the Shelly (IP of Home Assistant, port from the Network section)?": "O Shelly nunca pediu o firmware – {url} está acessível a partir do Shelly (IP do Home Assistant, porta da secção Rede)?",
+  "The Shelly no longer answers over HTTPS – nothing is sent over HTTP until you decide":
+    "O Shelly já não responde por HTTPS – nada é enviado por HTTP até que decida",
   "The Shelly only accepts HTTPS and its certificate is not trusted yet – review it in the device's status":
     "O Shelly só aceita HTTPS e o seu certificado ainda não é de confiança – reveja-o no estado do dispositivo",
   "The Shelly presents a different certificate than the one you trusted – nothing is checked, installed or backed up until you decide":
@@ -1076,6 +1096,8 @@ export default {
   "The Shelly temporarily blocks sign-ins (too many attempts) – wait a few minutes and try again": "O Shelly bloqueia temporariamente os inícios de sessão (demasiadas tentativas) – aguarde alguns minutos e tente novamente",
   "The Shelly update server could not be asked.": "Não foi possível consultar o servidor de atualizações da Shelly.",
   "The Shelly update server could not be asked. This stored version is offered for a manual installation at your own risk: it cannot be verified whether the device needs an intermediate version first. If it does, the device rejects the firmware.": "Não foi possível consultar o servidor de atualizações da Shelly. Esta versão guardada é oferecida para uma instalação manual por sua conta e risco: não é possível verificar se o dispositivo precisa primeiro de uma versão intermédia. Se precisar, o dispositivo rejeita o firmware.",
+  "The Shelly was checked meanwhile – nothing was changed, look at its status again":
+    "O Shelly foi verificado entretanto – nada foi alterado, veja novamente o seu estado",
   "The Shellys load the firmware from Home Assistant: LAN IP and port {port}.": "Os Shelly carregam o firmware do Home Assistant: IP LAN e porta {port}.",
   "The state before the restore is stored as backup “Before restore” ({time}).": "O estado anterior à restauração fica guardado como cópia de segurança “Antes de restaurar” ({time}).",
   "The update stopped at {progress} %: no progress from the Shelly for {seconds} s": "A atualização parou nos {progress} %: sem progresso do Shelly há {seconds} s",
@@ -1096,6 +1118,7 @@ export default {
   "This file was made on another device (MAC {mac}, model {model}); this device has MAC {own}. A backup can only be imported for the device it was made on.": "Este ficheiro foi criado noutro dispositivo (MAC {mac}, modelo {model}); este dispositivo tem o MAC {own}. Uma cópia de segurança só pode ser importada para o dispositivo em que foi feita.",
   "This host is not in your local network. The Shellys download the firmware from this URL – use the LAN IP of Home Assistant.": "Este anfitrião não está na sua rede local. Os Shelly transferem o firmware a partir deste URL – use o IP LAN do Home Assistant.",
   "This model": "Este modelo",
+  "This Shelly loaded from the server on {date}.": "Este Shelly descarregou do servidor em {date}.",
   "This stored version comes from an imported firmware store and Shelly has not confirmed it – it is only as trustworthy as the export you imported. It is offered for a manual installation at your own risk.": "Esta versão guardada vem de um armazém de firmware importado e a Shelly não a confirmou – é tão fiável quanto a exportação que importou. É oferecida para uma instalação manual por sua conta e risco.",
   "This text holds what a bug ticket on GitHub or a question in the forum needs. Names, IP addresses and MAC addresses are masked, passwords are never included.": "Este texto contém o que é preciso para um ticket de erro no GitHub ou uma pergunta no fórum. Nomes, endereços IP e endereços MAC estão ocultados; as palavras-passe nunca são incluídas.",
   "Thu": "qui",
@@ -1217,6 +1240,7 @@ export default {
   "{names}: Home Assistant uses this Shelly as Bluetooth proxy and turns Bluetooth on again.": "{names}: o Home Assistant usa este Shelly como proxy Bluetooth e volta a ativar o Bluetooth.",
   "{name} was removed from Home Assistant / the Shelly integration. Its stored data and a password stored in this app are deleted.": "{name} foi removido do Home Assistant / da integração Shelly. Os seus dados guardados e uma palavra-passe guardada nesta app são eliminados.",
   "{name}: a backup is being restored …": "{name}: está a ser restaurada uma cópia de segurança …",
+  "{name}: back to HTTP": "{name}: de volta a HTTP",
   "{name}: backup of {time} restored – {n} point needs attention.": "{name}: cópia de segurança de {time} restaurada – {n} ponto precisa de atenção.",
   "{name}: backup of {time} restored – {n} points need attention.": "{name}: cópia de segurança de {time} restaurada – {n} pontos precisam de atenção.",
   "{name}: backup of {time} restored.": "{name}: cópia de segurança de {time} restaurada.",
@@ -1286,6 +1310,7 @@ export default {
   "{n} settings skipped: {keys}.": "{n} definições saltadas: {keys}.",
   "{n} Shellys found": "{n} Shelly encontrados",
   "{n} Shellys need their certificates trusted": "{n} Shellys aguardam que confie nos seus certificados",
+  "{n} Shellys no longer answer over HTTPS": "{n} Shellys já não respondem por HTTPS",
   "{n} Shellys only accept HTTPS and have no trusted certificate yet.": "{n} Shellys só aceitam HTTPS e ainda não têm um certificado de confiança.",
   "{n} stored": "{n} guardados",
   "{n} stored ({size})": "{n} guardados ({size})",
@@ -1320,5 +1345,7 @@ export default {
   "“{name}” is running": "“{name}” está em execução",
   "“{name}” presents a different certificate than the one you trusted. Nothing is checked, installed or backed up until you decide.":
     "“{name}” apresenta um certificado diferente daquele em que confiou. Nada é verificado, instalado ou copiado até decidir.",
+  "“{name}” refuses HTTPS, but the same Shelly answers over plain HTTP at {ip}. Nothing is checked, installed or backed up until you decide.":
+    "“{name}” recusa HTTPS, mas o mesmo Shelly responde por HTTP simples em {ip}. Nada é verificado, instalado ou copiado até decidir.",
   "“{name}” runs now: {action} on {devices}.": "“{name}” executa-se agora: {action} em {devices}."
 };

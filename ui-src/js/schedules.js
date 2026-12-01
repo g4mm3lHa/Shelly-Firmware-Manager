@@ -4,8 +4,8 @@
 // The server runs the schedules (manager_schedules); times are local times of Home
 // Assistant, shown as the server formats them.
 import {
-  $, api, box, cell, checkbox, closeModal, collator, confirmDialog, deviceChoice, el, formError, icon, iconButton, input, message, modal, radio, section, t,
-  toast, ui,
+  $, api, box, card, cardHead, cell, checkbox, closeModal, collator, confirmDialog, deviceChoice, el, empty, formError, icon, iconButton, input, message,
+  modal, radio, section, selectList, t, toast, ui,
 } from "./core.js";
 import {blockerText} from "./devices.js";
 import {cancelPlan} from "./install.js";
@@ -125,17 +125,17 @@ export function renderSchedules() {
   const s = ui.state, list = s.schedules || [], planned = s.devices.filter(d => d.planned);
   const cards = [];
   if (!list.length && !planned.length) {
-    cards.push(box("div", "card", box("div", "card-head", el("h2", t("Schedules · {n}", {n: 0}))),
-      el("div", t("No schedules yet – “Add schedule” restarts Shellys, switches their cloud or Bluetooth or backs up their settings at fixed times. Updates are scheduled in the installation dialog (“Install at”)."), "empty")));
+    cards.push(card(null, t("Schedules · {n}", {n: 0}),
+      empty(t("No schedules yet – “Add schedule” restarts Shellys, switches their cloud or Bluetooth or backs up their settings at fixed times. Updates are scheduled in the installation dialog (“Install at”)."))));
   } else {
-    cards.push(box("div", "card schedules", box("div", "card-head", el("h2", t("Schedules · {n}", {n: list.length}))),
+    cards.push(card("schedules", t("Schedules · {n}", {n: list.length}),
       ...(list.length ? [head("", [[t("On"), "sch-on"], [t("Name"), "sch-name"], [t("Action"), "sch-action"], [t("Repeat"), "sch-when"], [t("Devices"), "sch-dev"],
         [t("Next run"), "sch-next"], [t("Last run"), "sch-last"], ["", "sch-btns"]]), ...list.map(scheduleRow)]
-        : [el("div", t("No schedules yet – “Add schedule” restarts Shellys, switches their cloud or Bluetooth or backs up their settings at fixed times."), "empty")])));
-    cards.push(box("div", "card schedules", box("div", "card-head", el("h2", t("Scheduled Installations · {n}", {n: planned.length})),
+        : [empty(t("No schedules yet – “Add schedule” restarts Shellys, switches their cloud or Bluetooth or backs up their settings at fixed times."))])));
+    cards.push(card("schedules", null, cardHead(t("Scheduled Installations · {n}", {n: planned.length}),
       el("span", t("Approved in the installation dialog with “Install at”"), "sub")),
       ...(planned.length ? [head("sch-inst", [[t("Device"), "sch-name"], [t("Version"), "sch-ver"], [t("Install at"), "sch-next"], [t("Approved"), "sch-last"], ["", "sch-btns"]]),
-        ...planned.map(plannedRow)] : [el("div", t("No scheduled installation – choose “Install at” in the installation dialog."), "empty")])));
+        ...planned.map(plannedRow)] : [empty(t("No scheduled installation – choose “Install at” in the installation dialog."))])));
   }
   $("sch-cards").replaceChildren(...cards);
 }
@@ -147,8 +147,7 @@ function openSchedule(s) {
   const edit = !!s;
   s = s || {on: true, name: "", action: "restart", repeat: {kind: "daily"}, time: "03:00", devices: "all", pause: PAUSE_DEFAULT};
   const name = input("text", {value: s.name, maxLength: NAME_MAX, placeholder: t("e.g. Weekly restart")});
-  const action = el("select");
-  for (const [key, label] of Object.entries(ACTIONS)) { const o = el("option", label); o.value = key; o.selected = key === s.action; action.append(o); }
+  const action = selectList(Object.entries(ACTIONS), s.action);
   const time = input("time", {step: 60, value: s.time});
   const pause = input("number", {min: 0, max: PAUSE_MAX, value: s.pause ?? PAUSE_DEFAULT});
   const field = (label, control, hint) => {

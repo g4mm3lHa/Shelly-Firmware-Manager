@@ -10,7 +10,12 @@ as the UI change). Read when you change a dialog, the toolbar, card heads or too
   button), `guarded` (error of an action), `input`, `checkbox`, `radio`, `field`,
   `checkLine` (ok, warn, err, run, wait), `deviceChoice` ("All" or a list of devices),
   `passwordCopy`, `filePassword`, `startDownload`, `cell`, `tn` (singular/plural),
-  `fmtSize`, `modelGen`, `searchText` / `matches`.
+  `fmtSize`, `modelGen`, `searchText` / `matches`, `table` (head row), `diffTable`
+  (differences: setting, values, the last one highlighted), `selectList`, `externalLink`
+  (new tab, `noopener noreferrer`), `card` / `cardHead` / `empty` / `emptyCard`, `isoDay`
+  (YYYY-MM-DD), `labelTip` (tooltip and accessible name), `reloadAfter` (request, reload or
+  error message), `reading` / `readFirst` (dialog "Reading … from the Shelly"),
+  `bulkResults` (result rows of a step over several devices).
 
 ## Dialogs (mockups approved 2026-11-12)
 - Divider lines under the title and over the buttons, titled sections, value lists
@@ -19,7 +24,7 @@ as the UI change). Read when you change a dialog, the toolbar, card heads or too
 - **Dialog title icon** (20 px, `modal(…, titleIcon)`): changelog, delete (red), upload
   (all steps incl. errors), installation dialog (red chip), downgrade (history icon),
   certificate dialogs: lock (grey: "Trust this certificate?", "Trust n certificates?") and
-  "!" (red `ti-alert`: "Certificate changed"; 3.14.0).
+  "!" (red `ti-alert`: "Certificate changed", "Back to HTTP?"; 3.14.0).
 - **Dialog rules (2026-11-22):** (a) every delete dialog
   has the red trash icon before the title ("Delete firmware?", "Delete unknown file?",
   "Delete log entry?", "Delete all logs?", "Remove from list?"), every downgrade dialog the
@@ -68,7 +73,9 @@ as the UI change). Read when you change a dialog, the toolbar, card heads or too
   changed.", "This device has no …") without icon. Success: device settings saved,
   restart sent, password done.
 - **Password dialog (2026-11-19, variant A):** checkbox "Store in this app" (checked)
-  indented directly under the selected mode "Enable protection" / "Change password".
+  indented directly under the selected mode "Enable protection" / "Change password"
+  (it sits inside the group of modes: the chosen mode is read from the radio buttons
+  `pw-mode` only, the bulk dialog from `bulk-mode`, never from the tick).
   Storage note as box: checked → Gen2+ yellow (hash), Gen1 red (plain text), each plus
   the reminder for the HA Shelly integration; unchecked → red box "Not stored in this
   app: …" plus the reminder. Result of enable/change/remove: success icon plus a yellow

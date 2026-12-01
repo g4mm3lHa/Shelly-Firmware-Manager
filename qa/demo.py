@@ -9,7 +9,9 @@ fewer open updates and other models, for the screenshots of the documentation; d
 plus Home Assistant areas, a device that did not answer, a comparison after an update, the card
 "Getting started" and a fake connection test (automatic: reachable, a chosen device: not reachable).
 Every scenario has three Shellys reached over HTTPS: Boiler and Basement with a certificate not
-trusted yet, Wallbox meter with a changed certificate (the certificates are read from memory).
+trusted yet, Wallbox meter with a changed certificate (the certificates are read from memory);
+features (not diagnosis) adds Pool pump with HTTPS switched off, and complete downloads from the
+download server (Kitchen light, the newest one by Hall) for the installation dialog.
 Serves the UI app below /ui/ and a same-origin wrapper /wrap that embeds it in an
 iframe (like the HA Ingress panel)."""
 
@@ -34,7 +36,7 @@ import manager
 import shelly_net
 import web_ui
 from aiohttp import web
-from shelly import CERT_CHANGED, CERT_UNTRUSTED, ShellyError
+from shelly import CERT_CHANGED, CERT_UNTRUSTED, HTTPS_GONE, ShellyError
 
 logging.basicConfig(level=logging.INFO, format="%(message)s")
 
@@ -401,7 +403,18 @@ for i, pin in ((9, None), (15, None), (23, hashlib.sha256(b"demo certificate tru
                          "at": now - 3600})
     if pin:
         dev["tls"] = {"sha256": pin, "since": "2026-11-30"}
+# HTTPS switched off (demo "features" without the diagnosis part): Pool pump, trusted before,
+# refuses HTTPS while the same Shelly answers over plain HTTP ("Back to HTTP?")
+if scenario == "features" and not diagnosis:
+    m.devices[f"{4:032x}"].update(origin="https://192.168.1.14:443", status="error", error_level="error", message=HTTPS_GONE,
+                                   tls={"sha256": hashlib.sha256(b"demo certificate of the pool pump").hexdigest(), "since": "2026-11-30"},
+                                   https_off={"at": now - 1800})
 m._rebuild_pins()
+# Complete downloads from the download server (demo "features"): Kitchen light two days ago,
+# Hall (the newest one of all) two hours ago – green line "Download server" of the installation dialog
+if scenario == "features":
+    m.devices[f"{0:032x}"]["served_ok"] = {"at": now - 2 * 86400, "url": m.download_base}
+    m.last_download = {"at": now - 7200, "url": m.download_base, "device": "Hall"}
 
 
 async def demo_certificate(dev):

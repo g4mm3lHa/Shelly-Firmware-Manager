@@ -3,6 +3,8 @@
 
 import re
 
+from playwright.sync_api import Error as PlaywrightError
+
 from features.base import (
     OVERFLOW_JS,
     check,
@@ -69,7 +71,8 @@ def _device_list(c):
               all(counts[k] > 0 for k in ("good", "aop_warn", "warn", "ap")) and not counts["red"], str(counts))
 
 
-LIVE = {"shelly_name": "shelly-2", "ntp": "time.local", "eco": True, "ap": False, "ble": True, "debug_ws": False,
+LIVE = {"shelly_name": "shelly-2", "ntp": "time.local", "eco": True, "ap": False, "ble": True, "ble_proxy": True, "debug_ws": False,
+        "cloud": True, "cloud_connected": True,
         "ap_config": {"ssid": "ShellyPlus1-A8032AB636EC", "open": True, "range_extender": False},
         "outputs": [{"key": "switch:0", "name": "switch:0", "aop": "restore_last", "options": ["off", "on", "restore_last"]}]}
 
@@ -169,6 +172,7 @@ def _action_popups(c):
     # Switch and restart popups: no question; the button names the action
     expect = (("Hall", "Eco mode", "Eco mode – Hall", "On", "t-good", "Turn off"),
               ("Hall", "Bluetooth", "Bluetooth – Hall", "On", "t-good", "Turn off"),
+              ("Hall", "Cloud", "Cloud – Hall", "On", "t-warn", "Turn off"),
               ("Hall", "Access point", "Access point – Hall", "Off", "t-off", "Save"),
               ("Hall", "Power-on action", "Power-on action – Hall", "Restore last state", "t-good", None),
               ("Hall", "Websocket debug log", "Websocket debug log – Hall", "Off", "t-off", "Turn on"),
@@ -190,6 +194,14 @@ def _action_popups(c):
             page.screenshot(path=out / f"{case}-popup-debug.png")
         if label == "Eco mode":
             page.screenshot(path=out / f"{case}-popup-eco.png")
+            check(f"{case}: eco popup names the restart", "The Shelly may restart to apply the change." in body, body[:160])
+        if label == "Bluetooth":   # Home Assistant runs its proxy script: yellow box with the way out
+            box = f.locator("#dlg-body .warnbox").all_inner_texts()
+            check(f"{case}: Bluetooth popup with the proxy box", "Only the global Bluetooth switch is changed." in body
+                  and len(box) == 1 and "Bluetooth proxy" in box[0], str(box))
+        if label == "Cloud":
+            check(f"{case}: cloud popup with the connection and its hint", "Connected to the Shelly cloud" in body
+                  and "Only the cloud switch is changed." in body, body[:200])
         if label == "Access point":
             _access_point_form(c, body)
         if label == "Power-on action":  # the select stays inside the dialog, its text shortened
@@ -197,6 +209,17 @@ def _action_popups(c):
               return [...document.querySelectorAll('#dlg-body select')].every(s => s.getBoundingClientRect().right <= d.right + 0.5); }""")
             check(f"{case}: Power-on action select inside the dialog", inside)
         f.locator("#dlg-btns button", has_text="Cancel").click()
+    # A switch the device does not report: a message instead of the popup
+    page.unroute("**/settings/refresh")
+    page.route("**/settings/refresh", lambda r: r.fulfill(json={k: v for k, v in LIVE.items() if k != "cloud"}))
+    icon_of("Hall", "Cloud").click()
+    wait_until(lambda: "does not offer" in dialog(f)["body"])
+    d = dialog(f)
+    check(f"{case}: cloud switch not reported – message", d["title"] == "Cloud – Hall" and "This device does not offer a cloud switch." in d["body"],
+          f"{d['title']} {d['body'][:120]}")
+    f.locator("#dlg-btns button").last.click()
+    page.unroute("**/settings/refresh")
+    page.route("**/settings/refresh", lambda r: r.fulfill(json=LIVE))
     # A Shelly that does not answer the live read: the stored password can still be deleted
     page.route("**/password/state", lambda route: route.fulfill(status=502, body="Device not reachable"))
     t, strip, body, buttons = _popup(f, icon_of("Living room", "Password protection"))
@@ -220,6 +243,7 @@ def _action_popups(c):
     check(f"{case}: Gen2 password dialog without username field", [label for label, _v in shown][:1] == ["Password (user “admin”)"]
           and "Username" not in str(shown), str(shown))
     f.locator("#dlg-btns button", has_text="Cancel").click()
+    _password_modes(c, icon_of)
     # Notes of greyed-out icons: strip with the reason
     for name, label, pill, text in (("Garden plug", "Websocket debug log", "Not supported", "no websocket debug log"),
                                     ("Garden plug", "Access point", "Not available", "Not available on Gen1"),
@@ -257,6 +281,37 @@ def _action_popups(c):
         row.locator("td.c-details summary").click()
     f.evaluate("() => scrollTo(0, 0)")
     page.wait_for_timeout(300)   # the scroll event (hides a touch tooltip) arrives before the next tap
+
+
+def _password_modes(c, icon_of):
+    """Password dialog: the tick "Store in this app" moves into the radio group under "Change
+    password" and stays ticked there; choosing "Remove protection" or "Forget stored password"
+    afterwards reads the radio, not the tick: hint and fields follow and Continue opens the step."""
+    case, f = c.case, c.f
+    choice = """label => { const l = [...document.querySelectorAll('#dlg-body label.check')].find(x => x.textContent.trim() === label);
+      return l ? {checked: l.querySelector('input').checked, hidden: l.hidden, type: l.querySelector('input').type} : null; }"""
+    shown = """() => ({hint: document.querySelector('#dlg-body .modes + p.hint')?.textContent || '',
+      fields: [...document.querySelectorAll('#dlg-body label.field')].filter(l => !l.hidden).length})"""
+    for target, hint, step in (("Remove protection", "Removes the password from the device.", "Remove protection for Living room"),
+                               ("Forget stored password", "Deletes the password stored in this app only.", "Forget stored password for Living room")):
+        errors = len(c.errors)
+        _popup(f, icon_of("Living room", "Password protection"))
+        f.locator("#dlg-body label.check", has_text="Change password").locator("input").check()
+        tick = f.evaluate(choice, "Store in this app")
+        check(f"{case}: password dialog – tick under Change password, ticked", tick == {"checked": True, "hidden": False, "type": "checkbox"},
+              str(tick))
+        f.locator("#dlg-body label.check", has_text=target).locator("input").check()
+        now, tick = f.evaluate(shown), f.evaluate(choice, "Store in this app")
+        check(f"{case}: password dialog – {target} after Change password: its hint, no password field, tick hidden",
+              now["hint"].startswith(hint) and now["fields"] == 0 and tick["hidden"] and len(c.errors) == errors, f"{now} {tick} {c.errors[errors:]}")
+        f.locator("#dlg-btns button", has_text="Continue").click()
+        reached = wait_until(lambda t=step: t in dialog(f)["body"])
+        check(f"{case}: password dialog – Continue opens the step of {target}", reached and len(c.errors) == errors,
+              f"{dialog(f)['body'][:160]} {c.errors[errors:]}")
+        if reached:
+            f.locator("#dlg-btns button", has_text="Cancel").click()
+        else:   # the dialog hangs with its buttons disabled: closed directly
+            f.evaluate("() => document.getElementById('dlg').close()")
 
 
 def _access_point_form(c, body):
@@ -814,6 +869,69 @@ def _install_steps(c):
     refresh_state(page, f)
 
 
+def _download_line(c):
+    """Line "Download server" of the installation dialog: green with the date after a complete
+    download by this Shelly (demo: Kitchen light) or another one (Heat pump sees Hall's), for
+    several devices "A Shelly …"; without any download and test the yellow line, and so after a failed test
+    newer than the download; "Test now" on each."""
+    case, f, page = c.case, c.f, c.page
+
+    def line(name=None):
+        if name:
+            row = f.locator("#dev-cards tr", has_text=name).first
+            row.scroll_into_view_if_needed()
+            row.locator("button.install").click()
+        f.locator("#dlg-body .prechk").wait_for()
+        li = f.locator("#dlg-body .prechk > li", has_text="Download server")
+        got = (li.get_attribute("class"), li.inner_text(), li.locator("button", has_text="Test now").count()) if li.count() == 1 else None
+        f.locator("#dlg-btns button", has_text="Cancel").click()
+        return got
+
+    date = r"\d{4}-\d\d-\d\d \d\d:\d\d"
+    own, other = line("Kitchen light"), line("Heat pump")
+    check(f"{case}: download line – this Shelly loaded, green, Test now", bool(own) and own[0] == "ok" and own[2] == 1
+          and re.search(rf"This Shelly loaded from the server on {date}\.", own[1]), str(own))
+    check(f"{case}: download line – another Shelly loaded, green, Test now", bool(other) and other[0] == "ok" and other[2] == 1
+          and re.search(rf"Another Shelly loaded from the server on {date}\.", other[1]), str(other))
+    updates = f.locator("#dev-cards .card[data-section=updates]")
+    every = updates.locator(".card-head input[type=checkbox]")
+    every.check()
+    updates.locator(".card-head button", has_text="Review & install").click()
+    several = line()
+    every.uncheck()
+    check(f"{case}: download line – several devices: a Shelly loaded", bool(several) and several[0] == "ok"
+          and re.search(rf"A Shelly loaded from the server on {date}\.", several[1]), str(several))
+
+    failed = {}   # empty: no download and no test with the current address; else this newer failed test
+
+    def state(route):
+        headers = {k: v for k, v in route.request.headers.items() if k.lower() != "if-none-match"}
+        s = route.fetch(headers=headers).json()
+        if failed:
+            s.update(connection_test={**failed, "url": s["download_base"]["url"]})
+        else:
+            s.update(last_download=None, connection_test=None)
+            for d in s["devices"]:
+                d["served_ok"] = None
+        try:
+            route.fulfill(json=s)
+        except PlaywrightError:   # the app dropped this poll for a newer one while it was fetched
+            pass
+
+    page.route("**/api/state", state)
+    refresh_state(page, f)
+    untested = line("Kitchen light")
+    check(f"{case}: download line – yellow without a download or test", bool(untested) and untested[0] == "warn" and untested[2] == 1
+          and "The connection was not tested yet." in untested[1], str(untested))
+    failed.update(ok=False, at=4102444800, device="Hall", error="Timeout")   # 2100-01-01: newer than every download
+    refresh_state(page, f)
+    newer = line("Kitchen light")
+    check(f"{case}: download line – a newer failed test wins over the download (yellow)", bool(newer) and newer[0] == "warn"
+          and newer[2] == 1 and "The last connection test failed." in newer[1], str(newer))
+    page.unroute("**/api/state")
+    refresh_state(page, f)
+
+
 # Fourth common cause of a device that did not answer (firmware 1.7.1 pings its gateway)
 GATEWAY_CAUSE = ("The router blocks pings (ICMP) or isolates Wi-Fi clients: since firmware 1.7.1 a Shelly pings its gateway "
                  "and drops off Wi-Fi when it gets no answer.")
@@ -836,12 +954,51 @@ def _open_certificate(f, opener, title):
     return dialog(f)
 
 
+def _https_off(c):
+    """HTTPS switched off (demo: Pool pump): red pill with an exclamation mark, no Install, the red
+    line above the list (one device: it opens the dialog), "Back to HTTP?" with Close and the red
+    button only with the tick; confirming sends confirm and acknowledged and shows the toast."""
+    case, f, page, out = c.case, c.f, c.page, c.out
+    pool = f.evaluate(CERT_PILL_JS, "Pool pump")
+    check(f"{case}: HTTPS switched off – red pill with exclamation mark, no Install", bool(pool) and pool["text"] == "HTTPS switched off"
+          and "p-cert-off" in pool["cls"] and pool["tone"] == pool["error"] and pool["lock"] == 1 and pool["install"] == 0, str(pool))
+    line = f.locator("#dev-cards button.cert-hint-off")
+    check(f"{case}: HTTPS switched off – own red line above the list", line.count() == 1
+          and line.inner_text().startswith("1 Shelly no longer answers over HTTPS"), str(line.all_inner_texts()))
+    line.click()
+    wait_until(lambda: dialog(f)["title"] == "Back to HTTP?")
+    d = dialog(f)
+    check(f"{case}: Back to HTTP – content", all(x in d["body"] for x in (
+        "“Pool pump” refuses HTTPS, but the same Shelly answers over plain HTTP at 192.168.1.14.", "Trusted since 2026-11-30".upper(),
+        "Expected after a factory reset", "I understand that the password of this Shelly is then sent unencrypted in my network")), d["body"][:500])
+    go = f.locator("#dlg-btns button").last
+    check(f"{case}: Back to HTTP – Close, red button disabled until ticked", [b[0] for b in d["buttons"]] == ["Close", "Back to HTTP"]
+          and d["buttons"][-1][1] and "danger" in go.get_attribute("class"), str(d["buttons"]))
+    f.locator("#dlg-body input[type=checkbox]").check()
+    check(f"{case}: Back to HTTP – enabled after the tick", go.is_enabled())
+    check(f"{case}: no overflow (Back to HTTP)", f.evaluate(OVERFLOW_JS) <= 0)
+    page.screenshot(path=out / f"{case}-certificates-https-off.png")
+    sent = []
+
+    def answer(route):
+        sent.append(route.request.post_data_json)
+        route.fulfill(json={"http": True})
+
+    page.route("**/certificate/http", answer)
+    go.click()
+    toast = wait_until(lambda: f.evaluate("() => !document.getElementById('dlg').open && document.getElementById('toast').textContent"))
+    check(f"{case}: Back to HTTP – sends confirm and acknowledged, toast", sent == [{"confirm": True, "acknowledged": True}]
+          and toast == "Pool pump: back to HTTP", f"{sent} {toast}")
+    page.unroute("**/certificate/http")
+
+
 def _certificates(c):
-    """Shellys reached over HTTPS (demo: Boiler and Basement not trusted yet, Wallbox meter changed):
-    pill variant C (lock, yellow / red, pulsing ring, none under reduced motion, not clipped), no
-    Install, the tooltip, the hint line and "Trust n certificates?", the dialogs "Trust this
-    certificate?" (tick optional) and "Certificate changed" (tick required), the row "Certificate"
-    and the head pill of the device details, the fourth common cause and the port of "Try again"."""
+    """Shellys reached over HTTPS (demo: Boiler and Basement not trusted yet, Wallbox meter changed,
+    Pool pump with HTTPS switched off): pill variant C (lock, yellow / red, pulsing ring, none under
+    reduced motion, not clipped), no Install, the tooltip, the hint line and "Trust n certificates?",
+    the dialogs "Trust this certificate?" (tick optional), "Certificate changed" and "Back to HTTP?"
+    (tick required), the red line of HTTPS switched off, the row "Certificate" and the head pill of
+    the device details, the fourth common cause and the port of "Try again"."""
     case, f, page, out, width = c.case, c.f, c.page, c.out, c.width
     boiler, wallbox = f.evaluate(CERT_PILL_JS, "Boiler"), f.evaluate(CERT_PILL_JS, "Wallbox meter")
     check(f"{case}: certificate pill – yellow “Trust certificate” with lock, no Install", bool(boiler) and boiler["text"] == "Trust certificate"
@@ -865,7 +1022,7 @@ def _certificates(c):
               tip.startswith("The Shelly only accepts HTTPS and its certificate is not trusted yet") and tip.endswith("Click to review"), tip)
         page.mouse.move(1, 1)
     # Hint line above the list: two devices not trusted yet (the changed one is not counted) -> "Trust 2 certificates?"
-    hint = f.locator("#dev-cards button.cert-hint")
+    hint = f.locator("#dev-cards button.cert-hint:not(.cert-hint-off)")
     check(f"{case}: hint line above the list", hint.count() == 1 and hint.inner_text().startswith("2 Shellys need their certificates trusted"),
           hint.all_inner_texts().__str__())
     page.screenshot(path=out / f"{case}-certificates.png")
@@ -902,6 +1059,7 @@ def _certificates(c):
     check(f"{case}: Certificate changed – enabled after the tick", go.is_enabled())
     page.screenshot(path=out / f"{case}-certificates-changed.png")
     f.locator("#dlg-btns button", has_text="Close").click()
+    _https_off(c)
     # Device details: the head pill and the row "Certificate"
     menu_items(f, "Boiler")
     f.locator("#rowmenu button", has_text="Device details").click()

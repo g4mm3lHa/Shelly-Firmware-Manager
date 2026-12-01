@@ -3,8 +3,8 @@
 // installation, "Try again" for a device that did not answer, the text for a bug ticket
 // and the comparison after an update.
 import {
-  $, api, attachTip, box, checkLine, closeModal, copyText, devUrl, el, field, fmt, guarded, icon, message, messageBody, modal, modelGen, section, setTip, t,
-  tn, toast, ui, valueList,
+  $, api, attachTip, box, card, cardHead, checkLine, closeModal, copyText, devUrl, diffTable, el, field, fmt, guarded, icon, messageBody, modal,
+  modelGen, reloadAfter, section, selectList, setTip, t, tn, toast, ui, valueList,
 } from "./core.js";
 import {blockerText} from "./devices.js";
 import {lang} from "./i18n.js";
@@ -65,11 +65,9 @@ function openConnectionTest(device = "") {
       undefined, "play");
     return;
   }
-  const select = el("select"), auto = el("option", t("Automatic (first reachable device of Gen 2 or newer)")); auto.value = ""; select.append(auto);
-  for (const id of ids) {
-    const d = s.devices.find(x => x.id === id); if (!d) continue;
-    const o = el("option", [d.name, `Gen ${d.gen}`, d.ip].filter(Boolean).join(" · ")); o.value = id; o.selected = id === device; select.append(o);
-  }
+  const known = ids.map(id => s.devices.find(x => x.id === id)).filter(Boolean);
+  const select = selectList([["", t("Automatic (first reachable device of Gen 2 or newer)")],
+    ...known.map(d => [d.id, [d.name, `Gen ${d.gen}`, d.ip].filter(Boolean).join(" · ")])], device);
   modal(TEST_TITLE, [intro, section(t("Test"), valueList([[t("Download base URL"), url]]), field(t("Test device"), select)),
     el("p", t("Gen 1 devices cannot run the test. The test address is valid for this one test and only for the chosen device."), "hint")],
   [{text: t("Cancel")}, {text: t("Start test"), kind: "primary", action: () => runConnectionTest(select.value)}], "play");
@@ -104,12 +102,29 @@ async function runConnectionTest(device) {
 }
 /** Seconds with one decimal in the format of the page language. */
 const secondsText = s => typeof s === "number" ? s.toLocaleString(lang, {maximumFractionDigits: 1}) : "–";
-/** Line of "Before installing" while the connection was never tested successfully (with
- *  the current address); null once it was, or when no device can run the test. */
-export function connectionCheckLine() {
-  const s = ui.state, test = s.connection_test;
-  if ((test && test.ok) || !(s.test_devices || []).length || (s.download_base && s.download_base.issue)) return null;
-  const li = checkLine("warn", t("Download server"), test ? t("The last connection test failed. If the connection fails, the installation stops.")
+/** Text of the green line after a complete download from the download server (with the
+ *  current address): by the one device of the dialog (served_ok), else by another Shelly
+ *  (last_download; "A Shelly" for several devices); null without one. A download older
+ *  than a failed connection test does not count (the failed test is newer news). */
+function servedText(devs) {
+  const s = ui.state, one = devs.length === 1, last = s.last_download, test = s.connection_test;
+  const current = at => !!at && !(test && !test.ok && test.at > at);
+  if (one && current(devs[0].served_ok)) return t("This Shelly loaded from the server on {date}.", {date: fmt(devs[0].served_ok)});
+  if (!last || !current(last.at)) return null;
+  const date = fmt(last.at);
+  return one ? t("Another Shelly loaded from the server on {date}.", {date}) : t("A Shelly loaded from the server on {date}.", {date});
+}
+/** Line "Download server" of "Before installing" (devs: the devices of the dialog): green
+ *  with the date after a complete download from the server during an installation (not
+ *  older than a failed test), else yellow while the connection was never tested
+ *  successfully (with the current address);
+ *  "Test now" on both. Null after a passed test without a download, or when no device can
+ *  run the test. */
+export function connectionCheckLine(devs) {
+  const s = ui.state, test = s.connection_test, served = servedText(devs);
+  if ((!served && test && test.ok) || !(s.test_devices || []).length || (s.download_base && s.download_base.issue)) return null;
+  const li = served ? checkLine("ok", t("Download server"), served) : checkLine("warn", t("Download server"), test
+    ? t("The last connection test failed. If the connection fails, the installation stops.")
     : t("The connection was not tested yet. If it fails, the installation stops."));
   const b = el("button", t("Test now"), "small inline-btn"); b.type = "button"; b.onclick = () => openConnectionTest();
   li.lastChild.append(" ", b);
@@ -131,7 +146,7 @@ export function gettingStartedCard() {
       done: !!(s.download_base.url && !s.download_base.issue), result: s.download_base.url, action: t("Open settings"), run: () => showView("settings")},
     {title: t("Start the first check"), text: t("Reads the Shellys from Home Assistant and asks for new firmware. Nothing is installed."),
       done: !!s.last_scan, result: tn(devices.length, "1 Shelly found", "{n} Shellys found") + " · " + tn(updates, "1 update", "{n} updates"),
-      action: t("Check now"), run: () => api("api/scan", {}).then(() => load(true)).catch(e => message(t("Check"), e.message, "error")), blocked: () => $("scan").disabled},
+      action: t("Check now"), run: () => reloadAfter(api("api/scan", {}), t("Check")), blocked: () => $("scan").disabled},
     {title: t("Test the connection"), text: t("A Shelly fetches a test address. This shows before the first installation whether the address, the port and the firewall are right."),
       done: !!(s.connection_test && s.connection_test.ok), result: s.connection_test && t("Reachable · tested with {device}", {device: s.connection_test.device || "–"}),
       action: t("Test now"), run: () => openConnectionTest()},
@@ -147,15 +162,15 @@ export function gettingStartedCard() {
     }
     return box("li", "step" + (step.done ? " ok" : i === next ? " now" : ""), mark, body, button);
   });
-  const head = box("div", "card-head", el("h2", t("Getting started")), el("span", t("{n} of 3 done", {n: count}), "tag" + (count === 3 ? " sev-success" : " primary")),
+  const head = cardHead(t("Getting started"), el("span", t("{n} of 3 done", {n: count}), "tag" + (count === 3 ? " sev-success" : " primary")),
     el("span", null, "spacer"));
   if (count === 3) {
     const hide = el("button", t("Hide"), "small"); hide.type = "button";
-    hide.onclick = () => api("api/getting-started/hide", {}).then(() => load(true)).catch(e => message(t("Getting started"), e.message, "error"));
+    hide.onclick = () => reloadAfter(api("api/getting-started/hide", {}), t("Getting started"));
     head.append(hide);
   }
   const foot = count === 3 ? el("p", t("Everything is set up. Updates are installed only after your approval."), "hint steps-foot") : null;
-  return box("div", "card start-card", head, box("ol", "steps", ...items), foot);
+  return card("start-card", null, head, box("ol", "steps", ...items), foot);
 }
 
 // ---------------------------------------------------------------- Not reachable
@@ -266,19 +281,6 @@ export function afterUpdateNote(d) {
   b.onclick = () => openComparison(d);
   return b;
 }
-/** Table of a comparison: heads and rows (first cell the setting, last cell in the class
- *  last: highlighted as a new value by default, "muted" for values that no longer apply). */
-function compareTable(heads, rows, last = "bk-new") {
-  const table = el("table", null, "bk-diff"), head = el("tr");
-  for (const h of heads) head.append(el("th", h));
-  table.append(head);
-  for (const row of rows) {
-    const tr = el("tr");
-    row.forEach((v, i) => tr.append(el("td", v, i === 0 ? "bk-key" : i === row.length - 1 ? last : "")));
-    table.append(tr);
-  }
-  return table;
-}
 /** Buttons of the comparison: "Seen" while its line below the firmware is shown (removes
  *  the line; the comparison stays in the row menu until the next check), and Close. */
 function compareButtons(d) {
@@ -311,16 +313,17 @@ export function openComparison(d) {
   const more = (shown, total) => total > shown ? el("p", t("The first {n} are shown.", {n: shown}), "hint") : null;
   const content = [head, section(t("Result"), box("ul", "prechk", ...lines))];
   if (a.changed_count) {
-    content.push(section(`${t("Changed")} · ${a.changed_count}`, compareTable([t("Setting"), t("Before the update"), t("Now")], a.changed.map(r => [r.key, r.before, r.now])),
-      more(a.changed.length, a.changed_count)));
+    content.push(section(`${t("Changed")} · ${a.changed_count}`,
+      diffTable([t("Setting"), t("Before the update"), t("Now")], a.changed.map(r => [r.key, r.before, r.now])), more(a.changed.length, a.changed_count)));
   }
   if (a.new_count) {
-    const fold = el("details"); fold.append(el("summary", t("Show fields")), compareTable([t("Setting"), t("Default value")], a.new.map(r => [r.key, r.value])));
+    const fold = el("details"); fold.append(el("summary", t("Show fields")), diffTable([t("Setting"), t("Default value")], a.new.map(r => [r.key, r.value])));
     content.push(section(`${t("New with the firmware")} · ${a.new_count}`, fold, more(a.new.length, a.new_count)));
   }
   if (a.gone_count) {
     // The values before the update stay plain: they no longer apply, unlike the default values of new fields
-    const fold = el("details"); fold.append(el("summary", t("Show fields")), compareTable([t("Setting"), t("Before the update")], a.gone.map(r => [r.key, r.before]), "muted"));
+    const fold = el("details");
+    fold.append(el("summary", t("Show fields")), diffTable([t("Setting"), t("Before the update")], a.gone.map(r => [r.key, r.before]), "muted"));
     content.push(section(`${t("Removed with the firmware")} · ${a.gone_count}`, fold, more(a.gone.length, a.gone_count)));
   }
   if (d.gen >= 2) content.push(el("p", t("Not compared: counters that change with every update (sys.cfg_rev)."), "hint"));

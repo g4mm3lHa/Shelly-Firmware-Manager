@@ -1,0 +1,5545 @@
+### 1440 px
+# 2026-03-20 · Friday
+## entry
+div.log key=000000000001
+  span.num.sub
+    "12:00"
+  span.tag
+    "Check"
+  div.log-body
+    span.tag.sev-warning
+      "Warning"
+    div
+      div
+        "Scheduled check cancelled · another check or installation was running"
+  span.user
+    "Schedule"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 12:00
+| Check
+| Warning
+| Scheduled check cancelled · another check or installation was running
+| Schedule
+## entry
+div.log key=000000000002
+  span.num.sub
+    "11:53"
+  span.tag
+    "Check"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Manual check · 12 devices · 14.2 s · 2 updates available"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 11:53
+| Check
+| Success
+| Manual check · 12 devices · 14.2 s · 2 updates available
+| demo
+## entry
+div.log key=000000000003
+  span.num.sub
+    "11:46"
+  span.tag
+    "Check"
+  div.log-body.bad
+    span.tag.sev-error
+      "Error"
+    div
+      details closed
+        summary
+          "Manual check · 12 devices · 9.1 s · 1 device not reachable"
+        ul
+          li.bad
+            "Hall: Device not reachable"
+          li.okc
+            "Kitchen: 1.3.0 → 1.4.0"
+  span.user
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 11:46
+| Check
+| Error
+| Manual check · 12 devices · 9.1 s · 1 device not reachable
+| Hall: Device not reachable
+| Kitchen: 1.3.0 → 1.4.0
+## entry
+div.log key=000000000004
+  span.num.sub
+    "11:39"
+  span.tag
+    "Check"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Manual check · 25 devices · 41.2 s · 0 updates · 0 warnings · 0 errors"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 11:39
+| Check
+| Success
+| Manual check · 25 devices · 41.2 s · 0 updates · 0 warnings · 0 errors
+| demo
+## entry
+div.log key=000000000005
+  span.num.sub
+    "11:32"
+  span.tag
+    "Check"
+  div.log-body.bad
+    span.tag.sev-error
+      "Error"
+    div
+      details closed
+        summary
+          "Manual check · 23 devices · 30.7 s · 2 updates · 1 warning · 1 error · 2 ignored"
+        ul
+          li.okc
+            "Sauna: 1.4.0 → 1.5.0 (beta)"
+          li.okc
+            "Pool pump: 1.4.0 → 1.5.0 · Firmware store (downloaded from Shelly earlier)"
+          li.warnc
+            "Office desk: 1.4.0 → 1.5.0 · Firmware store (uploaded file)"
+          li.bad
+            "Hall: Device not reachable"
+          li.okc
+            "Attic: – → 1.5.0"
+          li.neutral
+            "Garage door: ignored – not checked"
+          li.neutral
+            "Doorbell: ignored – not checked"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 11:32
+| Check
+| Error
+| Manual check · 23 devices · 30.7 s · 2 updates · 1 warning · 1 error · 2 ignored
+| Sauna: 1.4.0 → 1.5.0 (beta)
+| Pool pump: 1.4.0 → 1.5.0 · Firmware store (downloaded from Shelly earlier)
+| Office desk: 1.4.0 → 1.5.0 · Firmware store (uploaded file)
+| Hall: Device not reachable
+| Attic: – → 1.5.0
+| Garage door: ignored – not checked
+| Doorbell: ignored – not checked
+| demo
+## entry
+div.log key=000000000006
+  span.num.sub
+    "11:25"
+  span.tag
+    "Check"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      details closed
+        summary
+          "After-installation check · 2 devices · 2.4 s · 2 updates · 0 warnings · 0 errors"
+        ul
+          li.okc
+            "Entrance: 1.4.0 → 1.5.0"
+          li.okc
+            "Bathroom: 1.4.0 → 1.5.0 (beta)"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 11:25
+| Check
+| Success
+| After-installation check · 2 devices · 2.4 s · 2 updates · 0 warnings · 0 errors
+| Entrance: 1.4.0 → 1.5.0
+| Bathroom: 1.4.0 → 1.5.0 (beta)
+| demo
+## entry
+div.log key=000000000007
+  span.num.sub
+    "11:18"
+  span.tag
+    "Check"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      details closed
+        summary
+          "After-intermediate-version check · 1 device · 1.4 s · 0 updates · 0 warnings · 0 errors · 1 ignored"
+        ul
+          li.neutral
+            "Garage door: ignored – not checked"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 11:18
+| Check
+| Success
+| After-intermediate-version check · 1 device · 1.4 s · 0 updates · 0 warnings · 0 errors · 1 ignored
+| Garage door: ignored – not checked
+| demo
+## entry
+div.log key=000000000008
+  span.num.sub
+    "11:11"
+  span.tag
+    "Check"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Single-device check · 1 device · 1.2 s · 1 update · 0 warnings · 0 errors"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 11:11
+| Check
+| Success
+| Single-device check · 1 device · 1.2 s · 1 update · 0 warnings · 0 errors
+| demo
+## entry
+div.log key=000000000009
+  span.num.sub
+    "11:04"
+  span.tag
+    "Check"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Scheduled check · 3 devices · 3 s · 0 updates · 0 warnings · 0 errors"
+  span.user
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 11:04
+| Check
+| Success
+| Scheduled check · 3 devices · 3 s · 0 updates · 0 warnings · 0 errors
+## entry
+div.log key=00000000000a
+  span.num.sub
+    "10:57"
+  span.tag
+    "Download"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Firmware downloaded: Plus1 1.5.0 · 1.8 MB · SHA ab12cd34ef56… "
+  span.user
+    "Schedule"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 10:57
+| Download
+| Success
+| Firmware downloaded: Plus1 1.5.0 · 1.8 MB · SHA ab12cd34ef56…
+| Schedule
+## entry
+div.log key=00000000000b
+  span.num.sub
+    "10:50"
+  span.tag
+    "Download"
+  div.log-body
+    span.tag.sev-warning
+      "Warning"
+    div
+      div
+        "Firmware downloaded: Plus2PM 1.6.0-beta1 · 2.0 MB · SHA 0123456789ab… "
+        span.tag.warn
+          "HTTP only"
+        span.tag.beta
+          "Beta"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 10:50
+| Download
+| Warning
+| Firmware downloaded: Plus2PM 1.6.0-beta1 · 2.0 MB · SHA 0123456789ab… HTTP onlyBeta
+| demo
+## entry
+div.log key=00000000000c
+  span.num.sub
+    "10:43"
+  span.tag
+    "Download"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Firmware downloaded: Pro4PM 1.5.1 · 0.0 MB · SHA … "
+  span.user
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 10:43
+| Download
+| Success
+| Firmware downloaded: Pro4PM 1.5.1 · 0.0 MB · SHA …
+## entry
+div.log key=00000000000d
+  span.num.sub
+    "10:36"
+  span.tag
+    "Upload"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Firmware uploaded: Plus1 1.1.0 · 0.0 MB · SHA ffeeddccbbaa… · SHA-256 checked"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 10:36
+| Upload
+| Success
+| Firmware uploaded: Plus1 1.1.0 · 0.0 MB · SHA ffeeddccbbaa… · SHA-256 checked
+| demo
+## entry
+div.log key=00000000000e
+  span.num.sub
+    "10:29"
+  span.tag
+    "Upload"
+  div.log-body
+    span.tag.sev-warning
+      "Warning"
+    div
+      div
+        "Firmware uploaded: Mini1 1.2.0 · 0.5 MB · SHA 998877665544… · SHA-256 not checked"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 10:29
+| Upload
+| Warning
+| Firmware uploaded: Mini1 1.2.0 · 0.5 MB · SHA 998877665544… · SHA-256 not checked
+| demo
+## entry
+div.log key=00000000000f
+  span.num.sub
+    "10:22"
+  span.tag
+    "Installation"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Pool pump: installation started · 1.4.0 → 1.5.0 "
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 10:22
+| Installation
+| Success
+| Pool pump: installation started · 1.4.0 → 1.5.0
+| demo
+## entry
+div.log key=000000000010
+  span.num.sub
+    "10:15"
+  span.tag
+    "Installation"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Entrance: installation confirmed · 1.4.0 → 1.5.0-beta2 "
+        span.tag.warn
+          "Not verified by the update server"
+        span.tag.beta
+          "Beta"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 10:15
+| Installation
+| Success
+| Entrance: installation confirmed · 1.4.0 → 1.5.0-beta2 Not verified by the update serverBeta
+| demo
+## entry
+div.log key=000000000011
+  span.num.sub
+    "10:08"
+  span.tag
+    "Installation"
+  div.log-body
+    span.tag.sev-warning
+      "Warning"
+    div
+      div
+        "Pool pump: installation not confirmed · 1.4.0 → 1.5.0 "
+      div.sub
+        "The device still reports 1.4.0 after the restart"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 10:08
+| Installation
+| Warning
+| Pool pump: installation not confirmed · 1.4.0 → 1.5.0
+| The device still reports 1.4.0 after the restart
+| demo
+## entry
+div.log key=000000000012
+  span.num.sub
+    "10:01"
+  span.tag
+    "Installation"
+  div.log-body.bad
+    span.tag.sev-error
+      "Error"
+    div
+      div
+        "Office desk: downgrade failed · 1.5.0 → 1.4.0 "
+      div.sub
+        "Device reports: update failed"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 10:01
+| Installation
+| Error
+| Office desk: downgrade failed · 1.5.0 → 1.4.0
+| Device reports: update failed
+| demo
+## entry
+div.log key=000000000013
+  span.num.sub
+    "09:54"
+  span.tag
+    "Installation"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Bathroom: installation scheduled · 1.4.0 → 1.5.0 "
+      div.sub
+        "Install at 2026-03-21 03:00"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 09:54
+| Installation
+| Success
+| Bathroom: installation scheduled · 1.4.0 → 1.5.0
+| Install at 2026-03-21 03:00
+| demo
+## entry
+div.log key=000000000014
+  span.num.sub
+    "09:47"
+  span.tag
+    "Installation"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Bathroom: installation schedule cancelled · 1.4.0 → 1.5.0 "
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 09:47
+| Installation
+| Success
+| Bathroom: installation schedule cancelled · 1.4.0 → 1.5.0
+| demo
+## entry
+div.log key=000000000015
+  span.num.sub
+    "09:40"
+  span.tag
+    "Installation"
+  div.log-body
+    span.tag.sev-warning
+      "Warning"
+    div
+      div
+        "Bathroom: installation scheduled, not started · 1.4.0 → 1.5.0 "
+      div.sub
+        "The device was busy"
+  span.user
+    "Schedule"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 09:40
+| Installation
+| Warning
+| Bathroom: installation scheduled, not started · 1.4.0 → 1.5.0
+| The device was busy
+| Schedule
+## entry
+div.log key=000000000016
+  span.num.sub
+    "09:33"
+  span.tag
+    "Installation"
+  div.log-body.bad
+    span.tag.sev-error
+      "Error"
+    div
+      div
+        "Bathroom: installation scheduled, missed · 1.4.0 → – "
+  span.user
+    "Schedule"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 09:33
+| Installation
+| Error
+| Bathroom: installation scheduled, missed · 1.4.0 → –
+| Schedule
+## entry
+div.log key=000000000017
+  span.num.sub
+    "09:26"
+  span.tag
+    "Installation"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Hall: installation confirmed · 1.4.0 → 1.5.0 "
+      div.sub
+        "Restarted by the app before the installation (Restart & install)"
+      div.sub
+        "Installed in two steps (the Shelly reorganised its memory)"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 09:26
+| Installation
+| Success
+| Hall: installation confirmed · 1.4.0 → 1.5.0
+| Restarted by the app before the installation (Restart & install)
+| Installed in two steps (the Shelly reorganised its memory)
+| demo
+## entry
+div.log key=000000000018
+  span.num.sub
+    "09:19"
+  span.tag
+    "Installation"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Attic: installation mystery · – → – "
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 09:19
+| Installation
+| Success
+| Attic: installation mystery · – → –
+| demo
+## entry
+div.log key=000000000019
+  span.num.sub
+    "09:12"
+  span.tag
+    "Deleted"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Unknown file deleted · 0.0 MB · SHA deadbeefdead…"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 09:12
+| Deleted
+| Success
+| Unknown file deleted · 0.0 MB · SHA deadbeefdead…
+| demo
+## entry
+div.log key=00000000001a
+  span.num.sub
+    "09:05"
+  span.tag
+    "Deleted"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Firmware deleted: Plus1 1.1.0 (uploaded)"
+      div.sub
+        "No longer provided for: Hall, Entrance"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 09:05
+| Deleted
+| Success
+| Firmware deleted: Plus1 1.1.0 (uploaded)
+| No longer provided for: Hall, Entrance
+| demo
+## entry
+div.log key=00000000001b
+  span.num.sub
+    "08:58"
+  span.tag
+    "Deleted"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Firmware deleted: Plus1 1.2.0 (imported)"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 08:58
+| Deleted
+| Success
+| Firmware deleted: Plus1 1.2.0 (imported)
+| demo
+## entry
+div.log key=00000000001c
+  span.num.sub
+    "08:51"
+  span.tag
+    "Deleted"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Firmware deleted: Pro4PM 1.3.0"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 08:51
+| Deleted
+| Success
+| Firmware deleted: Pro4PM 1.3.0
+| demo
+## entry
+div.log key=00000000001d
+  span.num.sub
+    "08:44"
+  span.tag
+    "Setting"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Pool pump"
+      div.sub
+        "Eco mode: on → off"
+      div.sub
+        "Name: – → Pool"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 08:44
+| Setting
+| Success
+| Pool pump
+| Eco mode: on → off
+| Name: – → Pool
+| demo
+## entry
+div.log key=00000000001e
+  span.num.sub
+    "08:37"
+  span.tag
+    "Setting"
+  div.log-body.bad
+    span.tag.sev-error
+      "Error"
+    div
+      div
+        "Hall"
+      div.sub
+        "Bluetooth: off → on"
+      div.bad
+        "Device reports: setting refused"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 08:37
+| Setting
+| Error
+| Hall
+| Bluetooth: off → on
+| Device reports: setting refused
+| demo
+## entry
+div.log key=00000000001f
+  span.num.sub
+    "08:30"
+  span.tag
+    "Setting"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Attic"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 08:30
+| Setting
+| Success
+| Attic
+| demo
+## entry
+div.log key=000000000020
+  span.num.sub
+    "08:23"
+  span.tag
+    "Password"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Kitchen light: password stored"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 08:23
+| Password
+| Success
+| Kitchen light: password stored
+| demo
+## entry
+div.log key=000000000021
+  span.num.sub
+    "08:16"
+  span.tag
+    "Password"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Kitchen light: password protection enabled"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 08:16
+| Password
+| Success
+| Kitchen light: password protection enabled
+| demo
+## entry
+div.log key=000000000022
+  span.num.sub
+    "08:09"
+  span.tag
+    "Password"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Kitchen light: password changed"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 08:09
+| Password
+| Success
+| Kitchen light: password changed
+| demo
+## entry
+div.log key=000000000023
+  span.num.sub
+    "08:02"
+  span.tag
+    "Password"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Kitchen light: password protection removed"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 08:02
+| Password
+| Success
+| Kitchen light: password protection removed
+| demo
+## entry
+div.log key=000000000024
+  span.num.sub
+    "07:55"
+  span.tag
+    "Password"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Kitchen light: stored password forgotten"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 07:55
+| Password
+| Success
+| Kitchen light: stored password forgotten
+| demo
+## entry
+div.log key=000000000025
+  span.num.sub
+    "07:48"
+  span.tag
+    "Password"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Kitchen light: device password set"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 07:48
+| Password
+| Success
+| Kitchen light: device password set
+| demo
+## entry
+div.log key=000000000026
+  span.num.sub
+    "07:41"
+  span.tag
+    "Password"
+  div.log-body.bad
+    span.tag.sev-error
+      "Error"
+    div
+      div
+        "Kitchen light: storing the password failed"
+      div.bad
+        "Device not reachable"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 07:41
+| Password
+| Error
+| Kitchen light: storing the password failed
+| Device not reachable
+| demo
+## entry
+div.log key=000000000027
+  span.num.sub
+    "07:34"
+  span.tag
+    "Password"
+  div.log-body.bad
+    span.tag.sev-error
+      "Error"
+    div
+      div
+        "Kitchen light: enabling protection failed"
+      div.bad
+        "Device not reachable"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 07:34
+| Password
+| Error
+| Kitchen light: enabling protection failed
+| Device not reachable
+| demo
+## entry
+div.log key=000000000028
+  span.num.sub
+    "07:27"
+  span.tag
+    "Password"
+  div.log-body.bad
+    span.tag.sev-error
+      "Error"
+    div
+      div
+        "Kitchen light: changing the password failed"
+      div.bad
+        "Device not reachable"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 07:27
+| Password
+| Error
+| Kitchen light: changing the password failed
+| Device not reachable
+| demo
+## entry
+div.log key=000000000029
+  span.num.sub
+    "07:20"
+  span.tag
+    "Password"
+  div.log-body.bad
+    span.tag.sev-error
+      "Error"
+    div
+      div
+        "Kitchen light: removing protection failed"
+      div.bad
+        "Device not reachable"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 07:20
+| Password
+| Error
+| Kitchen light: removing protection failed
+| Device not reachable
+| demo
+## entry
+div.log key=00000000002a
+  span.num.sub
+    "07:13"
+  span.tag
+    "Password"
+  div.log-body.bad
+    span.tag.sev-error
+      "Error"
+    div
+      div
+        "Kitchen light: forgetting the password failed"
+      div.bad
+        "Device not reachable"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 07:13
+| Password
+| Error
+| Kitchen light: forgetting the password failed
+| Device not reachable
+| demo
+## entry
+div.log key=00000000002b
+  span.num.sub
+    "07:06"
+  span.tag
+    "Password"
+  div.log-body.bad
+    span.tag.sev-error
+      "Error"
+    div
+      div
+        "Hall: device password test failed"
+  span.user
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 07:06
+| Password
+| Error
+| Hall: device password test failed
+## entry
+div.log key=00000000002c
+  span.num.sub
+    "06:59"
+  span.tag
+    "Password"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Hall: password changed – not stored in this app"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 06:59
+| Password
+| Success
+| Hall: password changed – not stored in this app
+| demo
+## entry
+div.log key=00000000002d
+  span.num.sub
+    "06:52"
+  span.tag
+    "Password"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Hall: renamed"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 06:52
+| Password
+| Success
+| Hall: renamed
+| demo
+## entry
+div.log key=00000000002e
+  span.num.sub
+    "06:45"
+  span.tag
+    "App settings"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Download base URL confirmed as the address of Home Assistant"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 06:45
+| App settings
+| Success
+| Download base URL confirmed as the address of Home Assistant
+| demo
+## entry
+div.log key=00000000002f
+  span.num.sub
+    "06:38"
+  span.tag
+    "App settings"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "App settings could not be saved"
+      div.sub
+        "Check time: 03:00 → 04:30"
+      div.sub
+        "Download base URL for the Shellys: – → http://192.168.1.20:8098"
+      div.sub
+        "secret_token: changed"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 06:38
+| App settings
+| Success
+| App settings could not be saved
+| Check time: 03:00 → 04:30
+| Download base URL for the Shellys: – → http://192.168.1.20:8098
+| secret_token: changed
+| demo
+## entry
+div.log key=000000000030
+  span.num.sub
+    "06:31"
+  span.tag
+    "App settings"
+  div.log-body.bad
+    span.tag.sev-error
+      "Error"
+    div
+      div
+        "App settings could not be saved"
+      div.sub
+        "Host port: 8098 → 8099"
+      div.bad
+        "Supervisor refused the port"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 06:31
+| App settings
+| Error
+| App settings could not be saved
+| Host port: 8098 → 8099
+| Supervisor refused the port
+| demo
+## entry
+div.log key=000000000031
+  span.num.sub
+    "06:24"
+  span.tag
+    "Log"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Log cleared · 42 entries deleted"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 06:24
+| Log
+| Success
+| Log cleared · 42 entries deleted
+| demo
+## entry
+div.log key=000000000032
+  span.num.sub
+    "06:17"
+  span.tag
+    "Log"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Log cleared · 1 entry deleted"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 06:17
+| Log
+| Success
+| Log cleared · 1 entry deleted
+| demo
+## entry
+div.log key=000000000033
+  span.num.sub
+    "06:10"
+  span.tag
+    "Log"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Log cleared · 0 entries deleted"
+  span.user
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 06:10
+| Log
+| Success
+| Log cleared · 0 entries deleted
+## entry
+div.log key=000000000034
+  span.num.sub
+    "06:03"
+  span.tag
+    "Store export"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Firmware store exported · 5 files (3 downloaded, 1 uploaded, 1 imported) · 9.0 MB"
+      div.sub
+        "4 backups of device settings included"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 06:03
+| Store export
+| Success
+| Firmware store exported · 5 files (3 downloaded, 1 uploaded, 1 imported) · 9.0 MB
+| 4 backups of device settings included
+| demo
+## entry
+div.log key=000000000035
+  span.num.sub
+    "05:56"
+  span.tag
+    "Store export"
+  div.log-body
+    span.tag.sev-warning
+      "Warning"
+    div
+      div
+        "Firmware store exported · 1 file (1 downloaded, 0 uploaded, 0 imported) · 1.0 MB"
+      div.warnc
+        "2 damaged stored files left out (SHA-256 no longer matches)"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 05:56
+| Store export
+| Warning
+| Firmware store exported · 1 file (1 downloaded, 0 uploaded, 0 imported) · 1.0 MB
+| 2 damaged stored files left out (SHA-256 no longer matches)
+| demo
+## entry
+div.log key=000000000036
+  span.num.sub
+    "05:49"
+  span.tag
+    "Store export"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Firmware store exported · 0 files (0 downloaded, 0 uploaded, 0 imported) · 0.0 MB"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 05:49
+| Store export
+| Success
+| Firmware store exported · 0 files (0 downloaded, 0 uploaded, 0 imported) · 0.0 MB
+| demo
+## entry
+div.log key=000000000037
+  span.num.sub
+    "05:42"
+  span.tag
+    "Store import"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Firmware store imported · 3 new · 2 already stored (1 with data added) · 0 conflicts"
+      div.sub
+        "2 backups of device settings imported"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 05:42
+| Store import
+| Success
+| Firmware store imported · 3 new · 2 already stored (1 with data added) · 0 conflicts
+| 2 backups of device settings imported
+| demo
+## entry
+div.log key=000000000038
+  span.num.sub
+    "05:35"
+  span.tag
+    "Store import"
+  div.log-body
+    span.tag.sev-warning
+      "Warning"
+    div
+      div
+        "Firmware store imported · 1 new · 0 already stored (0 with data added) · 2 conflicts"
+      div.sub
+        "Conflicts – stored file kept: Plus1 1.5.0, Mini1 1.2.0"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 05:35
+| Store import
+| Warning
+| Firmware store imported · 1 new · 0 already stored (0 with data added) · 2 conflicts
+| Conflicts – stored file kept: Plus1 1.5.0, Mini1 1.2.0
+| demo
+## entry
+div.log key=000000000039
+  span.num.sub
+    "05:28"
+  span.tag
+    "Store import"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Firmware store imported · 0 new · 0 already stored (0 with data added) · 1 conflict"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 05:28
+| Store import
+| Success
+| Firmware store imported · 0 new · 0 already stored (0 with data added) · 1 conflict
+| demo
+## entry
+div.log key=00000000003a
+  span.num.sub
+    "05:21"
+  span.tag
+    "First start"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "First start: firmware store import skipped"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 05:21
+| First start
+| Success
+| First start: firmware store import skipped
+| demo
+## entry
+div.log key=00000000003b
+  span.num.sub
+    "05:14"
+  span.tag
+    "Firmware store"
+  div.log-body
+    span.tag.sev-warning
+      "Warning"
+    div
+      div
+        "Firmware store list was lost: 2 files read from the disk – they could have been changed · 1 unknown file (Firmware tab)"
+      div.sub
+        "Plus1 1.5.0 · SHA ab12cd34ef56…"
+      div.sub
+        "Mini1 1.2.0 · SHA …"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 05:14
+| Firmware store
+| Warning
+| Firmware store list was lost: 2 files read from the disk – they could have been changed · 1 unknown file (Firmware tab)
+| Plus1 1.5.0 · SHA ab12cd34ef56…
+| Mini1 1.2.0 · SHA …
+| demo
+## entry
+div.log key=00000000003c
+  span.num.sub
+    "05:07"
+  span.tag
+    "Firmware store"
+  div.log-body
+    span.tag.sev-warning
+      "Warning"
+    div
+      div
+        "Firmware store list was lost: 1 file read from the disk – they could have been changed"
+      div.sub
+        "Plus1 1.4.0 · SHA 1234567890ab…"
+  span.user
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 05:07
+| Firmware store
+| Warning
+| Firmware store list was lost: 1 file read from the disk – they could have been changed
+| Plus1 1.4.0 · SHA 1234567890ab…
+## entry
+div.log key=00000000003d
+  span.num.sub
+    "05:00"
+  span.tag
+    "Device"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Old plug: removed from the list"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 05:00
+| Device
+| Success
+| Old plug: removed from the list
+| demo
+## entry
+div.log key=00000000003e
+  span.num.sub
+    "04:53"
+  span.tag
+    "Device"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Older plug: removed from the list"
+  span.user
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 04:53
+| Device
+| Success
+| Older plug: removed from the list
+## entry
+div.log key=00000000003f
+  span.num.sub
+    "04:46"
+  span.tag
+    "Device"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Hall: held update 1.5.0 offered now"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 04:46
+| Device
+| Success
+| Hall: held update 1.5.0 offered now
+| demo
+## entry
+div.log key=000000000040
+  span.num.sub
+    "04:39"
+  span.tag
+    "Device"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Hall: held update  offered now"
+  span.user
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 04:39
+| Device
+| Success
+| Hall: held update offered now
+## entry
+div.log key=000000000041
+  span.num.sub
+    "04:32"
+  span.tag
+    "Device"
+  div.log-body
+    span.tag.sev-warning
+      "Warning"
+    div
+      div
+        "Sauna: beta version 1.6.0-beta1 withdrawn – beta firmware is switched off"
+  span.user
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 04:32
+| Device
+| Warning
+| Sauna: beta version 1.6.0-beta1 withdrawn – beta firmware is switched off
+## entry
+div.log key=000000000042
+  span.num.sub
+    "04:25"
+  span.tag
+    "Device"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Boiler: certificate trusted (SHA-256 AB:CD:EF:01)"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 04:25
+| Device
+| Success
+| Boiler: certificate trusted (SHA-256 AB:CD:EF:01)
+| demo
+## entry
+div.log key=000000000043
+  span.num.sub
+    "04:18"
+  span.tag
+    "Device"
+  div.log-body
+    span.tag.sev-warning
+      "Warning"
+    div
+      div
+        "Wallbox meter: changed certificate trusted (SHA-256 ?)"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 04:18
+| Device
+| Warning
+| Wallbox meter: changed certificate trusted (SHA-256 ?)
+| demo
+## entry
+div.log key=000000000044
+  span.num.sub
+    "04:11"
+  span.tag
+    "Device"
+  div.log-body
+    span.tag.sev-warning
+      "Warning"
+    div
+      div
+        "Pool pump: back to HTTP – HTTPS is switched off on the Shelly, its certificate is no longer trusted"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 04:11
+| Device
+| Warning
+| Pool pump: back to HTTP – HTTPS is switched off on the Shelly, its certificate is no longer trusted
+| demo
+## entry
+div.log key=000000000045
+  span.num.sub
+    "04:04"
+  span.tag
+    "Schedule"
+  div.log-body
+    span.tag.sev-warning
+      "Warning"
+    div
+      details closed
+        summary
+          "“Weekly restart”: Restart · scheduled · 22 of 23 restarted · 1 not reachable · 2 left out · 241 s"
+        ul
+          li.bad
+            "Hall: Device not reachable"
+          li.okc
+            "Kitchen: restarted"
+          li.neutral
+            "Attic: cloud switched off"
+          li.neutral
+            "Doorbell: left out – battery device"
+          li.neutral
+            "Garage door: left out – ignored"
+  span.user
+    "Schedule"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 04:04
+| Schedule
+| Warning
+| “Weekly restart”: Restart · scheduled · 22 of 23 restarted · 1 not reachable · 2 left out · 241 s
+| Hall: Device not reachable
+| Kitchen: restarted
+| Attic: cloud switched off
+| Doorbell: left out – battery device
+| Garage door: left out – ignored
+| Schedule
+## entry
+div.log key=000000000046
+  span.num.sub
+    "03:57"
+  span.tag
+    "Schedule"
+  div.log-body.bad
+    span.tag.sev-error
+      "Error"
+    div
+      details closed
+        summary
+          "“Weekly backup”: Backup · run now · 1 stored · 1 unchanged · 1 asleep · 1 not backed up · 6 s"
+        ul
+          li.okc
+            "Kitchen light: stored"
+          li.okc
+            "Bathroom: unchanged – same as the last backup"
+          li.warnc
+            "Doorbell: not backed up – battery device asleep"
+          li.bad
+            "Hall: not backed up – Device reports: out of memory"
+          li.neutral
+            "Attic: not backed up – odd"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 03:57
+| Schedule
+| Error
+| “Weekly backup”: Backup · run now · 1 stored · 1 unchanged · 1 asleep · 1 not backed up · 6 s
+| Kitchen light: stored
+| Bathroom: unchanged – same as the last backup
+| Doorbell: not backed up – battery device asleep
+| Hall: not backed up – Device reports: out of memory
+| Attic: not backed up – odd
+| demo
+## entry
+div.log key=000000000047
+  span.num.sub
+    "03:50"
+  span.tag
+    "Schedule"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "“Daily cloud off”: Cloud off · scheduled · nothing to do · 0 s"
+  span.user
+    "Schedule"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 03:50
+| Schedule
+| Success
+| “Daily cloud off”: Cloud off · scheduled · nothing to do · 0 s
+| Schedule
+## entry
+div.log key=000000000048
+  span.num.sub
+    "03:43"
+  span.tag
+    "Schedule"
+  div.log-body
+    span.tag.sev-warning
+      "Warning"
+    div
+      div
+        "“Weekly restart”: Restart missed (2026-03-19 03:15)"
+      div.sub
+        "Home Assistant was not running"
+  span.user
+    "Schedule"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 03:43
+| Schedule
+| Warning
+| “Weekly restart”: Restart missed (2026-03-19 03:15)
+| Home Assistant was not running
+| Schedule
+## entry
+div.log key=000000000049
+  span.num.sub
+    "03:36"
+  span.tag
+    "Schedule"
+  div.log-body
+    span.tag.sev-warning
+      "Warning"
+    div
+      div
+        "“Weekly backup”: Backup missed (–)"
+  span.user
+    "Schedule"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 03:36
+| Schedule
+| Warning
+| “Weekly backup”: Backup missed (–)
+| Schedule
+## entry
+div.log key=00000000004a
+  span.num.sub
+    "03:29"
+  span.tag
+    "Schedule"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Schedule “Nightly backup” created · Backup · daily 03:15 · all devices"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 03:29
+| Schedule
+| Success
+| Schedule “Nightly backup” created · Backup · daily 03:15 · all devices
+| demo
+## entry
+div.log key=00000000004b
+  span.num.sub
+    "03:22"
+  span.tag
+    "Schedule"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Schedule “Nightly backup” changed"
+      div.sub
+        "time: 03:15 → 04:00"
+      div.sub
+        "devices: all → 5"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 03:22
+| Schedule
+| Success
+| Schedule “Nightly backup” changed
+| time: 03:15 → 04:00
+| devices: all → 5
+| demo
+## entry
+div.log key=00000000004c
+  span.num.sub
+    "03:15"
+  span.tag
+    "Schedule"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Schedule “Nightly backup” deleted"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 03:15
+| Schedule
+| Success
+| Schedule “Nightly backup” deleted
+| demo
+## entry
+div.log key=00000000004d
+  span.num.sub
+    "03:08"
+  span.tag
+    "Schedule"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Schedule “Weekly restart” paused"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 03:08
+| Schedule
+| Success
+| Schedule “Weekly restart” paused
+| demo
+## entry
+div.log key=00000000004e
+  span.num.sub
+    "03:01"
+  span.tag
+    "Backup"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Kitchen light: backup stored · manual before rewiring · 2 KB · settings, 1 script, 2 schedules, 0 webhooks"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 03:01
+| Backup
+| Success
+| Kitchen light: backup stored · manual before rewiring · 2 KB · settings, 1 script, 2 schedules, 0 webhooks
+| demo
+## entry
+div.log key=00000000004f
+  span.num.sub
+    "02:54"
+  span.tag
+    "Backup"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Hall: backup stored · schedule “Weekly backup” · 1 KB · settings, 1 action (actions not readable)"
+  span.user
+    "Schedule"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 02:54
+| Backup
+| Success
+| Hall: backup stored · schedule “Weekly backup” · 1 KB · settings, 1 action (actions not readable)
+| Schedule
+## entry
+div.log key=000000000050
+  span.num.sub
+    "02:47"
+  span.tag
+    "Backup"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Attic: backup stored · before update 1.4.0 → 1.5.0 · 1 KB · settings, 3 actions"
+  span.user
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 02:47
+| Backup
+| Success
+| Attic: backup stored · before update 1.4.0 → 1.5.0 · 1 KB · settings, 3 actions
+## entry
+div.log key=000000000051
+  span.num.sub
+    "02:40"
+  span.tag
+    "Backup"
+  div.log-body.bad
+    span.tag.sev-error
+      "Error"
+    div
+      div
+        "Office desk: backup failed · before downgrade 1.5.0 → 1.4.0"
+      div.bad
+        "Device reports: out of memory while reading the scripts"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 02:40
+| Backup
+| Error
+| Office desk: backup failed · before downgrade 1.5.0 → 1.4.0
+| Device reports: out of memory while reading the scripts
+| demo
+## entry
+div.log key=000000000052
+  span.num.sub
+    "02:33"
+  span.tag
+    "Backup"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Hall: backup of 2026-03-08 20:00 removed – more than 10 stored"
+  span.user
+    "Schedule"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 02:33
+| Backup
+| Success
+| Hall: backup of 2026-03-08 20:00 removed – more than 10 stored
+| Schedule
+## entry
+div.log key=000000000053
+  span.num.sub
+    "02:26"
+  span.tag
+    "Backup"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Hall: backup of 2026-03-09 23:46 deleted"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 02:26
+| Backup
+| Success
+| Hall: backup of 2026-03-09 23:46 deleted
+| demo
+## entry
+div.log key=000000000054
+  span.num.sub
+    "02:19"
+  span.tag
+    "Backup"
+  div.log-body
+    span.tag.sev-warning
+      "Warning"
+    div
+      div
+        "Bedroom shutter: backup of 2026-02-25 06:13 restored · settings, scripts · 7 changes · 1 not applied"
+      div.bad
+        "The device could not be read again – nothing is confirmed"
+      div.bad
+        "The device did not answer again after the restart"
+      ul
+        li.warnc
+          "settings · MQTT · Server: Device reports: invalid value for server"
+        li.warnc
+          "scripts · light.js"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 02:19
+| Backup
+| Warning
+| Bedroom shutter: backup of 2026-02-25 06:13 restored · settings, scripts · 7 changes · 1 not applied
+| The device could not be read again – nothing is confirmed
+| The device did not answer again after the restart
+| settings · MQTT · Server: Device reports: invalid value for server
+| scripts · light.js
+| demo
+## entry
+div.log key=000000000055
+  span.num.sub
+    "02:12"
+  span.tag
+    "Backup"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Bedroom shutter: backup of 2026-02-25 06:13 restored · settings · 1 change"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 02:12
+| Backup
+| Success
+| Bedroom shutter: backup of 2026-02-25 06:13 restored · settings · 1 change
+| demo
+## entry
+div.log key=000000000056
+  span.num.sub
+    "02:05"
+  span.tag
+    "Backup"
+  div.log-body.bad
+    span.tag.sev-error
+      "Error"
+    div
+      div
+        "Hall: restoring the backup of 2026-02-26 10:00 failed"
+      div.bad
+        "Device not reachable"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 02:05
+| Backup
+| Error
+| Hall: restoring the backup of 2026-02-26 10:00 failed
+| Device not reachable
+| demo
+## entry
+div.log key=000000000057
+  span.num.sub
+    "01:58"
+  span.tag
+    "Backup"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Hall: backup of 2026-02-27 13:46 downloaded"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 01:58
+| Backup
+| Success
+| Hall: backup of 2026-02-27 13:46 downloaded
+| demo
+## entry
+div.log key=000000000058
+  span.num.sub
+    "01:51"
+  span.tag
+    "Backup"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Hall: backup of 2026-02-28 17:33 imported · 2 KB · settings, 2 scripts, 1 schedule, 3 webhooks"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 01:51
+| Backup
+| Success
+| Hall: backup of 2026-02-28 17:33 imported · 2 KB · settings, 2 scripts, 1 schedule, 3 webhooks
+| demo
+## entry
+div.log key=000000000059
+  span.num.sub
+    "01:44"
+  span.tag
+    "Backup"
+  div.log-body
+    span.tag.sev-warning
+      "Warning"
+    div
+      details closed
+        summary
+          "Entrance: compared after the update · 12 settings changed · 3 new fields · 1 removed field · 2 scripts ran before"
+        ul
+          li.warnc
+            "MQTT · Server: changed"
+          li.warnc
+            "Wi-Fi · SSID: changed"
+          li.neutral
+            "… 10 more"
+          li.bad
+            "Script “light.js”: ran before the update, not running now"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 01:44
+| Backup
+| Warning
+| Entrance: compared after the update · 12 settings changed · 3 new fields · 1 removed field · 2 scripts ran before
+| MQTT · Server: changed
+| Wi-Fi · SSID: changed
+| … 10 more
+| Script “light.js”: ran before the update, not running now
+| demo
+## entry
+div.log key=00000000005a
+  span.num.sub
+    "01:37"
+  span.tag
+    "Backup"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Entrance: compared after the update · 0 settings changed · 1 new field"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 01:37
+| Backup
+| Success
+| Entrance: compared after the update · 0 settings changed · 1 new field
+| demo
+## entry
+div.log key=00000000005b
+  span.num.sub
+    "01:30"
+  span.tag
+    "Backup"
+  div.log-body
+    span.tag.sev-warning
+      "Warning"
+    div
+      details closed
+        summary
+          "Entrance: compared after the update · 1 setting changed · 0 new fields"
+        ul
+          li.warnc
+            "Name: changed"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 01:30
+| Backup
+| Warning
+| Entrance: compared after the update · 1 setting changed · 0 new fields
+| Name: changed
+| demo
+## entry
+div.log key=00000000005c
+  span.num.sub
+    "01:23"
+  span.tag
+    "Backup"
+  div.log-body
+    span.tag.sev-warning
+      "Warning"
+    div
+      div
+        "Entrance: comparison after the update failed"
+      div.bad
+        "Device not reachable"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 01:23
+| Backup
+| Warning
+| Entrance: comparison after the update failed
+| Device not reachable
+| demo
+## entry
+div.log key=00000000005d
+  span.num.sub
+    "01:16"
+  span.tag
+    "Backup"
+  div.log-body
+    span.tag.sev-warning
+      "Warning"
+    div
+      details closed
+        summary
+          "Entrance: compared after the update · 0 settings changed · 0 new fields"
+        ul
+          li.bad
+            "Script “a.js”: ran before the update, not running now"
+          li.bad
+            "Script “b.js”: ran before the update, not running now"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 01:16
+| Backup
+| Warning
+| Entrance: compared after the update · 0 settings changed · 0 new fields
+| Script “a.js”: ran before the update, not running now
+| Script “b.js”: ran before the update, not running now
+| demo
+## entry
+div.log key=00000000005e
+  span.num.sub
+    "01:09"
+  span.tag
+    "Backup"
+  div.log-body
+    span.tag.sev-warning
+      "Warning"
+    div
+      details closed
+        summary
+          "Backup run · manual · 4 devices · 6 s · 2 stored · 1 asleep · 1 not backed up"
+        ul
+          li.okc
+            "Kitchen light: stored · 2 KB · settings, 1 script, 0 schedules, 0 webhooks"
+          li.okc
+            "Hall: stored · 1 KB · settings, 2 actions"
+          li.warnc
+            "Doorbell: not backed up – battery device asleep"
+          li.bad
+            "Garage door: not backed up – Device not reachable"
+          li.okc
+            "Attic: not backed up – refused"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 01:09
+| Backup
+| Warning
+| Backup run · manual · 4 devices · 6 s · 2 stored · 1 asleep · 1 not backed up
+| Kitchen light: stored · 2 KB · settings, 1 script, 0 schedules, 0 webhooks
+| Hall: stored · 1 KB · settings, 2 actions
+| Doorbell: not backed up – battery device asleep
+| Garage door: not backed up – Device not reachable
+| Attic: not backed up – refused
+| demo
+## entry
+div.log key=00000000005f
+  span.num.sub
+    "01:02"
+  span.tag
+    "Backup"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Backup run · manual · 0 devices · 0 s · nothing stored"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 01:02
+| Backup
+| Success
+| Backup run · manual · 0 devices · 0 s · nothing stored
+| demo
+## entry
+div.log key=000000000060
+  span.num.sub
+    "00:55"
+  span.tag
+    "Backup"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Hall: backup renamed"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 00:55
+| Backup
+| Success
+| Hall: backup renamed
+| demo
+## entry
+div.log key=000000000061
+  span.num.sub
+    "00:48"
+  span.tag
+    "Connection test"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Download server reachable · tested with Hall · http://192.168.1.20:8098/"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 00:48
+| Connection test
+| Success
+| Download server reachable · tested with Hall · http://192.168.1.20:8098/
+| demo
+## entry
+div.log key=000000000062
+  span.num.sub
+    "00:41"
+  span.tag
+    "Connection test"
+  div.log-body.bad
+    span.tag.sev-error
+      "Error"
+    div
+      details closed
+        summary
+          "Download server not reachable · tested with Hall · http://192.168.1.20:8098/"
+        div
+          div.bad
+            "The Shelly could not reach the download server"
+          div.sub
+            "Device answer: Connection refused"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 00:41
+| Connection test
+| Error
+| Download server not reachable · tested with Hall · http://192.168.1.20:8098/
+| The Shelly could not reach the download server
+| Device answer: Connection refused
+| demo
+## entry
+div.log key=000000000063
+  span.num.sub
+    "00:34"
+  span.tag
+    "Connection test"
+  div.log-body.bad
+    span.tag.sev-error
+      "Error"
+    div
+      details closed
+        summary
+          "Download server not reachable · tested with – · –"
+        div
+          div.bad
+            "No device to test with"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 00:34
+| Connection test
+| Error
+| Download server not reachable · tested with – · –
+| No device to test with
+| demo
+## entry
+div.log
+  span.num.sub
+    "00:27"
+  span.tag
+    "Installation"
+  div.log-body.bad
+    span.tag.sev-error
+      "Error"
+    div
+      div
+        "Hall: installation failed · 1.0.0 → 1.1.0 "
+  span.user
+  button.icon.red.log-del disabled aria=Delete entry
+    svg.svg
+-- text
+| 00:27
+| Installation
+| Error
+| Hall: installation failed · 1.0.0 → 1.1.0
+### 360 px
+# 2026-03-20 · Friday
+## entry
+div.log-m key=000000000001
+  div.log-head
+    span.num.sub
+      "12:00"
+    span.tag
+      "Check"
+    span.tag.sev-warning
+      "Warning"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "Scheduled check cancelled"
+        span.user
+          "Schedule"
+      div
+        "another check or installation was running"
+        span.chev
+    div.log-details
+      div.sub
+-- text
+| 12:00
+| Check
+| Warning
+| Scheduled check cancelled
+| Schedule
+| another check or installation was running
+## entry
+div.log-m key=000000000002
+  div.log-head
+    span.num.sub
+      "11:53"
+    span.tag
+      "Check"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "Manual · 12 devices · 14.2 s"
+        span.user
+          "demo"
+      div
+        "2 updates available"
+        span.chev
+    div.log-details
+      div.sub
+        "2 updates available"
+-- text
+| 11:53
+| Check
+| Success
+| Manual · 12 devices · 14.2 s
+| demo
+| 2 updates available
+| 2 updates available
+## entry
+div.log-m key=000000000003
+  div.log-head
+    span.num.sub
+      "11:46"
+    span.tag
+      "Check"
+    span.tag.sev-error
+      "Error"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div
+        "Manual · 12 devices · 9.1 s"
+      div
+        "1 device not reachable"
+        span.chev
+    div.log-details
+      ul
+        li.bad
+          "Hall: Device not reachable"
+        li.okc
+          "Kitchen: 1.3.0 → 1.4.0"
+-- text
+| 11:46
+| Check
+| Error
+| Manual · 12 devices · 9.1 s
+| 1 device not reachable
+| Hall: Device not reachable
+| Kitchen: 1.3.0 → 1.4.0
+## entry
+div.log-m key=000000000004
+  div.log-head
+    span.num.sub
+      "11:39"
+    span.tag
+      "Check"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "Manual · 25 devices · 41.2 s"
+        span.user
+          "demo"
+      div
+        "0 updates · 0 warnings · 0 errors"
+        span.chev
+    div.log-details
+      div.sub
+        "0 updates · 0 warnings · 0 errors"
+-- text
+| 11:39
+| Check
+| Success
+| Manual · 25 devices · 41.2 s
+| demo
+| 0 updates · 0 warnings · 0 errors
+| 0 updates · 0 warnings · 0 errors
+## entry
+div.log-m key=000000000005
+  div.log-head
+    span.num.sub
+      "11:32"
+    span.tag
+      "Check"
+    span.tag.sev-error
+      "Error"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "Manual · 23 devices · 30.7 s"
+        span.user
+          "demo"
+      div
+        "2 updates · 1 warning · 1 error · 2 ignored"
+        span.chev
+    div.log-details
+      ul
+        li.okc
+          "Sauna: 1.4.0 → 1.5.0 (beta)"
+        li.okc
+          "Pool pump: 1.4.0 → 1.5.0 · Firmware store (downloaded from Shelly earlier)"
+        li.warnc
+          "Office desk: 1.4.0 → 1.5.0 · Firmware store (uploaded file)"
+        li.bad
+          "Hall: Device not reachable"
+        li.okc
+          "Attic: – → 1.5.0"
+        li.neutral
+          "Garage door: ignored – not checked"
+        li.neutral
+          "Doorbell: ignored – not checked"
+-- text
+| 11:32
+| Check
+| Error
+| Manual · 23 devices · 30.7 s
+| demo
+| 2 updates · 1 warning · 1 error · 2 ignored
+| Sauna: 1.4.0 → 1.5.0 (beta)
+| Pool pump: 1.4.0 → 1.5.0 · Firmware store (downloaded from Shelly earlier)
+| Office desk: 1.4.0 → 1.5.0 · Firmware store (uploaded file)
+| Hall: Device not reachable
+| Attic: – → 1.5.0
+| Garage door: ignored – not checked
+| Doorbell: ignored – not checked
+## entry
+div.log-m key=000000000006
+  div.log-head
+    span.num.sub
+      "11:25"
+    span.tag
+      "Check"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "After-installation · 2 devices · 2.4 s"
+        span.user
+          "demo"
+      div
+        "2 updates · 0 warnings · 0 errors"
+        span.chev
+    div.log-details
+      ul
+        li.okc
+          "Entrance: 1.4.0 → 1.5.0"
+        li.okc
+          "Bathroom: 1.4.0 → 1.5.0 (beta)"
+-- text
+| 11:25
+| Check
+| Success
+| After-installation · 2 devices · 2.4 s
+| demo
+| 2 updates · 0 warnings · 0 errors
+| Entrance: 1.4.0 → 1.5.0
+| Bathroom: 1.4.0 → 1.5.0 (beta)
+## entry
+div.log-m key=000000000007
+  div.log-head
+    span.num.sub
+      "11:18"
+    span.tag
+      "Check"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "After-intermediate-version · 1 device · 1.4 s"
+        span.user
+          "demo"
+      div
+        "0 updates · 0 warnings · 0 errors · 1 ignored"
+        span.chev
+    div.log-details
+      ul
+        li.neutral
+          "Garage door: ignored – not checked"
+-- text
+| 11:18
+| Check
+| Success
+| After-intermediate-version · 1 device · 1.4 s
+| demo
+| 0 updates · 0 warnings · 0 errors · 1 ignored
+| Garage door: ignored – not checked
+## entry
+div.log-m key=000000000008
+  div.log-head
+    span.num.sub
+      "11:11"
+    span.tag
+      "Check"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "Single-device · 1 device · 1.2 s"
+        span.user
+          "demo"
+      div
+        "1 update · 0 warnings · 0 errors"
+        span.chev
+    div.log-details
+      div.sub
+        "1 update · 0 warnings · 0 errors"
+-- text
+| 11:11
+| Check
+| Success
+| Single-device · 1 device · 1.2 s
+| demo
+| 1 update · 0 warnings · 0 errors
+| 1 update · 0 warnings · 0 errors
+## entry
+div.log-m key=000000000009
+  div.log-head
+    span.num.sub
+      "11:04"
+    span.tag
+      "Check"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div
+        "Scheduled · 3 devices · 3 s"
+      div
+        "0 updates · 0 warnings · 0 errors"
+        span.chev
+    div.log-details
+      div.sub
+        "0 updates · 0 warnings · 0 errors"
+-- text
+| 11:04
+| Check
+| Success
+| Scheduled · 3 devices · 3 s
+| 0 updates · 0 warnings · 0 errors
+| 0 updates · 0 warnings · 0 errors
+## entry
+div.log-m key=00000000000a
+  div.log-head
+    span.num.sub
+      "10:57"
+    span.tag
+      "Download"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "Plus1 1.5.0"
+          span.chev
+        span.user
+          "Schedule"
+    div.log-details
+      div
+        "Firmware downloaded: Plus1 1.5.0 · 1.8 MB · SHA ab12cd34ef56… "
+-- text
+| 10:57
+| Download
+| Success
+| Plus1 1.5.0
+| Schedule
+| Firmware downloaded: Plus1 1.5.0 · 1.8 MB · SHA ab12cd34ef56…
+## entry
+div.log-m key=00000000000b
+  div.log-head
+    span.num.sub
+      "10:50"
+    span.tag
+      "Download"
+    span.tag.sev-warning
+      "Warning"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "Plus2PM 1.6.0-beta1"
+          span.chev
+        span.user
+          "demo"
+    div.log-details
+      div
+        "Firmware downloaded: Plus2PM 1.6.0-beta1 · 2.0 MB · SHA 0123456789ab… "
+        span.tag.warn
+          "HTTP only"
+        span.tag.beta
+          "Beta"
+-- text
+| 10:50
+| Download
+| Warning
+| Plus2PM 1.6.0-beta1
+| demo
+| Firmware downloaded: Plus2PM 1.6.0-beta1 · 2.0 MB · SHA 0123456789ab… HTTP onlyBeta
+## entry
+div.log-m key=00000000000c
+  div.log-head
+    span.num.sub
+      "10:43"
+    span.tag
+      "Download"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div
+        "Pro4PM 1.5.1"
+        span.chev
+    div.log-details
+      div
+        "Firmware downloaded: Pro4PM 1.5.1 · 0.0 MB · SHA … "
+-- text
+| 10:43
+| Download
+| Success
+| Pro4PM 1.5.1
+| Firmware downloaded: Pro4PM 1.5.1 · 0.0 MB · SHA …
+## entry
+div.log-m key=00000000000d
+  div.log-head
+    span.num.sub
+      "10:36"
+    span.tag
+      "Upload"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "Plus1 1.1.0"
+          span.chev
+        span.user
+          "demo"
+    div.log-details
+      div
+        "Firmware uploaded: Plus1 1.1.0 · 0.0 MB · SHA ffeeddccbbaa… · SHA-256 checked"
+-- text
+| 10:36
+| Upload
+| Success
+| Plus1 1.1.0
+| demo
+| Firmware uploaded: Plus1 1.1.0 · 0.0 MB · SHA ffeeddccbbaa… · SHA-256 checked
+## entry
+div.log-m key=00000000000e
+  div.log-head
+    span.num.sub
+      "10:29"
+    span.tag
+      "Upload"
+    span.tag.sev-warning
+      "Warning"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "Mini1 1.2.0"
+          span.chev
+        span.user
+          "demo"
+    div.log-details
+      div
+        "Firmware uploaded: Mini1 1.2.0 · 0.5 MB · SHA 998877665544… · SHA-256 not checked"
+-- text
+| 10:29
+| Upload
+| Warning
+| Mini1 1.2.0
+| demo
+| Firmware uploaded: Mini1 1.2.0 · 0.5 MB · SHA 998877665544… · SHA-256 not checked
+## entry
+div.log-m key=00000000000f
+  div.log-head
+    span.num.sub
+      "10:22"
+    span.tag
+      "Installation"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "Pool pump: started"
+          span.chev
+        span.user
+          "demo"
+    div.log-details
+      div
+        "Pool pump: installation started · 1.4.0 → 1.5.0 "
+-- text
+| 10:22
+| Installation
+| Success
+| Pool pump: started
+| demo
+| Pool pump: installation started · 1.4.0 → 1.5.0
+## entry
+div.log-m key=000000000010
+  div.log-head
+    span.num.sub
+      "10:15"
+    span.tag
+      "Installation"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "Entrance: confirmed"
+          span.chev
+        span.user
+          "demo"
+    div.log-details
+      div
+        "Entrance: installation confirmed · 1.4.0 → 1.5.0-beta2 "
+        span.tag.warn
+          "Not verified by the update server"
+        span.tag.beta
+          "Beta"
+-- text
+| 10:15
+| Installation
+| Success
+| Entrance: confirmed
+| demo
+| Entrance: installation confirmed · 1.4.0 → 1.5.0-beta2 Not verified by the update serverBeta
+## entry
+div.log-m key=000000000011
+  div.log-head
+    span.num.sub
+      "10:08"
+    span.tag
+      "Installation"
+    span.tag.sev-warning
+      "Warning"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "Pool pump: not confirmed"
+          span.chev
+        span.user
+          "demo"
+    div.log-details
+      div
+        "Pool pump: installation not confirmed · 1.4.0 → 1.5.0 "
+      div.sub
+        "The device still reports 1.4.0 after the restart"
+-- text
+| 10:08
+| Installation
+| Warning
+| Pool pump: not confirmed
+| demo
+| Pool pump: installation not confirmed · 1.4.0 → 1.5.0
+| The device still reports 1.4.0 after the restart
+## entry
+div.log-m key=000000000012
+  div.log-head
+    span.num.sub
+      "10:01"
+    span.tag
+      "Installation"
+    span.tag.sev-error
+      "Error"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "Office desk: downgrade failed"
+          span.chev
+        span.user
+          "demo"
+    div.log-details
+      div
+        "Office desk: downgrade failed · 1.5.0 → 1.4.0 "
+      div.sub
+        "Device reports: update failed"
+-- text
+| 10:01
+| Installation
+| Error
+| Office desk: downgrade failed
+| demo
+| Office desk: downgrade failed · 1.5.0 → 1.4.0
+| Device reports: update failed
+## entry
+div.log-m key=000000000013
+  div.log-head
+    span.num.sub
+      "09:54"
+    span.tag
+      "Installation"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "Bathroom: scheduled"
+          span.chev
+        span.user
+          "demo"
+    div.log-details
+      div
+        "Bathroom: installation scheduled · 1.4.0 → 1.5.0 "
+      div.sub
+        "Install at 2026-03-21 03:00"
+-- text
+| 09:54
+| Installation
+| Success
+| Bathroom: scheduled
+| demo
+| Bathroom: installation scheduled · 1.4.0 → 1.5.0
+| Install at 2026-03-21 03:00
+## entry
+div.log-m key=000000000014
+  div.log-head
+    span.num.sub
+      "09:47"
+    span.tag
+      "Installation"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "Bathroom: schedule cancelled"
+          span.chev
+        span.user
+          "demo"
+    div.log-details
+      div
+        "Bathroom: installation schedule cancelled · 1.4.0 → 1.5.0 "
+-- text
+| 09:47
+| Installation
+| Success
+| Bathroom: schedule cancelled
+| demo
+| Bathroom: installation schedule cancelled · 1.4.0 → 1.5.0
+## entry
+div.log-m key=000000000015
+  div.log-head
+    span.num.sub
+      "09:40"
+    span.tag
+      "Installation"
+    span.tag.sev-warning
+      "Warning"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "Bathroom: scheduled, not started"
+          span.chev
+        span.user
+          "Schedule"
+    div.log-details
+      div
+        "Bathroom: installation scheduled, not started · 1.4.0 → 1.5.0 "
+      div.sub
+        "The device was busy"
+-- text
+| 09:40
+| Installation
+| Warning
+| Bathroom: scheduled, not started
+| Schedule
+| Bathroom: installation scheduled, not started · 1.4.0 → 1.5.0
+| The device was busy
+## entry
+div.log-m key=000000000016
+  div.log-head
+    span.num.sub
+      "09:33"
+    span.tag
+      "Installation"
+    span.tag.sev-error
+      "Error"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "Bathroom: scheduled, missed"
+          span.chev
+        span.user
+          "Schedule"
+    div.log-details
+      div
+        "Bathroom: installation scheduled, missed · 1.4.0 → – "
+-- text
+| 09:33
+| Installation
+| Error
+| Bathroom: scheduled, missed
+| Schedule
+| Bathroom: installation scheduled, missed · 1.4.0 → –
+## entry
+div.log-m key=000000000017
+  div.log-head
+    span.num.sub
+      "09:26"
+    span.tag
+      "Installation"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "Hall: confirmed"
+          span.chev
+        span.user
+          "demo"
+    div.log-details
+      div
+        "Hall: installation confirmed · 1.4.0 → 1.5.0 "
+      div.sub
+        "Restarted by the app before the installation (Restart & install)"
+      div.sub
+        "Installed in two steps (the Shelly reorganised its memory)"
+-- text
+| 09:26
+| Installation
+| Success
+| Hall: confirmed
+| demo
+| Hall: installation confirmed · 1.4.0 → 1.5.0
+| Restarted by the app before the installation (Restart & install)
+| Installed in two steps (the Shelly reorganised its memory)
+## entry
+div.log-m key=000000000018
+  div.log-head
+    span.num.sub
+      "09:19"
+    span.tag
+      "Installation"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "Attic: mystery"
+          span.chev
+        span.user
+          "demo"
+    div.log-details
+      div
+        "Attic: installation mystery · – → – "
+-- text
+| 09:19
+| Installation
+| Success
+| Attic: mystery
+| demo
+| Attic: installation mystery · – → –
+## entry
+div.log-m key=000000000019
+  div.log-head
+    span.num.sub
+      "09:12"
+    span.tag
+      "Deleted"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "Unknown file"
+          span.chev
+        span.user
+          "demo"
+    div.log-details
+      div
+        "Unknown file deleted · 0.0 MB · SHA deadbeefdead…"
+-- text
+| 09:12
+| Deleted
+| Success
+| Unknown file
+| demo
+| Unknown file deleted · 0.0 MB · SHA deadbeefdead…
+## entry
+div.log-m key=00000000001a
+  div.log-head
+    span.num.sub
+      "09:05"
+    span.tag
+      "Deleted"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "Plus1 1.1.0"
+          span.chev
+        span.user
+          "demo"
+    div.log-details
+      div
+        "Firmware deleted: Plus1 1.1.0 (uploaded)"
+      div.sub
+        "No longer provided for: Hall, Entrance"
+-- text
+| 09:05
+| Deleted
+| Success
+| Plus1 1.1.0
+| demo
+| Firmware deleted: Plus1 1.1.0 (uploaded)
+| No longer provided for: Hall, Entrance
+## entry
+div.log-m key=00000000001b
+  div.log-head
+    span.num.sub
+      "08:58"
+    span.tag
+      "Deleted"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "Plus1 1.2.0"
+          span.chev
+        span.user
+          "demo"
+    div.log-details
+      div
+        "Firmware deleted: Plus1 1.2.0 (imported)"
+-- text
+| 08:58
+| Deleted
+| Success
+| Plus1 1.2.0
+| demo
+| Firmware deleted: Plus1 1.2.0 (imported)
+## entry
+div.log-m key=00000000001c
+  div.log-head
+    span.num.sub
+      "08:51"
+    span.tag
+      "Deleted"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "Pro4PM 1.3.0"
+          span.chev
+        span.user
+          "demo"
+    div.log-details
+      div
+        "Firmware deleted: Pro4PM 1.3.0"
+-- text
+| 08:51
+| Deleted
+| Success
+| Pro4PM 1.3.0
+| demo
+| Firmware deleted: Pro4PM 1.3.0
+## entry
+div.log-m key=00000000001d
+  div.log-head
+    span.num.sub
+      "08:44"
+    span.tag
+      "Setting"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "Pool pump"
+          span.chev
+        span.user
+          "demo"
+    div.log-details
+      div
+        "Pool pump"
+      div.sub
+        "Eco mode: on → off"
+      div.sub
+        "Name: – → Pool"
+-- text
+| 08:44
+| Setting
+| Success
+| Pool pump
+| demo
+| Pool pump
+| Eco mode: on → off
+| Name: – → Pool
+## entry
+div.log-m key=00000000001e
+  div.log-head
+    span.num.sub
+      "08:37"
+    span.tag
+      "Setting"
+    span.tag.sev-error
+      "Error"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "Hall"
+          span.chev
+        span.user
+          "demo"
+    div.log-details
+      div
+        "Hall"
+      div.sub
+        "Bluetooth: off → on"
+      div.bad
+        "Device reports: setting refused"
+-- text
+| 08:37
+| Setting
+| Error
+| Hall
+| demo
+| Hall
+| Bluetooth: off → on
+| Device reports: setting refused
+## entry
+div.log-m key=00000000001f
+  div.log-head
+    span.num.sub
+      "08:30"
+    span.tag
+      "Setting"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  div.log-sum
+    div.first
+      span
+        "Attic"
+      span.user
+        "demo"
+-- text
+| 08:30
+| Setting
+| Success
+| Attic
+| demo
+## entry
+div.log-m key=000000000020
+  div.log-head
+    span.num.sub
+      "08:23"
+    span.tag
+      "Password"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  div.log-sum
+    div.first
+      span
+        "Kitchen light: password stored"
+      span.user
+        "demo"
+-- text
+| 08:23
+| Password
+| Success
+| Kitchen light: password stored
+| demo
+## entry
+div.log-m key=000000000021
+  div.log-head
+    span.num.sub
+      "08:16"
+    span.tag
+      "Password"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  div.log-sum
+    div.first
+      span
+        "Kitchen light: password protection enabled"
+      span.user
+        "demo"
+-- text
+| 08:16
+| Password
+| Success
+| Kitchen light: password protection enabled
+| demo
+## entry
+div.log-m key=000000000022
+  div.log-head
+    span.num.sub
+      "08:09"
+    span.tag
+      "Password"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  div.log-sum
+    div.first
+      span
+        "Kitchen light: password changed"
+      span.user
+        "demo"
+-- text
+| 08:09
+| Password
+| Success
+| Kitchen light: password changed
+| demo
+## entry
+div.log-m key=000000000023
+  div.log-head
+    span.num.sub
+      "08:02"
+    span.tag
+      "Password"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  div.log-sum
+    div.first
+      span
+        "Kitchen light: password protection removed"
+      span.user
+        "demo"
+-- text
+| 08:02
+| Password
+| Success
+| Kitchen light: password protection removed
+| demo
+## entry
+div.log-m key=000000000024
+  div.log-head
+    span.num.sub
+      "07:55"
+    span.tag
+      "Password"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  div.log-sum
+    div.first
+      span
+        "Kitchen light: stored password forgotten"
+      span.user
+        "demo"
+-- text
+| 07:55
+| Password
+| Success
+| Kitchen light: stored password forgotten
+| demo
+## entry
+div.log-m key=000000000025
+  div.log-head
+    span.num.sub
+      "07:48"
+    span.tag
+      "Password"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  div.log-sum
+    div.first
+      span
+        "Kitchen light: device password set"
+      span.user
+        "demo"
+-- text
+| 07:48
+| Password
+| Success
+| Kitchen light: device password set
+| demo
+## entry
+div.log-m key=000000000026
+  div.log-head
+    span.num.sub
+      "07:41"
+    span.tag
+      "Password"
+    span.tag.sev-error
+      "Error"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "Kitchen light: storing the password failed"
+          span.chev
+        span.user
+          "demo"
+    div.log-details
+      div
+        "Kitchen light: storing the password failed"
+      div.bad
+        "Device not reachable"
+-- text
+| 07:41
+| Password
+| Error
+| Kitchen light: storing the password failed
+| demo
+| Kitchen light: storing the password failed
+| Device not reachable
+## entry
+div.log-m key=000000000027
+  div.log-head
+    span.num.sub
+      "07:34"
+    span.tag
+      "Password"
+    span.tag.sev-error
+      "Error"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "Kitchen light: enabling protection failed"
+          span.chev
+        span.user
+          "demo"
+    div.log-details
+      div
+        "Kitchen light: enabling protection failed"
+      div.bad
+        "Device not reachable"
+-- text
+| 07:34
+| Password
+| Error
+| Kitchen light: enabling protection failed
+| demo
+| Kitchen light: enabling protection failed
+| Device not reachable
+## entry
+div.log-m key=000000000028
+  div.log-head
+    span.num.sub
+      "07:27"
+    span.tag
+      "Password"
+    span.tag.sev-error
+      "Error"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "Kitchen light: changing the password failed"
+          span.chev
+        span.user
+          "demo"
+    div.log-details
+      div
+        "Kitchen light: changing the password failed"
+      div.bad
+        "Device not reachable"
+-- text
+| 07:27
+| Password
+| Error
+| Kitchen light: changing the password failed
+| demo
+| Kitchen light: changing the password failed
+| Device not reachable
+## entry
+div.log-m key=000000000029
+  div.log-head
+    span.num.sub
+      "07:20"
+    span.tag
+      "Password"
+    span.tag.sev-error
+      "Error"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "Kitchen light: removing protection failed"
+          span.chev
+        span.user
+          "demo"
+    div.log-details
+      div
+        "Kitchen light: removing protection failed"
+      div.bad
+        "Device not reachable"
+-- text
+| 07:20
+| Password
+| Error
+| Kitchen light: removing protection failed
+| demo
+| Kitchen light: removing protection failed
+| Device not reachable
+## entry
+div.log-m key=00000000002a
+  div.log-head
+    span.num.sub
+      "07:13"
+    span.tag
+      "Password"
+    span.tag.sev-error
+      "Error"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "Kitchen light: forgetting the password failed"
+          span.chev
+        span.user
+          "demo"
+    div.log-details
+      div
+        "Kitchen light: forgetting the password failed"
+      div.bad
+        "Device not reachable"
+-- text
+| 07:13
+| Password
+| Error
+| Kitchen light: forgetting the password failed
+| demo
+| Kitchen light: forgetting the password failed
+| Device not reachable
+## entry
+div.log-m key=00000000002b
+  div.log-head
+    span.num.sub
+      "07:06"
+    span.tag
+      "Password"
+    span.tag.sev-error
+      "Error"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  div.log-sum
+    div
+      "Hall: device password test failed"
+-- text
+| 07:06
+| Password
+| Error
+| Hall: device password test failed
+## entry
+div.log-m key=00000000002c
+  div.log-head
+    span.num.sub
+      "06:59"
+    span.tag
+      "Password"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  div.log-sum
+    div.first
+      span
+        "Hall: password changed – not stored in this app"
+      span.user
+        "demo"
+-- text
+| 06:59
+| Password
+| Success
+| Hall: password changed – not stored in this app
+| demo
+## entry
+div.log-m key=00000000002d
+  div.log-head
+    span.num.sub
+      "06:52"
+    span.tag
+      "Password"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  div.log-sum
+    div.first
+      span
+        "Hall: renamed"
+      span.user
+        "demo"
+-- text
+| 06:52
+| Password
+| Success
+| Hall: renamed
+| demo
+## entry
+div.log-m key=00000000002e
+  div.log-head
+    span.num.sub
+      "06:45"
+    span.tag
+      "App settings"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "Download base URL confirmed"
+          span.chev
+        span.user
+          "demo"
+    div.log-details
+      div
+        "Download base URL confirmed as the address of Home Assistant"
+-- text
+| 06:45
+| App settings
+| Success
+| Download base URL confirmed
+| demo
+| Download base URL confirmed as the address of Home Assistant
+## entry
+div.log-m key=00000000002f
+  div.log-head
+    span.num.sub
+      "06:38"
+    span.tag
+      "App settings"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "App settings not saved"
+          span.chev
+        span.user
+          "demo"
+    div.log-details
+      div
+        "App settings could not be saved"
+      div.sub
+        "Check time: 03:00 → 04:30"
+      div.sub
+        "Download base URL for the Shellys: – → http://192.168.1.20:8098"
+      div.sub
+        "secret_token: changed"
+-- text
+| 06:38
+| App settings
+| Success
+| App settings not saved
+| demo
+| App settings could not be saved
+| Check time: 03:00 → 04:30
+| Download base URL for the Shellys: – → http://192.168.1.20:8098
+| secret_token: changed
+## entry
+div.log-m key=000000000030
+  div.log-head
+    span.num.sub
+      "06:31"
+    span.tag
+      "App settings"
+    span.tag.sev-error
+      "Error"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "App settings not saved"
+          span.chev
+        span.user
+          "demo"
+    div.log-details
+      div
+        "App settings could not be saved"
+      div.sub
+        "Host port: 8098 → 8099"
+      div.bad
+        "Supervisor refused the port"
+-- text
+| 06:31
+| App settings
+| Error
+| App settings not saved
+| demo
+| App settings could not be saved
+| Host port: 8098 → 8099
+| Supervisor refused the port
+## entry
+div.log-m key=000000000031
+  div.log-head
+    span.num.sub
+      "06:24"
+    span.tag
+      "Log"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "Log cleared"
+          span.chev
+        span.user
+          "demo"
+    div.log-details
+      div
+        "Log cleared · 42 entries deleted"
+-- text
+| 06:24
+| Log
+| Success
+| Log cleared
+| demo
+| Log cleared · 42 entries deleted
+## entry
+div.log-m key=000000000032
+  div.log-head
+    span.num.sub
+      "06:17"
+    span.tag
+      "Log"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "Log cleared"
+          span.chev
+        span.user
+          "demo"
+    div.log-details
+      div
+        "Log cleared · 1 entry deleted"
+-- text
+| 06:17
+| Log
+| Success
+| Log cleared
+| demo
+| Log cleared · 1 entry deleted
+## entry
+div.log-m key=000000000033
+  div.log-head
+    span.num.sub
+      "06:10"
+    span.tag
+      "Log"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div
+        "Log cleared"
+        span.chev
+    div.log-details
+      div
+        "Log cleared · 0 entries deleted"
+-- text
+| 06:10
+| Log
+| Success
+| Log cleared
+| Log cleared · 0 entries deleted
+## entry
+div.log-m key=000000000034
+  div.log-head
+    span.num.sub
+      "06:03"
+    span.tag
+      "Store export"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "5 files exported"
+          span.chev
+        span.user
+          "demo"
+    div.log-details
+      div
+        "Firmware store exported · 5 files (3 downloaded, 1 uploaded, 1 imported) · 9.0 MB"
+      div.sub
+        "4 backups of device settings included"
+-- text
+| 06:03
+| Store export
+| Success
+| 5 files exported
+| demo
+| Firmware store exported · 5 files (3 downloaded, 1 uploaded, 1 imported) · 9.0 MB
+| 4 backups of device settings included
+## entry
+div.log-m key=000000000035
+  div.log-head
+    span.num.sub
+      "05:56"
+    span.tag
+      "Store export"
+    span.tag.sev-warning
+      "Warning"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "1 file exported"
+          span.chev
+        span.user
+          "demo"
+    div.log-details
+      div
+        "Firmware store exported · 1 file (1 downloaded, 0 uploaded, 0 imported) · 1.0 MB"
+      div.warnc
+        "2 damaged stored files left out (SHA-256 no longer matches)"
+-- text
+| 05:56
+| Store export
+| Warning
+| 1 file exported
+| demo
+| Firmware store exported · 1 file (1 downloaded, 0 uploaded, 0 imported) · 1.0 MB
+| 2 damaged stored files left out (SHA-256 no longer matches)
+## entry
+div.log-m key=000000000036
+  div.log-head
+    span.num.sub
+      "05:49"
+    span.tag
+      "Store export"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "0 files exported"
+          span.chev
+        span.user
+          "demo"
+    div.log-details
+      div
+        "Firmware store exported · 0 files (0 downloaded, 0 uploaded, 0 imported) · 0.0 MB"
+-- text
+| 05:49
+| Store export
+| Success
+| 0 files exported
+| demo
+| Firmware store exported · 0 files (0 downloaded, 0 uploaded, 0 imported) · 0.0 MB
+## entry
+div.log-m key=000000000037
+  div.log-head
+    span.num.sub
+      "05:42"
+    span.tag
+      "Store import"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "3 new · 0 conflicts"
+          span.chev
+        span.user
+          "demo"
+    div.log-details
+      div
+        "Firmware store imported · 3 new · 2 already stored (1 with data added) · 0 conflicts"
+      div.sub
+        "2 backups of device settings imported"
+-- text
+| 05:42
+| Store import
+| Success
+| 3 new · 0 conflicts
+| demo
+| Firmware store imported · 3 new · 2 already stored (1 with data added) · 0 conflicts
+| 2 backups of device settings imported
+## entry
+div.log-m key=000000000038
+  div.log-head
+    span.num.sub
+      "05:35"
+    span.tag
+      "Store import"
+    span.tag.sev-warning
+      "Warning"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "1 new · 2 conflicts"
+          span.chev
+        span.user
+          "demo"
+    div.log-details
+      div
+        "Firmware store imported · 1 new · 0 already stored (0 with data added) · 2 conflicts"
+      div.sub
+        "Conflicts – stored file kept: Plus1 1.5.0, Mini1 1.2.0"
+-- text
+| 05:35
+| Store import
+| Warning
+| 1 new · 2 conflicts
+| demo
+| Firmware store imported · 1 new · 0 already stored (0 with data added) · 2 conflicts
+| Conflicts – stored file kept: Plus1 1.5.0, Mini1 1.2.0
+## entry
+div.log-m key=000000000039
+  div.log-head
+    span.num.sub
+      "05:28"
+    span.tag
+      "Store import"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "0 new · 1 conflict"
+          span.chev
+        span.user
+          "demo"
+    div.log-details
+      div
+        "Firmware store imported · 0 new · 0 already stored (0 with data added) · 1 conflict"
+-- text
+| 05:28
+| Store import
+| Success
+| 0 new · 1 conflict
+| demo
+| Firmware store imported · 0 new · 0 already stored (0 with data added) · 1 conflict
+## entry
+div.log-m key=00000000003a
+  div.log-head
+    span.num.sub
+      "05:21"
+    span.tag
+      "First start"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "Import skipped"
+          span.chev
+        span.user
+          "demo"
+    div.log-details
+      div
+        "First start: firmware store import skipped"
+-- text
+| 05:21
+| First start
+| Success
+| Import skipped
+| demo
+| First start: firmware store import skipped
+## entry
+div.log-m key=00000000003b
+  div.log-head
+    span.num.sub
+      "05:14"
+    span.tag
+      "Firmware store"
+    span.tag.sev-warning
+      "Warning"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "2 read from the disk · 1 unknown"
+          span.chev
+        span.user
+          "demo"
+    div.log-details
+      div
+        "Firmware store list was lost: 2 files read from the disk – they could have been changed · 1 unknown file (Firmware tab)"
+      div.sub
+        "Plus1 1.5.0 · SHA ab12cd34ef56…"
+      div.sub
+        "Mini1 1.2.0 · SHA …"
+-- text
+| 05:14
+| Firmware store
+| Warning
+| 2 read from the disk · 1 unknown
+| demo
+| Firmware store list was lost: 2 files read from the disk – they could have been changed · 1 unknown file (Firmware tab)
+| Plus1 1.5.0 · SHA ab12cd34ef56…
+| Mini1 1.2.0 · SHA …
+## entry
+div.log-m key=00000000003c
+  div.log-head
+    span.num.sub
+      "05:07"
+    span.tag
+      "Firmware store"
+    span.tag.sev-warning
+      "Warning"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div
+        "1 read from the disk"
+        span.chev
+    div.log-details
+      div
+        "Firmware store list was lost: 1 file read from the disk – they could have been changed"
+      div.sub
+        "Plus1 1.4.0 · SHA 1234567890ab…"
+-- text
+| 05:07
+| Firmware store
+| Warning
+| 1 read from the disk
+| Firmware store list was lost: 1 file read from the disk – they could have been changed
+| Plus1 1.4.0 · SHA 1234567890ab…
+## entry
+div.log-m key=00000000003d
+  div.log-head
+    span.num.sub
+      "05:00"
+    span.tag
+      "Device"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  div.log-sum
+    div.first
+      span
+        "Old plug: removed from the list"
+      span.user
+        "demo"
+-- text
+| 05:00
+| Device
+| Success
+| Old plug: removed from the list
+| demo
+## entry
+div.log-m key=00000000003e
+  div.log-head
+    span.num.sub
+      "04:53"
+    span.tag
+      "Device"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  div.log-sum
+    div
+      "Older plug: removed from the list"
+-- text
+| 04:53
+| Device
+| Success
+| Older plug: removed from the list
+## entry
+div.log-m key=00000000003f
+  div.log-head
+    span.num.sub
+      "04:46"
+    span.tag
+      "Device"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  div.log-sum
+    div.first
+      span
+        "Hall: held update 1.5.0 offered now"
+      span.user
+        "demo"
+-- text
+| 04:46
+| Device
+| Success
+| Hall: held update 1.5.0 offered now
+| demo
+## entry
+div.log-m key=000000000040
+  div.log-head
+    span.num.sub
+      "04:39"
+    span.tag
+      "Device"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  div.log-sum
+    div
+      "Hall: held update  offered now"
+-- text
+| 04:39
+| Device
+| Success
+| Hall: held update offered now
+## entry
+div.log-m key=000000000041
+  div.log-head
+    span.num.sub
+      "04:32"
+    span.tag
+      "Device"
+    span.tag.sev-warning
+      "Warning"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  div.log-sum
+    div
+      "Sauna: beta version 1.6.0-beta1 withdrawn – beta firmware is switched off"
+-- text
+| 04:32
+| Device
+| Warning
+| Sauna: beta version 1.6.0-beta1 withdrawn – beta firmware is switched off
+## entry
+div.log-m key=000000000042
+  div.log-head
+    span.num.sub
+      "04:25"
+    span.tag
+      "Device"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  div.log-sum
+    div.first
+      span
+        "Boiler: certificate trusted (SHA-256 AB:CD:EF:01)"
+      span.user
+        "demo"
+-- text
+| 04:25
+| Device
+| Success
+| Boiler: certificate trusted (SHA-256 AB:CD:EF:01)
+| demo
+## entry
+div.log-m key=000000000043
+  div.log-head
+    span.num.sub
+      "04:18"
+    span.tag
+      "Device"
+    span.tag.sev-warning
+      "Warning"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  div.log-sum
+    div.first
+      span
+        "Wallbox meter: changed certificate trusted (SHA-256 ?)"
+      span.user
+        "demo"
+-- text
+| 04:18
+| Device
+| Warning
+| Wallbox meter: changed certificate trusted (SHA-256 ?)
+| demo
+## entry
+div.log-m key=000000000044
+  div.log-head
+    span.num.sub
+      "04:11"
+    span.tag
+      "Device"
+    span.tag.sev-warning
+      "Warning"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  div.log-sum
+    div.first
+      span
+        "Pool pump: back to HTTP – HTTPS is switched off on the Shelly, its certificate is no longer trusted"
+      span.user
+        "demo"
+-- text
+| 04:11
+| Device
+| Warning
+| Pool pump: back to HTTP – HTTPS is switched off on the Shelly, its certificate is no longer trusted
+| demo
+## entry
+div.log-m key=000000000045
+  div.log-head
+    span.num.sub
+      "04:04"
+    span.tag
+      "Schedule"
+    span.tag.sev-warning
+      "Warning"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "“Weekly restart”: Restart"
+        span.user
+          "Schedule"
+      div
+        "22 of 23 restarted · 1 not reachable · 2 left out"
+        span.chev
+    div.log-details
+      ul
+        li.bad
+          "Hall: Device not reachable"
+        li.okc
+          "Kitchen: restarted"
+        li.neutral
+          "Attic: cloud switched off"
+        li.neutral
+          "Doorbell: left out – battery device"
+        li.neutral
+          "Garage door: left out – ignored"
+-- text
+| 04:04
+| Schedule
+| Warning
+| “Weekly restart”: Restart
+| Schedule
+| 22 of 23 restarted · 1 not reachable · 2 left out
+| Hall: Device not reachable
+| Kitchen: restarted
+| Attic: cloud switched off
+| Doorbell: left out – battery device
+| Garage door: left out – ignored
+## entry
+div.log-m key=000000000046
+  div.log-head
+    span.num.sub
+      "03:57"
+    span.tag
+      "Schedule"
+    span.tag.sev-error
+      "Error"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "“Weekly backup”: Backup"
+        span.user
+          "demo"
+      div
+        "1 stored · 1 unchanged · 1 asleep · 1 not backed up"
+        span.chev
+    div.log-details
+      ul
+        li.okc
+          "Kitchen light: stored"
+        li.okc
+          "Bathroom: unchanged – same as the last backup"
+        li.warnc
+          "Doorbell: not backed up – battery device asleep"
+        li.bad
+          "Hall: not backed up – Device reports: out of memory"
+        li.neutral
+          "Attic: not backed up – odd"
+-- text
+| 03:57
+| Schedule
+| Error
+| “Weekly backup”: Backup
+| demo
+| 1 stored · 1 unchanged · 1 asleep · 1 not backed up
+| Kitchen light: stored
+| Bathroom: unchanged – same as the last backup
+| Doorbell: not backed up – battery device asleep
+| Hall: not backed up – Device reports: out of memory
+| Attic: not backed up – odd
+## entry
+div.log-m key=000000000047
+  div.log-head
+    span.num.sub
+      "03:50"
+    span.tag
+      "Schedule"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "“Daily cloud off”: Cloud off"
+        span.user
+          "Schedule"
+      div
+        "nothing to do"
+        span.chev
+    div.log-details
+      ul
+-- text
+| 03:50
+| Schedule
+| Success
+| “Daily cloud off”: Cloud off
+| Schedule
+| nothing to do
+## entry
+div.log-m key=000000000048
+  div.log-head
+    span.num.sub
+      "03:43"
+    span.tag
+      "Schedule"
+    span.tag.sev-warning
+      "Warning"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "“Weekly restart”: Restart missed"
+          span.chev
+        span.user
+          "Schedule"
+    div.log-details
+      div
+        "“Weekly restart”: Restart missed (2026-03-19 03:15)"
+      div.sub
+        "Home Assistant was not running"
+-- text
+| 03:43
+| Schedule
+| Warning
+| “Weekly restart”: Restart missed
+| Schedule
+| “Weekly restart”: Restart missed (2026-03-19 03:15)
+| Home Assistant was not running
+## entry
+div.log-m key=000000000049
+  div.log-head
+    span.num.sub
+      "03:36"
+    span.tag
+      "Schedule"
+    span.tag.sev-warning
+      "Warning"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "“Weekly backup”: Backup missed"
+          span.chev
+        span.user
+          "Schedule"
+    div.log-details
+      div
+        "“Weekly backup”: Backup missed (–)"
+-- text
+| 03:36
+| Schedule
+| Warning
+| “Weekly backup”: Backup missed
+| Schedule
+| “Weekly backup”: Backup missed (–)
+## entry
+div.log-m key=00000000004a
+  div.log-head
+    span.num.sub
+      "03:29"
+    span.tag
+      "Schedule"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "“Nightly backup” created"
+          span.chev
+        span.user
+          "demo"
+    div.log-details
+      div
+        "Schedule “Nightly backup” created · Backup · daily 03:15 · all devices"
+-- text
+| 03:29
+| Schedule
+| Success
+| “Nightly backup” created
+| demo
+| Schedule “Nightly backup” created · Backup · daily 03:15 · all devices
+## entry
+div.log-m key=00000000004b
+  div.log-head
+    span.num.sub
+      "03:22"
+    span.tag
+      "Schedule"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "“Nightly backup” changed"
+          span.chev
+        span.user
+          "demo"
+    div.log-details
+      div
+        "Schedule “Nightly backup” changed"
+      div.sub
+        "time: 03:15 → 04:00"
+      div.sub
+        "devices: all → 5"
+-- text
+| 03:22
+| Schedule
+| Success
+| “Nightly backup” changed
+| demo
+| Schedule “Nightly backup” changed
+| time: 03:15 → 04:00
+| devices: all → 5
+## entry
+div.log-m key=00000000004c
+  div.log-head
+    span.num.sub
+      "03:15"
+    span.tag
+      "Schedule"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "“Nightly backup” deleted"
+          span.chev
+        span.user
+          "demo"
+    div.log-details
+      div
+        "Schedule “Nightly backup” deleted"
+-- text
+| 03:15
+| Schedule
+| Success
+| “Nightly backup” deleted
+| demo
+| Schedule “Nightly backup” deleted
+## entry
+div.log-m key=00000000004d
+  div.log-head
+    span.num.sub
+      "03:08"
+    span.tag
+      "Schedule"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "“Weekly restart” paused"
+          span.chev
+        span.user
+          "demo"
+    div.log-details
+      div
+        "Schedule “Weekly restart” paused"
+-- text
+| 03:08
+| Schedule
+| Success
+| “Weekly restart” paused
+| demo
+| Schedule “Weekly restart” paused
+## entry
+div.log-m key=00000000004e
+  div.log-head
+    span.num.sub
+      "03:01"
+    span.tag
+      "Backup"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "Kitchen light: backup stored"
+          span.chev
+        span.user
+          "demo"
+    div.log-details
+      div
+        "Kitchen light: backup stored · manual before rewiring · 2 KB · settings, 1 script, 2 schedules, 0 webhooks"
+-- text
+| 03:01
+| Backup
+| Success
+| Kitchen light: backup stored
+| demo
+| Kitchen light: backup stored · manual before rewiring · 2 KB · settings, 1 script, 2 schedules, 0 webhooks
+## entry
+div.log-m key=00000000004f
+  div.log-head
+    span.num.sub
+      "02:54"
+    span.tag
+      "Backup"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "Hall: backup stored"
+          span.chev
+        span.user
+          "Schedule"
+    div.log-details
+      div
+        "Hall: backup stored · schedule “Weekly backup” · 1 KB · settings, 1 action (actions not readable)"
+-- text
+| 02:54
+| Backup
+| Success
+| Hall: backup stored
+| Schedule
+| Hall: backup stored · schedule “Weekly backup” · 1 KB · settings, 1 action (actions not readable)
+## entry
+div.log-m key=000000000050
+  div.log-head
+    span.num.sub
+      "02:47"
+    span.tag
+      "Backup"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div
+        "Attic: backup stored"
+        span.chev
+    div.log-details
+      div
+        "Attic: backup stored · before update 1.4.0 → 1.5.0 · 1 KB · settings, 3 actions"
+-- text
+| 02:47
+| Backup
+| Success
+| Attic: backup stored
+| Attic: backup stored · before update 1.4.0 → 1.5.0 · 1 KB · settings, 3 actions
+## entry
+div.log-m key=000000000051
+  div.log-head
+    span.num.sub
+      "02:40"
+    span.tag
+      "Backup"
+    span.tag.sev-error
+      "Error"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "Office desk: backup failed"
+          span.chev
+        span.user
+          "demo"
+    div.log-details
+      div
+        "Office desk: backup failed · before downgrade 1.5.0 → 1.4.0"
+      div.bad
+        "Device reports: out of memory while reading the scripts"
+-- text
+| 02:40
+| Backup
+| Error
+| Office desk: backup failed
+| demo
+| Office desk: backup failed · before downgrade 1.5.0 → 1.4.0
+| Device reports: out of memory while reading the scripts
+## entry
+div.log-m key=000000000052
+  div.log-head
+    span.num.sub
+      "02:33"
+    span.tag
+      "Backup"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "Hall: backup removed"
+          span.chev
+        span.user
+          "Schedule"
+    div.log-details
+      div
+        "Hall: backup of 2026-03-08 20:00 removed – more than 10 stored"
+-- text
+| 02:33
+| Backup
+| Success
+| Hall: backup removed
+| Schedule
+| Hall: backup of 2026-03-08 20:00 removed – more than 10 stored
+## entry
+div.log-m key=000000000053
+  div.log-head
+    span.num.sub
+      "02:26"
+    span.tag
+      "Backup"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "Hall: backup deleted"
+          span.chev
+        span.user
+          "demo"
+    div.log-details
+      div
+        "Hall: backup of 2026-03-09 23:46 deleted"
+-- text
+| 02:26
+| Backup
+| Success
+| Hall: backup deleted
+| demo
+| Hall: backup of 2026-03-09 23:46 deleted
+## entry
+div.log-m key=000000000054
+  div.log-head
+    span.num.sub
+      "02:19"
+    span.tag
+      "Backup"
+    span.tag.sev-warning
+      "Warning"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "Bedroom shutter: backup restored"
+          span.chev
+        span.user
+          "demo"
+    div.log-details
+      div
+        "Bedroom shutter: backup of 2026-02-25 06:13 restored · settings, scripts · 7 changes · 1 not applied"
+      div.bad
+        "The device could not be read again – nothing is confirmed"
+      div.bad
+        "The device did not answer again after the restart"
+      ul
+        li.warnc
+          "settings · MQTT · Server: Device reports: invalid value for server"
+        li.warnc
+          "scripts · light.js"
+-- text
+| 02:19
+| Backup
+| Warning
+| Bedroom shutter: backup restored
+| demo
+| Bedroom shutter: backup of 2026-02-25 06:13 restored · settings, scripts · 7 changes · 1 not applied
+| The device could not be read again – nothing is confirmed
+| The device did not answer again after the restart
+| settings · MQTT · Server: Device reports: invalid value for server
+| scripts · light.js
+## entry
+div.log-m key=000000000055
+  div.log-head
+    span.num.sub
+      "02:12"
+    span.tag
+      "Backup"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "Bedroom shutter: backup restored"
+          span.chev
+        span.user
+          "demo"
+    div.log-details
+      div
+        "Bedroom shutter: backup of 2026-02-25 06:13 restored · settings · 1 change"
+-- text
+| 02:12
+| Backup
+| Success
+| Bedroom shutter: backup restored
+| demo
+| Bedroom shutter: backup of 2026-02-25 06:13 restored · settings · 1 change
+## entry
+div.log-m key=000000000056
+  div.log-head
+    span.num.sub
+      "02:05"
+    span.tag
+      "Backup"
+    span.tag.sev-error
+      "Error"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "Hall: backup restore failed"
+          span.chev
+        span.user
+          "demo"
+    div.log-details
+      div
+        "Hall: restoring the backup of 2026-02-26 10:00 failed"
+      div.bad
+        "Device not reachable"
+-- text
+| 02:05
+| Backup
+| Error
+| Hall: backup restore failed
+| demo
+| Hall: restoring the backup of 2026-02-26 10:00 failed
+| Device not reachable
+## entry
+div.log-m key=000000000057
+  div.log-head
+    span.num.sub
+      "01:58"
+    span.tag
+      "Backup"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "Hall: backup downloaded"
+          span.chev
+        span.user
+          "demo"
+    div.log-details
+      div
+        "Hall: backup of 2026-02-27 13:46 downloaded"
+-- text
+| 01:58
+| Backup
+| Success
+| Hall: backup downloaded
+| demo
+| Hall: backup of 2026-02-27 13:46 downloaded
+## entry
+div.log-m key=000000000058
+  div.log-head
+    span.num.sub
+      "01:51"
+    span.tag
+      "Backup"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "Hall: backup imported"
+          span.chev
+        span.user
+          "demo"
+    div.log-details
+      div
+        "Hall: backup of 2026-02-28 17:33 imported · 2 KB · settings, 2 scripts, 1 schedule, 3 webhooks"
+-- text
+| 01:51
+| Backup
+| Success
+| Hall: backup imported
+| demo
+| Hall: backup of 2026-02-28 17:33 imported · 2 KB · settings, 2 scripts, 1 schedule, 3 webhooks
+## entry
+div.log-m key=000000000059
+  div.log-head
+    span.num.sub
+      "01:44"
+    span.tag
+      "Backup"
+    span.tag.sev-warning
+      "Warning"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "Entrance: backup compared after the update"
+          span.chev
+        span.user
+          "demo"
+    div.log-details
+      div
+        "Entrance: compared after the update · 12 settings changed · 3 new fields · 1 removed field · 2 scripts ran before"
+      ul
+        li.warnc
+          "MQTT · Server: changed"
+        li.warnc
+          "Wi-Fi · SSID: changed"
+        li.neutral
+          "… 10 more"
+        li.bad
+          "Script “light.js”: ran before the update, not running now"
+-- text
+| 01:44
+| Backup
+| Warning
+| Entrance: backup compared after the update
+| demo
+| Entrance: compared after the update · 12 settings changed · 3 new fields · 1 removed field · 2 scripts ran before
+| MQTT · Server: changed
+| Wi-Fi · SSID: changed
+| … 10 more
+| Script “light.js”: ran before the update, not running now
+## entry
+div.log-m key=00000000005a
+  div.log-head
+    span.num.sub
+      "01:37"
+    span.tag
+      "Backup"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "Entrance: backup compared after the update"
+          span.chev
+        span.user
+          "demo"
+    div.log-details
+      div
+        "Entrance: compared after the update · 0 settings changed · 1 new field"
+-- text
+| 01:37
+| Backup
+| Success
+| Entrance: backup compared after the update
+| demo
+| Entrance: compared after the update · 0 settings changed · 1 new field
+## entry
+div.log-m key=00000000005b
+  div.log-head
+    span.num.sub
+      "01:30"
+    span.tag
+      "Backup"
+    span.tag.sev-warning
+      "Warning"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "Entrance: backup compared after the update"
+          span.chev
+        span.user
+          "demo"
+    div.log-details
+      div
+        "Entrance: compared after the update · 1 setting changed · 0 new fields"
+      ul
+        li.warnc
+          "Name: changed"
+-- text
+| 01:30
+| Backup
+| Warning
+| Entrance: backup compared after the update
+| demo
+| Entrance: compared after the update · 1 setting changed · 0 new fields
+| Name: changed
+## entry
+div.log-m key=00000000005c
+  div.log-head
+    span.num.sub
+      "01:23"
+    span.tag
+      "Backup"
+    span.tag.sev-warning
+      "Warning"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "Entrance: backup compared after the update"
+          span.chev
+        span.user
+          "demo"
+    div.log-details
+      div
+        "Entrance: comparison after the update failed"
+      div.bad
+        "Device not reachable"
+-- text
+| 01:23
+| Backup
+| Warning
+| Entrance: backup compared after the update
+| demo
+| Entrance: comparison after the update failed
+| Device not reachable
+## entry
+div.log-m key=00000000005d
+  div.log-head
+    span.num.sub
+      "01:16"
+    span.tag
+      "Backup"
+    span.tag.sev-warning
+      "Warning"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "Entrance: backup compared after the update"
+          span.chev
+        span.user
+          "demo"
+    div.log-details
+      div
+        "Entrance: compared after the update · 0 settings changed · 0 new fields"
+      ul
+        li.bad
+          "Script “a.js”: ran before the update, not running now"
+        li.bad
+          "Script “b.js”: ran before the update, not running now"
+-- text
+| 01:16
+| Backup
+| Warning
+| Entrance: backup compared after the update
+| demo
+| Entrance: compared after the update · 0 settings changed · 0 new fields
+| Script “a.js”: ran before the update, not running now
+| Script “b.js”: ran before the update, not running now
+## entry
+div.log-m key=00000000005e
+  div.log-head
+    span.num.sub
+      "01:09"
+    span.tag
+      "Backup"
+    span.tag.sev-warning
+      "Warning"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "Backup run · 4 devices"
+        span.user
+          "demo"
+      div
+        "2 stored · 1 asleep · 1 not backed up"
+        span.chev
+    div.log-details
+      ul
+        li.okc
+          "Kitchen light: stored · 2 KB · settings, 1 script, 0 schedules, 0 webhooks"
+        li.okc
+          "Hall: stored · 1 KB · settings, 2 actions"
+        li.warnc
+          "Doorbell: not backed up – battery device asleep"
+        li.bad
+          "Garage door: not backed up – Device not reachable"
+        li.okc
+          "Attic: not backed up – refused"
+-- text
+| 01:09
+| Backup
+| Warning
+| Backup run · 4 devices
+| demo
+| 2 stored · 1 asleep · 1 not backed up
+| Kitchen light: stored · 2 KB · settings, 1 script, 0 schedules, 0 webhooks
+| Hall: stored · 1 KB · settings, 2 actions
+| Doorbell: not backed up – battery device asleep
+| Garage door: not backed up – Device not reachable
+| Attic: not backed up – refused
+## entry
+div.log-m key=00000000005f
+  div.log-head
+    span.num.sub
+      "01:02"
+    span.tag
+      "Backup"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "Backup run · 0 devices"
+        span.user
+          "demo"
+      div
+        "nothing stored"
+        span.chev
+    div.log-details
+      div
+        "Backup run · manual · 0 devices · 0 s · nothing stored"
+-- text
+| 01:02
+| Backup
+| Success
+| Backup run · 0 devices
+| demo
+| nothing stored
+| Backup run · manual · 0 devices · 0 s · nothing stored
+## entry
+div.log-m key=000000000060
+  div.log-head
+    span.num.sub
+      "00:55"
+    span.tag
+      "Backup"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  div.log-sum
+    div.first
+      span
+        "Hall: backup renamed"
+      span.user
+        "demo"
+-- text
+| 00:55
+| Backup
+| Success
+| Hall: backup renamed
+| demo
+## entry
+div.log-m key=000000000061
+  div.log-head
+    span.num.sub
+      "00:48"
+    span.tag
+      "Connection test"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "Download server reachable"
+          span.chev
+        span.user
+          "demo"
+    div.log-details
+      div
+        "Download server reachable · tested with Hall · http://192.168.1.20:8098/"
+-- text
+| 00:48
+| Connection test
+| Success
+| Download server reachable
+| demo
+| Download server reachable · tested with Hall · http://192.168.1.20:8098/
+## entry
+div.log-m key=000000000062
+  div.log-head
+    span.num.sub
+      "00:41"
+    span.tag
+      "Connection test"
+    span.tag.sev-error
+      "Error"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "Download server not reachable"
+          span.chev
+        span.user
+          "demo"
+    div.log-details
+      div
+        "Download server not reachable · tested with Hall · http://192.168.1.20:8098/"
+      div
+        div.bad
+          "The Shelly could not reach the download server"
+        div.sub
+          "Device answer: Connection refused"
+-- text
+| 00:41
+| Connection test
+| Error
+| Download server not reachable
+| demo
+| Download server not reachable · tested with Hall · http://192.168.1.20:8098/
+| The Shelly could not reach the download server
+| Device answer: Connection refused
+## entry
+div.log-m key=000000000063
+  div.log-head
+    span.num.sub
+      "00:34"
+    span.tag
+      "Connection test"
+    span.tag.sev-error
+      "Error"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "Download server not reachable"
+          span.chev
+        span.user
+          "demo"
+    div.log-details
+      div
+        "Download server not reachable · tested with – · –"
+      div
+        div.bad
+          "No device to test with"
+-- text
+| 00:34
+| Connection test
+| Error
+| Download server not reachable
+| demo
+| Download server not reachable · tested with – · –
+| No device to test with
+## entry
+div.log-m
+  div.log-head
+    span.num.sub
+      "00:27"
+    span.tag
+      "Installation"
+    span.tag.sev-error
+      "Error"
+    span.spacer
+    button.icon.red.log-del disabled aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div
+        "Hall: failed"
+        span.chev
+    div.log-details
+      div
+        "Hall: installation failed · 1.0.0 → 1.1.0 "
+-- text
+| 00:27
+| Installation
+| Error
+| Hall: failed
+| Hall: installation failed · 1.0.0 → 1.1.0

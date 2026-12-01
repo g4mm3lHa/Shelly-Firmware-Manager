@@ -1,18 +1,18 @@
 // Devices tab: status and action icons, the device table / phone tiles and the row menu.
 import {
-  $, api, attachTip, box, closeModal, collator, confirmDialog, devUrl, el, filterControl, fmt, hideTip, icon, iconButton, input, loadLocal,
-  matches, message, modal, modelGen, openDetails, pad, saveLocal, searchText, searchTool, section, selected, setTip, sortControl, t, toast, toolButton,
-  ui, valueList, webUrl,
+  $, api, attachTip, box, card, cardHead, closeModal, collator, confirmDialog, devUrl, el, emptyCard, externalLink, filterControl, fmt, hideTip, icon,
+  iconButton, input, isoDay, loadLocal, matches, modal, modelGen, openDetails, reloadAfter, saveLocal, searchText, searchTool, section,
+  selected, setTip, sortControl, t, toast, toolButton, ui, valueList, webUrl,
 } from "./core.js";
 import {OFFER_SOURCES, cancelPlan, daysAgo, openDowngrade, openInstall, signalLabel} from "./install.js";
 import {
-  aopLabel, aopSummary, aopTone, editAccessPoint, editAop, editCloud, editDebug, editEco, editPassword, editSwitch, editValue, featureStrip,
+  aopLabel, aopSummary, aopTone, editAccessPoint, editAop, editPassword, editSwitch, editValue, featureStrip,
   restartDevice,
 } from "./device-settings.js";
 import {load, render} from "./main.js";
 import {openDeviceBackups, reasonLabel} from "./backups.js";
 import {afterUpdateNote, gettingStartedCard, openComparison, openReport, unreachableBlock} from "./diagnosis.js";
-import {certPill, certificateLine, certificateState, needsReview} from "./certificates.js";
+import {certLabel, certPill, certificateLine, certificateState, httpsOff, httpsOffLine, needsReview} from "./certificates.js";
 import {SECURITY_ITEMS, anyArea, areaFilterNode, areaMatch, saveCsv, securityStrip, syncAreaFilter} from "./overview.js";
 
 // ---------------------------------------------------------------- Devices
@@ -53,7 +53,8 @@ const BLOCKER_TEXTS = {installing: () => t("Installation is running"), checking:
   store_fallback: () => t("A stored version is offered without the answer of the Shelly update server – check the device again first"),
   first_start: () => t("Not before the first-start question is answered (import a firmware store or skip it)"),
   store_import: () => t("Store import in progress"), backup_running: () => t("A backup run is in progress"),
-  certificate: () => t("The certificate of the Shelly needs your review")};
+  certificate: (s, d) => httpsOff(d) ? t("HTTPS is switched off on the Shelly – decide on its own in the device's status")
+    : t("The certificate of the Shelly needs your review")};
 /** Text of a blocker code of the server ("" for none). */
 export function blockerText(code, d, s = ui.state || {}) {
   if (!code) return "";
@@ -267,16 +268,16 @@ const BLE_PROXY_NOTE = t("Home Assistant uses this Shelly as a Bluetooth proxy (
 const GEN1_AP_NOTE = t("Not available on Gen1: enabling the access point turns off the Wi-Fi client mode, the device would leave your network.");
 const GEN1_DEBUG_NOTE = t("Gen1 devices have no websocket debug log.");
 const ACTION_ITEMS = [
-  {key: "eco", icon: "eco", label: t("Eco mode"), on: t("on"), off: t("off"), edit: d => editEco(d)},
+  {key: "eco", icon: "eco", label: t("Eco mode"), on: t("on"), off: t("off"), edit: d => editSwitch(d, "eco")},
   {key: "auth_enabled", icon: "lock", label: t("Password protection"), on: t("protected"), off: t("not protected"), edit: d => editPassword(d)},
   {key: "ap", icon: "ap", label: t("Access point"), on: t("on"), off: t("off"), alert: true, edit: d => editAccessPoint(d)},
   {key: "ble", icon: "ble", label: t("Bluetooth"), on: t("on"), off: t("off"), edit: d => editSwitch(d, "ble")},
   // Shelly cloud: yellow while on (the device is reachable from outside the network)
-  {key: "cloud", icon: "cloud", label: t("Cloud"), on: t("on"), off: t("off"), warn: true, edit: d => editCloud(d)},
+  {key: "cloud", icon: "cloud", label: t("Cloud"), on: t("on"), off: t("off"), warn: true, edit: d => editSwitch(d, "cloud")},
   {key: "actions", icon: "actions", label: t("Actions"), on: t("at least one active"), off: t("none active"), alert: true, link: true},
   {key: "schedules", icon: "schedules", label: t("Device schedules"), on: t("at least one active"), off: t("none active"), alert: true, link: true},
   // Debug output costs resources and may expose details: yellow while on
-  {key: "debug_ws", icon: "bug", label: t("Websocket debug log"), on: t("on"), off: t("off"), warn: true, edit: d => editDebug(d)},
+  {key: "debug_ws", icon: "bug", label: t("Websocket debug log"), on: t("on"), off: t("off"), warn: true, edit: d => editSwitch(d, "debug_ws")},
 ];
 /** Second tooltip line of an action icon: when the settings were read from the device (a
  *  sleeping battery device shows its last known value); "" before the first read. */
@@ -361,7 +362,7 @@ const ADDRESS_REASONS = {missing: t("No address in Home Assistant"), unresolved:
 const addressReason = d => ADDRESS_REASONS[d.address_issue.reason] || d.address_issue.message || NO_ADDRESS;
 /** Status as text (sorting, CSV): the label of the pill; a certificate to review names it. */
 function statusLabel(d) {
-  if (needsReview(d)) return d.cert.state === "changed" ? t("Certificate changed") : t("Trust certificate");
+  if (needsReview(d)) return certLabel(d);
   return STATUS_LABELS[shownStatus(d)] || d.status;
 }
 /** Status cell: while a check runs the activity replaces the (then outdated) status. */
@@ -483,7 +484,7 @@ const COLUMNS = {
     // Dimmed while the battery device sleeps (its web UI does not answer then)
     const cls = "num" + (asleep(d) ? " dim" : "");
     const url = webUrl(d); if (!url) return [el("span", d.ip, cls)];
-    const a = el("a", d.ip, cls); a.href = url; a.target = "_blank"; a.rel = "noopener noreferrer"; setTip(a, t("Open the Shelly web UI"));
+    const a = externalLink(d.ip, url, cls); setTip(a, t("Open the Shelly web UI"));
     return [a];
   }},
   gen: {label: "Gen", sort: d => d.gen, cell: d => [d.gen ?? "–"]},
@@ -634,9 +635,7 @@ function tableHead() {
 }
 /** One device card (table with header) – or nothing if it has no rows. */
 function deviceCard(title, rows, head, headExtra, section) {
-  const card = el("div", null, "card"), h = el("div", null, "card-head");
-  card.dataset.section = section;
-  h.append(...(head || []), el("h2", `${title} · ${rows.length}`), el("span", null, "spacer"), ...(headExtra || []));
+  const h = box("div", "card-head", ...(head || []), el("h2", `${title} · ${rows.length}`), el("span", null, "spacer"), ...(headExtra || []));
   const tbody = el("tbody");
   for (const d of sortRows(rows)) {
     const tr = el("tr"); tr.dataset.key = d.id;
@@ -647,9 +646,9 @@ function deviceCard(title, rows, head, headExtra, section) {
     }
     tbody.append(tr);
   }
-  const table = el("table", null, "dev-table"); table.append(tableHead(), tbody);
-  card.append(h, box("div", "dev-scroll", table));
-  return card;
+  const node = card(null, null, h, box("div", "dev-scroll", box("table", "dev-table", tableHead(), tbody)));
+  node.dataset.section = section;
+  return node;
 }
 // Wide screens: the table keeps the CSS widths of its shown columns plus room for
 // the device name and scrolls sideways inside its card instead of cutting off the right columns
@@ -679,11 +678,11 @@ function whereToUpdate(o) {
 }
 /** Read-only card "Other Shellys": name, kind, model, firmware and where to update. */
 function othersCard(list) {
-  const head = box("div", "card-head", el("h2", `${t("Other Shellys")} · ${list.length}`), el("span", t("Display only – no update function here"), "sub"));
+  const head = cardHead(`${t("Other Shellys")} · ${list.length}`, el("span", t("Display only – no update function here"), "sub"));
   const cols = box("div", "oth-row oth-head", ...[t("Name"), t("Kind"), t("Model"), t("Firmware"), t("Where to update")].map(x => el("span", x)));
   const rows = list.map(o => box("div", "oth-row", el("span", o.name, "name oth-name"), el("span", OTHER_KINDS[o.kind] || o.kind, "oth-kind"),
     el("span", o.model || "–", "oth-model"), el("span", o.firmware || "–", "oth-fw"), el("span", whereToUpdate(o), "oth-where")));
-  return box("div", "card others", head, cols, ...rows);
+  return card("others", null, head, cols, ...rows);
 }
 /** Device tab: one card per section in the order of SECTIONS (only sections with
  *  devices), then the read-only "Other Shellys"; the filter of the toolbar limits the
@@ -727,12 +726,15 @@ export function renderDevices() {
     cards.push(deviceCard(title, list, [all], [go], key));
   }
   if (others.length && ["all", "others"].includes(ui.devFilter)) cards.push(othersCard(others));
-  if (!cards.length) cards.push(box("div", "card", el("div", s.devices.length || (s.others || []).length ? t("No devices match.") :
-    s.first_start_open ? t("No devices yet – they are found by the first check.") : t("No devices yet – run “Check now”."), "empty")));
-  // Above the cards: the line of the certificates to trust (all devices, not only the shown
-  // ones), above it the strip "Security" (while devices are known), above it the card
-  // "Getting started" of a fresh installation, on phones the line of the missing Shellys first
-  const certs = certificateLine(s.devices); if (certs) cards.unshift(certs);
+  if (!cards.length) cards.push(emptyCard(s.devices.length || (s.others || []).length ? t("No devices match.") :
+    s.first_start_open ? t("No devices yet – they are found by the first check.") : t("No devices yet – run “Check now”.")));
+  // Above the cards: the line of the certificates to trust and the line of the Shellys that
+  // switched HTTPS off (all devices, not only the shown ones), above them the strip "Security"
+  // (while devices are known), above it the card "Getting started" of a fresh installation,
+  // on phones the line of the missing Shellys first
+  const certs = certificateLine(s.devices), off = httpsOffLine(s.devices);
+  if (certs) cards.unshift(certs);
+  if (off) cards.unshift(off);
   if (s.devices.length) cards.unshift(securityStrip(found));
   const start = gettingStartedCard(); if (start) cards.unshift(start);
   listingLine(s, cards);
@@ -757,8 +759,7 @@ function exportCsv() {
   const heads = [t("Name"), t("Shelly name"), t("Area"), t("Model"), t("Generation"), "IP", t("Firmware"), t("Available"), t("Status"), t("Last check")];
   const lines = sortRows(shownRows).map(d => [d.name, d.shelly_name, d.area, d.model, d.gen, d.ip, d.version, d.has_update ? d.offer_version : "",
     statusLabel(d), d.last_check ? fmt(d.last_check) : ""]);
-  const now = new Date();
-  saveCsv([heads, ...lines], `shelly-devices-${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}.csv`);
+  saveCsv([heads, ...lines], `shelly-devices-${isoDay(new Date())}.csv`);
 }
 $("cols").before(iconButton("download", t("Save the list as CSV file"), exportCsv, "tool-btn csv-btn"));
 // ---- Shellys not listed
@@ -882,12 +883,12 @@ function openRowMenu(d, anchor) {
   add(t("Reload device info"), () => reloadDevice(d), !blocked && !!d.ip);
   if (blocked) items.push(el("div", t("Not available – {reason}", {reason: blocked}), "menu-hint"));   // reason, also for touch
   const url = webUrl(d);
-  if (url) { const a = el("a", t("Open web UI")); a.href = url; a.target = "_blank"; a.rel = "noopener noreferrer"; a.role = "menuitem"; items.push(a); }
+  if (url) { const a = externalLink(t("Open web UI"), url); a.role = "menuitem"; items.push(a); }
   // Group 3: device settings
   items.push(el("hr"));
   add(t("NTP server"), () => editValue(d, "ntp"));
   add(t("Power-on action"), () => editAop(d), can && !!(d.outputs && d.outputs.length));
-  add(t("Eco mode"), () => editEco(d), can && typeof d.eco === "boolean");
+  add(t("Eco mode"), () => editSwitch(d, "eco"), can && typeof d.eco === "boolean");
   add(d.password_set ? t("Device password (stored)") : t("Device password"), () => editPassword(d));
   add(t("Backups"), () => openDeviceBackups(d.id), true);
   // Group 4: ignore – a device removed from Home Assistant cannot be ignored, it can be
@@ -906,12 +907,12 @@ function openRowMenu(d, anchor) {
 }
 /** Check only this device (no installation); the server refuses a second check (409). */
 function checkDevice(d) {
-  api(`${devUrl(d)}/check`, {}).then(() => load(true)).catch(e => message(t("Check"), e.message, "error"));
+  reloadAfter(api(`${devUrl(d)}/check`, {}), t("Check"));
 }
 /** "Offer update now": lift the offer delay of the held version for this device; the
  *  server then checks the device, which provides the update (installed after approval). */
 function offerNow(d) {
-  api(`${devUrl(d)}/offer-now`, {}).then(() => load(true)).catch(e => message(t("Offer update now"), e.message, "error"));
+  reloadAfter(api(`${devUrl(d)}/offer-now`, {}), t("Offer update now"));
 }
 // Marks of a running Reload Device Info until the state of the server names them itself
 const RELOAD_MARKS = {activity: "reloading", install_blocker: "reloading", edit_blocker: "reloading", menu_blocker: "reloading"};
@@ -930,7 +931,7 @@ async function reloadDevice(d) {
 }
 /** Ignore or resume a device (local only; resuming sends nothing to the device). */
 function setIgnored(d, ignored) {
-  api(`${devUrl(d)}/ignore`, {ignored}).then(() => { selected.delete(d.id); load(true); }).catch(e => message(t("Ignore"), e.message, "error"));
+  reloadAfter(api(`${devUrl(d)}/ignore`, {ignored}).then(() => selected.delete(d.id)), t("Ignore"));
 }
 /** Remove a device that was removed from Home Assistant from the list, after a
  *  confirmation (its stored data and stored password are forgotten). */

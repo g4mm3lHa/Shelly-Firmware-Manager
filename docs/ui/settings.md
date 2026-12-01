@@ -184,4 +184,6 @@ as the UI change). Read when you change the Settings tab, the firmware store dia
   "Test again". Without a Gen2+
   device: yellow message "No Shelly of Gen 2 or newer is known yet …".
 - **Installation dialog (1 a):** yellow check line "Download server" with "Test now" at the
-  top of "Before installing" while no test with the current address succeeded.
+  top of "Before installing" while no test with the current address succeeded; green with
+  the date after a complete download from the server during an installation (this Shelly,
+  else another one; details in `devices.md`, installation dialog).

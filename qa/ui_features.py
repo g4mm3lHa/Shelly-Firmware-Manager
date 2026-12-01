@@ -15,6 +15,10 @@ Suites, in this order (the last three change the demo state in their last case):
                       installation in the device list (downgrade blocked), a running
                       downgrade (state faked) and the German layout (no overflow, tabs,
                       Install beside its pill). Demo "features" on 8805, nothing saved.
+- log_kinds           Logs tab: every entry kind and variant of qa/features/log_kinds.json (served for
+                      /api/logs) on a desktop and a phone, compared with the text snapshot
+                      qa/features/log_kinds.txt (deleted: written again from the current code).
+                      Demo "idle" on 8801, nothing saved.
 - firmware_store      downgrade from the device menu, upload, two-step delete, the
                       Install button behind a device and the changelog icon in the
                       Firmware tab; Install button and "Updated" in the device list,
@@ -38,7 +42,7 @@ Suites, in this order (the last three change the demo state in their last case):
                       one backup, "Back up now", check line of the installation dialog,
                       unread mark of the Logs tab, page behind an open dialog, six tabs in
                       English and German. Demo "features" on 8808 (own demo: it changes it).
-Modules: setting_help, download_url (hint + notice), schedules, store_transfer, backups; firmware_store runs the area
+Modules: setting_help, download_url (hint + notice), schedules, logs (log_kinds), store_transfer, backups; firmware_store runs the area
 modules devices, firmware_tab and logs. Open only the module of the area you work on.
 Usage: python qa/ui_features.py <shots-dir> [--full] [suite ...]   (qa/run_ui.py starts
 the demos; --full: all viewports of firmware_store, final gate)
@@ -53,6 +57,7 @@ from features.backups import backups
 from features.base import SUITE, results
 from features.download_url import download_url_hint, download_url_notice, download_url_suggestion
 from features.firmware_store import firmware_store
+from features.logs import log_kinds
 from features.schedules import schedules
 from features.setting_help import setting_help
 from features.store_transfer import store_transfer
@@ -60,7 +65,7 @@ from playwright.sync_api import sync_playwright
 
 SUITES = {"download_url_hint": download_url_hint, "setting_help": setting_help, "download_url_notice": download_url_notice,
           "download_url_suggestion": download_url_suggestion, "schedules": schedules,
-          "firmware_store": firmware_store, "store_transfer": store_transfer, "backups": backups}
+          "log_kinds": log_kinds, "firmware_store": firmware_store, "store_transfer": store_transfer, "backups": backups}
 
 
 def main():

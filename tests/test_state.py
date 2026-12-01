@@ -413,6 +413,43 @@ async def test_certificate_data_is_checked_at_the_start_and_fills_the_pins(net, 
     assert "tls" not in json.dumps(m.public_state()["devices"][0]["cert"])  # the view, never the raw fields
 
 
+async def test_https_off_and_download_records_are_checked_at_the_start(net, caplog):
+    """A damaged marker of HTTPS switched off (https_off) or recorded complete download
+    (served_ok, last_download) is dropped at the start; valid ones are kept."""
+    url = OPTIONS["download_base_url"]
+    devices = {
+        A: {"name": "K", "origin": "https://192.168.1.10:443", "tls": {"sha256": PIN_A, "since": "2026-11-30"},
+            "https_off": {"at": 7}, "served_ok": {"at": 5, "url": url}},
+        B: {"name": "H", "origin": "https://192.168.1.11:443", "https_off": {"at": "now"}, "served_ok": {"at": 5}},
+        C: {"name": "G", "served_ok": {"at": 5, "url": url, "device": "G"}},
+    }
+    data_paths.STATE_FILE.write_text(json.dumps({"devices": devices, "last_download": {"at": 5, "url": url}}))
+    with caplog.at_level("WARNING", logger="sfm.manager"):
+        m = manager.Manager(dict(OPTIONS), session=None, token="t")
+    assert m.devices[A]["https_off"] == {"at": 7} and m.devices[A]["served_ok"] == {"at": 5, "url": url}
+    assert manager_core.cert_state(m.devices[A]) == manager_core.CERT_STATE_HTTPS_OFF
+    assert "https_off" not in m.devices[B] and "served_ok" not in m.devices[B] and "served_ok" not in m.devices[C]
+    assert m.last_download is None  # without the device name
+    data_paths.STATE_FILE.write_text(json.dumps({"devices": {}, "last_download": {"at": 5, "url": url, "device": "K"}}))
+    assert manager.Manager(dict(OPTIONS), session=None, token="t").last_download == {"at": 5, "url": url, "device": "K"}
+
+
+async def test_a_pinned_device_at_an_http_origin_gets_its_https_address_at_the_start(net):
+    """A state of an older version with a pinned device at an http origin (it moved and did
+    not answer there): the origin becomes https://<ip>:443 with the pin and the marker
+    new_ip (a refusal there is HTTPS_GONE); a device without a pin keeps its http origin,
+    a damaged marker new_ip is dropped."""
+    devices = {
+        A: {"name": "K", "origin": "http://192.168.1.10", "tls": {"sha256": PIN_A, "since": "2026-11-30"}},
+        B: {"name": "H", "origin": "http://192.168.1.11:80", "new_ip": {"at": "now"}},
+    }
+    data_paths.STATE_FILE.write_text(json.dumps({"devices": devices}))
+    m = manager.Manager(dict(OPTIONS), session=None, token="t")
+    assert m.devices[A]["origin"] == "https://192.168.1.10:443" and m.devices[A]["new_ip"]["at"] > 0
+    assert device_tls.pin_for("https://192.168.1.10:443").digests == {bytes.fromhex(PIN_A)}
+    assert m.devices[B]["origin"] == "http://192.168.1.11:80" and "new_ip" not in m.devices[B]
+
+
 async def test_one_origin_gets_the_pin_of_the_listed_device_then_the_latest(mgr):
     """Several devices on one origin: a listed device wins over a removed one, then the
     pin trusted last; an origin no device has any more loses its pin."""
@@ -504,8 +541,7 @@ async def test_merged_second_entry_hands_over_its_pin_and_forget_drops_it(mgr, n
     await mgr.scan()
     kept = mgr.devices[C]
     assert second not in mgr.devices and kept["tls"] == {"sha256": PIN_A, "since": "2026-11-30"}
-    kept["origin"] = "https://192.168.1.12:443"
-    mgr._rebuild_pins()
+    assert kept["origin"] == "https://192.168.1.12:443"  # a pinned device never stays at its http address
     assert device_tls.pin_for("https://192.168.1.12:443") is not None
     net.extra_registry.clear()
     net.removed.add(C)

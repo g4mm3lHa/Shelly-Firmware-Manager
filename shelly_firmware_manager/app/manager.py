@@ -25,6 +25,7 @@ from manager_core import (
     installed_recently,
     is_https,
     shown_status,
+    valid_served,
 )
 from manager_schedules import Schedules
 
@@ -158,6 +159,9 @@ class Manager(Schedules):
                     "web_url": web_url(dev),
                     # Certificate of a device reached over HTTPS: state, pin and the one presented last
                     "cert": cert_view(dev),
+                    # Last complete download of this device's file during its installation (seconds)
+                    # while it was made with the current download base URL, else None
+                    "served_ok": self.current_download(dev.get("served_ok")),
                     "planned": self.planned_view(dev),  # scheduled installation ("Install at")
                     # Stored backups of the settings: {"count", "kept", "last", "reason", "size"} or None
                     "backups": backups.get(normalize_mac(dev.get("mac")) or ""),
@@ -211,6 +215,9 @@ class Manager(Schedules):
             # download server, only while it was made with the current download base URL
             "getting_started": self.getting_started,
             "connection_test": self.current_connection_test(),
+            # newest complete download by any Shelly during its installation (with the current
+            # download base URL): {"at", "device"} or None
+            "last_download": self.last_download_view(),
             "test_devices": self.test_devices(),  # devices that can run the connection test
             # host port of the download server (None: switched off or not read from the Supervisor)
             "host_port": self.host_port if self.host_port_known else None,
@@ -225,6 +232,25 @@ class Manager(Schedules):
         """The last connection test, if it was made with the current download base URL."""
         test = self.connection_test
         return test if test is not None and test.get("url") == self.download_base else None
+
+    def current_download(self, served: object) -> int | None:
+        """Time of a recorded complete download (served_ok, last_download), if it was made
+        with the current download base URL and host port of the download server (a port
+        changed outside the app options, e.g. in the app's network settings, counts too;
+        a port not known then or now is not compared), else None."""
+        if not valid_served(served) or not self.download_base or served["url"] != self.download_base:
+            return None
+        port = served.get("port")
+        if port is not None and self.host_port_known and port != self.host_port:
+            return None
+        return int(served["at"])
+
+    def last_download_view(self) -> dict[str, Any] | None:
+        """The newest complete download of any Shelly for the UI ({"at", "device"}, no
+        URL), while it was made with the current download base URL."""
+        served = self.last_download
+        at = self.current_download(served)
+        return None if at is None or served is None else {"at": at, "device": served.get("device")}
 
     def hide_getting_started(self) -> None:
         """"Hide" on the card "Getting started": it does not come back."""

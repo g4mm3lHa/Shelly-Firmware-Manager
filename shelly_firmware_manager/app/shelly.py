@@ -86,6 +86,9 @@ CERT_CHANGED = (
     "The Shelly presents a different certificate than the one you trusted – nothing is checked, installed or "
     "backed up until you decide"
 )
+# Message of a pinned device that no longer answers over HTTPS (HttpsGoneError): at a new
+# address, or HTTPS switched off on the device (nothing is sent to it over plain HTTP)
+HTTPS_GONE = "The Shelly no longer answers over HTTPS – nothing is sent over HTTP until you decide"
 
 # Gen2+ RPC over WebSocket (used during an installation to receive the OTA events)
 OTA_WS_CONNECT_TIMEOUT = aiohttp.ClientTimeout(total=None, sock_connect=10)
@@ -192,6 +195,13 @@ def ssl_for(origin: str) -> FingerprintSet | Literal[True]:
 def _certificate_changed(err: aiohttp.ServerFingerprintMismatch) -> CertificateChangedError:
     """CertificateChangedError for aiohttp's fingerprint mismatch (keeps the presented digest)."""
     return CertificateChangedError(CERT_CHANGED, presented=err.got)
+
+
+class HttpsGoneError(ShellyError):
+    """A device with a pinned certificate no longer answers over HTTPS (refused
+    connection or failed TLS handshake at its new address, or HTTPS switched off on the
+    device). Nothing is sent to it over plain HTTP until the user decides; not a
+    connection error (severity: error)."""
 
 
 class UnsupportedError(ShellyError):
@@ -1612,12 +1622,35 @@ async def port_open(ip: str, port: int) -> float:
     return elapsed
 
 
-async def answers(session: aiohttp.ClientSession, origin: str) -> float:
+async def answers(session: aiohttp.ClientSession, origin: str, pin: bytes | None = None) -> float:
     """Seconds until the device answered GET /shelly (no authentication needed);
-    ShellyError if the answer is no device information."""
+    ShellyError if the answer is no device information. pin: the SHA-256 of the
+    certificate an https origin must present, instead of the pin registered for the
+    origin (a pinned device asked at a new address; CertificateChangedError for another
+    certificate)."""
     loop = asyncio.get_running_loop()
     started = loop.time()
-    status, data = await _call(session, origin, "/shelly", None)
+    if pin is None:
+        status, data = await _call(session, origin, "/shelly", None)
+    else:
+        try:
+            status, data = await _exchange(session, URL(origin + "/shelly"), None, None, FingerprintSet([pin]))
+        except aiohttp.ServerFingerprintMismatch as err:
+            raise _certificate_changed(err) from None
     if status >= 400 or not isinstance(data, dict):
         raise ShellyError(f"No device information (HTTP {status})")
     return loop.time() - started
+
+
+async def plain_http_mac(session: aiohttp.ClientSession, ip: str, port: int = 80) -> str:
+    """MAC address (upper case) the device at 'http://<ip>:<port>' reports on GET /shelly
+    over plain HTTP – the evidence that a pinned device switched HTTPS off. Never with
+    credentials (a password challenge raises AuthError), redirects are not followed
+    (HttpsRequiredError for one to HTTPS); only an HTTP 200 answer with a MAC address
+    counts, anything else raises ShellyError. ip comes from a validated device origin."""
+    host = f"[{ip}]" if ":" in ip else ip
+    status, data = await _call(session, f"http://{host}:{port}", "/shelly", None)
+    mac = data.get("mac") if isinstance(data, dict) else None
+    if status != 200 or not isinstance(mac, str) or not mac:
+        raise ShellyError(f"No device information (HTTP {status})")
+    return clip(mac, 32).upper()

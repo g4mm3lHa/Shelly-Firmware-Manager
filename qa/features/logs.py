@@ -1,6 +1,37 @@
-"""Firmware store suite, Logs tab area (demo "features" on 8805; the last case changes the demo state)."""
+"""Firmware store suite, Logs tab area (demo "features" on 8805; the last case changes the demo state), and the
+suite log_kinds: every entry kind of the fixture log_kinds.json rendered against the text snapshot log_kinds.txt."""
 
-from features.base import OVERFLOW_JS, check, dialog, refresh_state, wait_until
+import json
+from pathlib import Path
+
+from features.base import IDLE, OVERFLOW_JS, check, dialog, refresh_state, wait_until
+
+HERE = Path(__file__).resolve().parent
+KINDS_FIXTURE = HERE / "log_kinds.json"   # one entry per kind and variant, old formats included
+KINDS_SNAPSHOT = HERE / "log_kinds.txt"   # their rendering; deleted -> written again from the current code
+# Text outline of the log list: day lines, then per entry its DOM (tags, classes, text, open state, delete button)
+# and its visible text with every details element opened
+OUTLINE_JS = """() => {
+  const tag = n => n.tagName.toLowerCase() + [...n.classList].filter(c => c !== "unread").map(c => "." + c).join("")
+    + (n.tagName === "DETAILS" ? (n.open ? " open" : " closed") : "") + (n.disabled ? " disabled" : "")
+    + (n.dataset.key ? ` key=${n.dataset.key}` : "") + (n.getAttribute("aria-label") ? ` aria=${n.getAttribute("aria-label")}` : "");
+  const walk = (n, depth, out) => {
+    if (n.nodeType === 3) { out.push("  ".repeat(depth) + JSON.stringify(n.textContent)); return; }
+    out.push("  ".repeat(depth) + tag(n));
+    if (n.tagName !== "svg") [...n.childNodes].forEach(c => walk(c, depth + 1, out));
+  };
+  const out = [];
+  for (const n of document.querySelectorAll("#log-list > *")) {
+    if (n.classList.contains("day")) { out.push("# " + n.textContent); continue; }
+    for (const e of n.children) {
+      out.push("## entry");
+      walk(e, 0, out);
+      e.querySelectorAll("details").forEach(d => { d.open = true; });
+      out.push("-- text", ...e.innerText.split("\\n").map(l => "| " + l));
+    }
+  }
+  return out.join("\\n") + "\\n";
+}"""
 
 
 def _logs_after_check(c):
@@ -92,3 +123,38 @@ def _logs(c):
         page.screenshot(path=out / f"{case}-logs-cleared.png")
     else:
         f.locator("#dlg-btns button", has_text="Cancel").click()
+
+
+def log_kinds(browser, out):
+    """Every log entry kind and variant (fixture served for /api/logs, so the demo log stays as it is) on a
+    desktop (1440 px, rows) and a phone (360 px, tiles), compared with the stored snapshot."""
+    entries = json.loads(KINDS_FIXTURE.read_text())
+    text = ""
+    for width in (1440, 360):
+        ctx = browser.new_context(viewport={"width": width, "height": 900}, has_touch=width <= 700, timezone_id="UTC", locale="en-US")
+        page = ctx.new_page()
+        errors = []
+        page.on("pageerror", lambda e, errs=errors: errs.append(str(e)))
+        page.route("**/api/logs", lambda route: route.fulfill(json=entries))
+        page.goto(IDLE + "/ui/")
+        page.wait_for_selector("#dev-cards table")
+        page.locator("#tab-logs").click()
+        rows = page.locator("#log-list .log, #log-list .log-m")
+        count = len(entries["entries"])
+        shown = wait_until(lambda rows=rows, count=count: rows.count() == count)
+        check(f"log-kinds-{width}: all fixture entries shown", shown, f"{rows.count()} / {count}")
+        text += f"### {width} px\n" + page.evaluate(OUTLINE_JS)
+        check(f"log-kinds-{width}: no page errors", not errors, "; ".join(errors[:3]))
+        ctx.close()
+    if not KINDS_SNAPSHOT.exists():
+        KINDS_SNAPSHOT.write_text(text)
+        check("log kinds: snapshot written – review and commit it", False, str(KINDS_SNAPSHOT))
+        return
+    want = KINDS_SNAPSHOT.read_text()
+    diff = ""
+    if text != want:   # the first differing line; the whole rendering goes to the screenshot folder
+        (out / "log_kinds-actual.txt").write_text(text)
+        got, wanted = text.splitlines(), want.splitlines()
+        diff = next((f"line {i + 1}: {a!r} != {b!r}" for i, (a, b) in enumerate(zip(got, wanted, strict=False)) if a != b),
+                    f"{len(got)} / {len(wanted)} lines")
+    check("log kinds: rendering equals the snapshot", text == want, diff)
