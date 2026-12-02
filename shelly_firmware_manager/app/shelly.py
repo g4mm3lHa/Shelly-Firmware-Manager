@@ -86,7 +86,7 @@ CERT_CHANGED = (
     "The Shelly presents a different certificate than the one you trusted – nothing is checked, installed or "
     "backed up until you decide"
 )
-# Message of a pinned device that no longer answers over HTTPS (HttpsGoneError): at a new
+# Message of a device that no longer answers over HTTPS (HttpsGoneError): a pinned one at a new
 # address, or HTTPS switched off on the device (nothing is sent to it over plain HTTP)
 HTTPS_GONE = "The Shelly no longer answers over HTTPS – nothing is sent over HTTP until you decide"
 
@@ -162,6 +162,10 @@ class CertificateUntrustedError(ShellyError):
     sent, no connection was opened. Not a connection error: the device is not
     "unreachable", the user has to review its certificate."""
 
+    # The certificate the device presents was read already during this attempt (kept as
+    # tls_seen by the caller); ManagerCore._note_certificate does not read it again
+    certificate_read: bool = False
+
 
 class CertificateChangedError(ShellyError):
     """The device presented a certificate other than the pinned one: the connection was
@@ -199,8 +203,8 @@ def _certificate_changed(err: aiohttp.ServerFingerprintMismatch) -> CertificateC
 
 class HttpsGoneError(ShellyError):
     """A device with a pinned certificate no longer answers over HTTPS (refused
-    connection or failed TLS handshake at its new address, or HTTPS switched off on the
-    device). Nothing is sent to it over plain HTTP until the user decides; not a
+    connection or failed TLS handshake at its new address), or a device at its https
+    origin, pinned or not, switched HTTPS off. Nothing is sent to it over plain HTTP until the user decides; not a
     connection error (severity: error)."""
 
 

@@ -451,10 +451,11 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   nothing is read over HTTPS first; same shape as "Certificate changed"): red X message
   "“<name>” refuses HTTPS, but the same Shelly answers over plain HTTP at <IP>. Nothing is
   checked, installed or backed up until you decide.", section "Trusted since <date>"
-  (SHA-256 of the pin), red box "Expected after a factory reset or when HTTPS was switched
+  (SHA-256 of the pin; pinned device only), red box "Expected after a factory reset or when HTTPS was switched
   off on the Shelly. If you did neither, someone may be tampering with your network.", hint
   "Back to HTTP drops the trusted certificate; the app then reaches the Shelly over HTTP and
-  checks it.", required tick "I understand that the password of this Shelly is then sent
+  checks it." (pinned device only; 2026-12-02: a device whose certificate was never
+  trusted can switch HTTPS off too), required tick "I understand that the password of this Shelly is then sent
   unencrypted in my network", Close / red "Back to HTTP" (disabled until ticked). The server
   takes the evidence again (refusals translated); after it: toast "<name>: back to HTTP",
   the server checks the device. Never part of "Trust n certificates?". Log entry (kind

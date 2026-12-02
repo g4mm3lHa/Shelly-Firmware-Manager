@@ -255,3 +255,13 @@ def test_reader_on_hand_built_certificates():
     info = device_tls.certificate_info(made_certificate(name((CN, 0x0C, b"y" * 300)), utc("260101000000Z"),
                                                         utc("270101000000Z")))
     assert info.issuer == "CN=" + "y" * 197 and info.not_after == "2027-01-01"
+
+
+def test_connection_error_names_the_pin_not_an_object():
+    """A failed connection to a pinned origin reads well in the device row and the log."""
+    key = aiohttp.client_reqrep.ConnectionKey(
+        "192.168.1.10", 443, True, tls.FingerprintSet([bytes(32)]), None, None, None
+    )
+    text = shelly.error_text(aiohttp.ClientConnectorError(key, OSError(113, "No route to host")))
+    assert "ssl:pinned certificate" in text
+    assert "object at" not in text

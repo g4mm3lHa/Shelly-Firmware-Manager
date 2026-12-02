@@ -2008,6 +2008,21 @@ async def test_certificate_that_needs_a_review_blocks_the_installation(mgr, net,
     assert mgr.install_blocker(A) == manager_core.BLOCK_CERTIFICATE
 
 
+async def test_certificate_that_needs_a_review_blocks_the_downgrade(mgr, net, updating):
+    """A downgrade is an installation: a changed certificate or HTTPS switched off blocks it
+    like the update (blocker certificate), nothing is started."""
+    dev = await trusted_https_kitchen(mgr, net)
+    _, older = store(mgr, "Plus1", "1.3.0")
+    assert mgr.downgrade_block(A) is None
+    dev["tls_seen"] = {"sha256": CERT_TWO.hex(), "issuer": None, "not_before": None, "not_after": None, "at": 1}
+    assert mgr.downgrade_block(A) == manager_core.BLOCK_CERTIFICATE
+    assert not await mgr.install(A, older, "alice", downgrade=True)
+    assert not any(e["kind"] == "install" and e.get("downgrade") for e in mgr.events.entries)
+    dev.pop("tls_seen")
+    dev["https_off"] = {"at": 1}
+    assert mgr.downgrade_block(A) == manager_core.BLOCK_CERTIFICATE
+
+
 async def test_changed_certificate_before_the_command_stops_at_once(mgr, net, updating, monkeypatch):
     """The device presents another certificate at the pre-check: the installation stops at
     once (no retry, no update command) with the certificate text; the certificate is kept."""

@@ -786,6 +786,41 @@ async def test_device_that_leaves_the_list_while_its_certificate_is_read_is_not_
     assert B not in mgr.device_checks and mgr.scan_blocker() is None
 
 
+async def test_trust_of_a_certificate_changed_since_the_last_request_needs_the_tick(mgr, net):
+    """The pinned device presents another certificate, but no request noticed it yet (state
+    trusted): replacing the pin still needs the acknowledgement; the certificate is kept."""
+    net.https[B] = CERT_ONE
+    await mgr.scan()
+    await mgr.trust_certificate(B, CERT_ONE.hex(), user="u")
+    hall = mgr.devices[B]
+    net.https[B] = CERT_TWO
+    assert manager_core.cert_state(hall) == manager_core.CERT_STATE_TRUSTED
+    with pytest.raises(ValueError, match=f"^{manager_checks.CERT_UNCONFIRMED}$"):
+        await mgr.trust_certificate(B, CERT_TWO.hex(), user="u")
+    assert hall["tls"]["sha256"] == CERT_ONE.hex() and hall["tls_seen"]["sha256"] == CERT_TWO.hex()
+    assert manager_core.cert_state(hall) == manager_core.CERT_STATE_CHANGED
+    await mgr.trust_certificate(B, CERT_TWO.hex(), acknowledged=True, user="u")
+    assert hall["tls"]["sha256"] == CERT_TWO.hex() and "tls_seen" not in hall
+
+
+async def test_trust_refused_when_a_check_moved_the_device_meanwhile(mgr, net, monkeypatch):
+    """A check that ends while the certificate is read and moves the device to another
+    address: the certificate read at the old address is not pinned."""
+    net.https[B] = CERT_ONE
+    await mgr.scan()
+    hall = mgr.devices[B]
+    real = device_tls.read_certificate
+
+    async def read_certificate(ip, port=443):
+        hall["origin"] = "https://192.168.1.99:443"
+        return await real(ip, port)
+
+    monkeypatch.setattr(device_tls, "read_certificate", read_certificate)
+    with pytest.raises(ShellyError, match=f"^{manager_checks.HTTP_CHECKED_MEANWHILE}$"):
+        await mgr.trust_certificate(B, CERT_ONE.hex(), user="u")
+    assert "tls" not in hall
+
+
 async def test_https_required_from_the_settings_read_fails_the_check(mgr, net):
     """A redirect to HTTPS from the settings read fails the check like a missing password."""
     net.settings_error = shelly.HttpsRequiredError(shelly.HTTPS_REQUIRED)
