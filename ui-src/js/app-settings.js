@@ -2,8 +2,8 @@
 // the firmware store block (export / import) in the card "Firmware & Storage" and the
 // card "Device Passwords" (several devices).
 import {
-  $, ackGate, api, attachTip, box, checkbox, closeModal, el, field, filePassword, fmt, fmtSize, formError, guarded, icon, iconButton, input,
-  mb, message, messageBody, modal, passwordCopy, section, setTip, startDownload, t, tn, toast, ui, uploadFile, valueList,
+  $, ackGate, api, attachTip, box, card, checkbox, closeModal, el, field, filePassword, fmt, fmtSize, formError, guarded, icon, iconButton, input,
+  labelTip, mb, message, messageBody, modal, passwordCopy, section, selectList, startDownload, t, tn, toast, ui, uploadFile, valueList,
 } from "./core.js";
 import {autoLanguage, setLanguage, storeLanguage} from "./i18n.js";
 import {languageChoice, LANGUAGES} from "./lang.js";
@@ -202,7 +202,7 @@ export function renderSettings() {
       form.append(box("div", `set-field t-${type}`, box("div", "set-name", lab, info), box("div", "set-control", control), help, warn, suggest, note));
       if (key === "download_base_url") form.append(connectionRow(control));   // "Test connection" and the last result
     }
-    return box("div", "card", box("div", "card-head", el("h2", t(group))), box("div", "card-body", form));
+    return card(null, t(group), box("div", "card-body", form));
   });
   followPort(settingsInputs.host_port, settingsInputs.download_base_url);
   cards.unshift(passwordsCard());   // Device Passwords first
@@ -399,7 +399,7 @@ function baseColorRow() {
   const current = savedBase || "default", name = el("span", "", "swatch-name"); name.setAttribute("aria-hidden", "true");
   for (const [code, text] of BASE_COLORS) {
     const dot = input("radio", {name: "base-color", value: code, checked: code === current});
-    dot.setAttribute("aria-label", text); setTip(dot, text);
+    labelTip(dot, text);
     dot.addEventListener("change", () => { showBase(code); name.textContent = text; });
     if (dot.checked) name.textContent = text;
     group.append(box("label", "swatch", dot));
@@ -411,13 +411,10 @@ function baseColorRow() {
 /** Card "Display": language of this page (stored in this browser only) and the base colour
  *  of the app (an app option, saved with "Save settings"). */
 function languageCard() {
-  const select = el("select"); select.id = "set-language";
-  for (const [code, name] of LANGUAGES) {
-    const auto = code === "auto" ? LANGUAGES.find(l => l[0] === autoLanguage)[1] : "";
-    const option = el("option", auto ? t("Same as Home Assistant ({language})", {language: auto}) : name); option.value = code;
-    select.append(option);
-  }
-  select.value = languageChoice();
+  const auto = LANGUAGES.find(l => l[0] === autoLanguage)[1];
+  const select = selectList(LANGUAGES.map(([code, name]) => [code, code === "auto" ? t("Same as Home Assistant ({language})", {language: auto}) : name]),
+    languageChoice());
+  select.id = "set-language";
   // A new language reloads the page: with unsaved changes the dialog asks first; the
   // selection shows the language of the page until the new one applies
   select.onchange = () => {
@@ -426,14 +423,14 @@ function languageCard() {
     select.value = languageChoice(); confirmLeave({language});
   };
   const lab = el("label", t("Language")); lab.htmlFor = select.id;
-  return box("div", "card", box("div", "card-head", el("h2", t("Display"))), box("div", "card-body",
+  return card(null, t("Display"), box("div", "card-body",
     box("div", "form", box("div", "set-field t-select", box("div", "set-name", lab), box("div", "set-control", select)), baseColorRow()),
     el("p", t("The language applies at once and only in this browser – no “Save settings” needed. The base colour is saved with “Save settings” for all browsers. The activity log, texts the Shelly itself sends and the documentation stay English."), "hint lang-note")));
 }
 /** Settings card that opens the dialog for passwords of several devices. */
 function passwordsCard() {
   const pw = el("button", null, "icon-text sm"); pw.append(icon("lock"), " " + t("Device passwords")); pw.id = "set-passwords"; pw.onclick = bulkPasswords;
-  return box("div", "card", box("div", "card-head", el("h2", t("Device Passwords"))), box("div", "card-body",
+  return card(null, t("Device Passwords"), box("div", "card-body",
     el("p", t("Store the existing password or set a new one on several devices in one step (each device is set, verified and stored on its own)."), "hint"),
     box("div", "store-btns", pw)));
 }

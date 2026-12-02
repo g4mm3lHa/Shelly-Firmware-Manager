@@ -31,15 +31,17 @@ import logging
 import os
 import re
 import secrets
+import ssl
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, TypeGuard, cast
 from urllib.parse import urlsplit
 
 import aiohttp
 import app_options
 import data_paths
+import device_tls
 import schedule
 import timetable
 from backup_store import BackupStore
@@ -48,7 +50,10 @@ from credentials import Credentials
 from events import EventLog
 from shelly import (
     AuthError,
+    CertificateChangedError,
+    CertificateUntrustedError,
     DeviceAuth,
+    HttpsGoneError,
     HttpsRequiredError,
     ShellyError,
     clip,
@@ -57,8 +62,8 @@ from shelly import (
     port_open,
     same_secret,
 )
-from shelly_net import resolve_lan_address
-from tls import CertificatePins
+from shelly_net import HTTPS_PORT, origin_ip, resolve_lan_address
+from tls import CertificatePins, format_fingerprint
 
 log = logging.getLogger("sfm.manager")
 
@@ -107,13 +112,173 @@ BATTERY_FROM_DEVICE = "device"  # reported by the device itself while awake (alw
 
 BATTERY_FROM_HA = "home_assistant"  # Shelly battery sensor in Home Assistant, device never reported it
 
+# Certificate state of a device reached over HTTPS (cert_state; None for an http origin)
+CERT_STATE_TRUSTED = "trusted"  # its certificate is pinned and no other one was presented since
+CERT_STATE_UNTRUSTED = "untrusted"  # https origin without a pin: nothing is sent to it
+CERT_STATE_CHANGED = "changed"  # it presented another certificate than the pinned one
+# A device at its https origin (pinned or not) refused HTTPS while the same device (MAC address)
+# answered over plain HTTP at its IP (device field https_off): nothing is sent to it until the
+# user switches it back to HTTP
+CERT_STATE_HTTPS_OFF = "https_off"
+# Refusal while the certificate of the device is being trusted (read again; trust_certificate, forget_device)
+CERT_TRUSTING = "The certificate of this Shelly is being trusted – please try again in a moment"
+# Errors of a device whose certificate needs the user's review (not "unreachable": it answered the handshake)
+CERTIFICATE_ERRORS = (CertificateUntrustedError, CertificateChangedError)
+SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")  # a stored certificate fingerprint (lower-case hex)
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")  # a stored date (YYYY-MM-DD)
+ISSUER_MAX = 200  # characters of a stored certificate issuer
+
+
+def is_https(origin: object) -> bool:
+    """True for a device origin reached over HTTPS ('https://<ip>:443')."""
+    return isinstance(origin, str) and origin.lower().startswith("https://")
+
+
+def https_origin(origin: str) -> str:
+    """'https://<ip>:443' for the IP of a device origin (an IPv6 address in brackets)."""
+    ip = origin_ip(origin) or ""
+    host = f"[{ip}]" if ":" in ip else ip
+    return f"https://{host}:{HTTPS_PORT}"
+
+
+def valid_pin(value: object) -> TypeGuard[dict[str, Any]]:
+    """Shape of a stored certificate pin (device field tls): {"sha256": 64 hex, "since": date}
+    and optionally "at" (time it was trusted, seconds; a pin stored without it ranks as 0)."""
+    return (
+        isinstance(value, dict)
+        and set(value) in ({"sha256", "since"}, {"sha256", "since", "at"})
+        and isinstance(value["sha256"], str)
+        and SHA256_HEX_RE.fullmatch(value["sha256"]) is not None
+        and isinstance(value["since"], str)
+        and DATE_RE.fullmatch(value["since"]) is not None
+        and (
+            "at" not in value
+            or (isinstance(value["at"], int) and not isinstance(value["at"], bool) and value["at"] >= 0)
+        )
+    )
+
+
+def valid_https_off(value: object) -> TypeGuard[dict[str, Any]]:
+    """Shape of the device fields https_off and new_ip: {"at": seconds} (time HTTPS was found
+    switched off, or time a pinned device got an IP where it has not answered over HTTPS yet)."""
+    return (
+        isinstance(value, dict)
+        and set(value) == {"at"}
+        and isinstance(value["at"], int)
+        and not isinstance(value["at"], bool)
+        and value["at"] >= 0
+    )
+
+
+def valid_served(value: object) -> TypeGuard[dict[str, Any]]:
+    """Shape of a recorded complete download (device field served_ok, state key
+    last_download): {"at": seconds, "url": download base URL at that time, "port": host
+    port of the download server at that time or None (not known)} and, for last_download,
+    "device" (name of the Shelly); "port" may be missing (not known)."""
+    if not isinstance(value, dict) or set(value) - {"device", "port"} != {"at", "url"}:
+        return False
+    at, url, device, port = value["at"], value["url"], value.get("device", ""), value.get("port")
+    number = isinstance(at, int) and not isinstance(at, bool) and at >= 0
+    port_ok = port is None or (isinstance(port, int) and not isinstance(port, bool) and 1 <= port <= MAX_PORT)
+    return number and port_ok and isinstance(url, str) and isinstance(device, str)
+
+
+def valid_seen(value: object) -> TypeGuard[dict[str, Any]]:
+    """Shape of the stored certificate of the last failed attempt (device field tls_seen):
+    {"sha256": 64 hex, "issuer": text or None, "not_before"/"not_after": date or None, "at": time}."""
+    if not isinstance(value, dict) or set(value) != {"sha256", "issuer", "not_before", "not_after", "at"}:
+        return False
+    issuer = value["issuer"]
+    dates = (value["not_before"], value["not_after"])
+    dates_ok = all(d is None or (isinstance(d, str) and DATE_RE.fullmatch(d)) for d in dates)
+    return (
+        isinstance(value["sha256"], str)
+        and SHA256_HEX_RE.fullmatch(value["sha256"]) is not None
+        and (issuer is None or (isinstance(issuer, str) and len(issuer) <= ISSUER_MAX))
+        and dates_ok
+        and isinstance(value["at"], int | float)
+        and not isinstance(value["at"], bool)
+    )
+
+
+def seen_entry(info: device_tls.CertificateInfo) -> dict[str, Any]:
+    """Device field tls_seen for a certificate the device presented now."""
+    issuer = clip(info.issuer, ISSUER_MAX) if info.issuer else None
+    return {
+        "sha256": info.sha256.hex(),
+        "issuer": issuer,
+        "not_before": info.not_before,
+        "not_after": info.not_after,
+        "at": int(time.time()),
+    }
+
+
+def cert_state(dev: Device) -> str | None:
+    """CERT_STATE_* of a device reached over HTTPS, None for any other origin: https_off
+    while HTTPS was found switched off (https_off), untrusted without a pin, changed while
+    the certificate of the last failed attempt (tls_seen) differs from the pin, else
+    trusted."""
+    if not is_https(dev.get("origin")):
+        return None
+    if valid_https_off(dev.get("https_off")):
+        return CERT_STATE_HTTPS_OFF
+    pin = dev.get("tls")
+    if not valid_pin(pin):
+        return CERT_STATE_UNTRUSTED
+    seen = dev.get("tls_seen")
+    if valid_seen(seen) and seen["sha256"] != pin["sha256"]:
+        return CERT_STATE_CHANGED
+    return CERT_STATE_TRUSTED
+
+
+def needs_review(dev: Device) -> bool:
+    """The certificate of the device is untrusted or changed, or HTTPS is switched off on
+    it: the user has to review it."""
+    return cert_state(dev) in (CERT_STATE_UNTRUSTED, CERT_STATE_CHANGED, CERT_STATE_HTTPS_OFF)
+
+
+def fingerprint(sha256_hex: str) -> str:
+    """A stored SHA-256 in the notation of the UI ("AB:CD:…")."""
+    return format_fingerprint(bytes.fromhex(sha256_hex))
+
+
+def short_fingerprint(sha256_hex: str) -> str:
+    """A SHA-256 shortened for the log: the first four and the last two bytes ("4A:9C:E1:07…0B:CE")."""
+    full = fingerprint(sha256_hex)
+    return f"{full[:11]}…{full[-5:]}"
+
+
+def cert_view(dev: Device, seen: dict[str, Any] | None = None) -> dict[str, Any] | None:
+    """Certificate of a device for the UI (public_state "cert"): None for an http origin,
+    else {"state", "sha256" (pinned, "AB:CD:…") or None, "since" or None, "seen"
+    {"sha256", "issuer", "not_before", "not_after"} or None}. seen: a certificate read now,
+    shown instead of the stored one of the last failed attempt."""
+    state = cert_state(dev)
+    if state is None:
+        return None
+    pin = dev.get("tls") if valid_pin(dev.get("tls")) else None
+    if seen is None:
+        seen = dev.get("tls_seen") if valid_seen(dev.get("tls_seen")) else None
+    return {
+        "state": state,
+        "sha256": fingerprint(pin["sha256"]) if pin else None,
+        "since": pin["since"] if pin else None,
+        "seen": None if seen is None else {
+            "sha256": fingerprint(seen["sha256"]),
+            "issuer": seen["issuer"],
+            "not_before": seen["not_before"],
+            "not_after": seen["not_after"],
+        },
+    }  # fmt: skip
+
 
 def section_of(dev: Device) -> str:
     """Section of the device list a device belongs to (SECTION_*): removed and ignored
     devices first by their marker; a running downgrade (marker downgrade) is no offered
     update: the device stays in the section it had before (downgrade_from); then provided
     updates (also a recent or failed installation that stays there until the next
-    check) – beta versions (marker beta) in their own section –, devices that need attention
+    check) – beta versions (marker beta) in their own section – unless the certificate of
+    the device needs a review (needs_review: attention first), devices that need attention
     (error, unconfirmed installation, no usable address), never checked devices
     (also Gen1 devices skipped while Gen1 updates are disabled), up to date devices
     and sleeping battery devices."""
@@ -124,6 +289,8 @@ def section_of(dev: Device) -> str:
         return SECTION_IGNORED
     if dev.get("downgrade") and status in PENDING:
         return str(dev.get("downgrade_from") or SECTION_UP_TO_DATE)
+    if needs_review(dev):
+        return SECTION_ATTENTION
     if status in (STATUS_AVAILABLE, *PENDING) or installed_recently(dev) or holds_file(dev):
         return SECTION_BETA if dev.get("beta") else SECTION_UPDATES
     if status in (STATUS_ERROR, STATUS_UNCLEAR) or dev.get("address_issue"):
@@ -273,6 +440,7 @@ BLOCK_REMOVED = "removed"  # removed from Home Assistant: no "Install at" (the p
 BLOCK_STORE_IMPORT = "store_import"  # a store import writes its files to the firmware store
 BLOCK_BACKUP_RUN = "backup_running"  # "Back up now" for several devices runs
 BLOCK_FIRST_START = "first_start"  # the first-start question (import a firmware store?) is not answered
+BLOCK_CERTIFICATE = "certificate"  # certificate not trusted yet or changed, or HTTPS switched off (needs_review)
 BLOCKER_TEXTS = {
     BLOCK_INSTALLING: "Installation in progress – please try again afterwards",
     BLOCK_CHECKING: "Device is being checked – please try again afterwards",
@@ -284,6 +452,7 @@ BLOCKER_TEXTS = {
     BLOCK_REMOVED: "“Install at” is not possible: the device was removed from Home Assistant",
     BLOCK_STORE_IMPORT: "Store import in progress – please try again in a moment",
     BLOCK_BACKUP_RUN: "A backup run is in progress – please wait",
+    BLOCK_CERTIFICATE: "The certificate of the Shelly needs your review",
 }
 
 PART_PREFIX = ".part-"  # temporary download files (see shelly_cloud._store)
@@ -324,9 +493,10 @@ FIRST_START_BLOCK = "Not before the first-start question is answered: import a f
 
 def severity_of(err: BaseException) -> str:
     """Log severity of a device error: authentication errors, a device that requires
-    HTTPS (both stay until the user acts) and internal errors are errors; unreachable
+    HTTPS, a certificate that needs a review, a pinned device that no longer answers over
+    HTTPS (all stay until the user acts) and internal errors are errors; unreachable
     devices, timeouts and temporary/missing data warnings."""
-    if isinstance(err, (AuthError, HttpsRequiredError)):
+    if isinstance(err, (AuthError, HttpsRequiredError, HttpsGoneError, *CERTIFICATE_ERRORS)):
         return "error"
     if not isinstance(err, (TimeoutError, ShellyError, aiohttp.ClientError, OSError)):
         return "error"
@@ -335,8 +505,24 @@ def severity_of(err: BaseException) -> str:
 
 def unreachable(err: BaseException) -> bool:
     """True if the device did not answer at all (timeout, connection failure) – not
-    for an answer the device gave, e.g. a refused password."""
+    for an answer the device gave, e.g. a refused password, and never for a certificate
+    that needs a review (the device answered the TLS handshake, or nothing was sent)."""
+    if isinstance(err, CERTIFICATE_ERRORS):
+        return False
     return isinstance(err, (TimeoutError, aiohttp.ClientConnectionError, OSError))
+
+
+def https_refused(err: BaseException) -> bool:
+    """True if a request over HTTPS failed because the device refused the connection or
+    the TLS handshake failed – never for a timeout (the device may just be offline) and
+    never for a certificate other than the pinned one (CertificateChangedError)."""
+    if isinstance(err, aiohttp.ClientConnectorCertificateError):
+        return False
+    if isinstance(err, aiohttp.ClientSSLError):
+        return True
+    return isinstance(err, aiohttp.ClientConnectorError) and isinstance(
+        err.os_error, (ConnectionRefusedError, ConnectionResetError, ssl.SSLError)
+    )
 
 
 def unexpected_text(err: BaseException) -> str:
@@ -631,6 +817,7 @@ class ManagerCore:
         # Restarted from the app until it answers again (event set: the restart ended), memory only
         self.restarting: dict[str, asyncio.Event] = {}
         self.password_actions: dict[str, int] = {}  # device IDs: running password actions (count)
+        self._trusting: set[str] = set()  # device IDs whose certificate is being trusted (read again)
         self._duplicate_of: dict[str, str] = {}  # second registry entry of a Shelly -> kept ID (last read)
         # Device whose backup is being restored (one at a time): nothing else touches it meanwhile
         self.restoring: set[str] = set()
@@ -693,6 +880,10 @@ class ManagerCore:
         # Installs.run_connection_test): {"at", "ok", "url", "device", "ip", "seconds", "error"};
         # persisted, valid only while "url" is the current download base URL
         self.connection_test: dict[str, Any] | None = None
+        # Last complete download of a firmware file by a Shelly during its installation
+        # (Installs.record_served): {"at", "url", "device"}; persisted, valid only while
+        # "url" is the current download base URL
+        self.last_download: dict[str, Any] | None = None
         # Running connection test (memory only): {"token", "ip", "fetched", "from"}
         self._test: dict[str, Any] | None = None
         # Set whenever the schedule changes (check finished): wakes the scheduler in
@@ -708,6 +899,7 @@ class ManagerCore:
         self.events = EventLog(data_paths.EVENTS_FILE, options["log_retention_days"], options["log_entry_limit"])
         self.backups = BackupStore(data_paths.BACKUP_DIR)
         self._load()
+        self._rebuild_pins()
         self.schedule, changed = schedule.configure(
             self.schedule, self.check_days, self.check_time, time.time(), self.tz
         )
@@ -752,6 +944,86 @@ class ManagerCore:
             if "planned" in dev and not timetable.check_plan(dev["planned"]):
                 log.warning("%s: damaged scheduled installation dropped", plain(dev.get("name"), 64))
                 dev.pop("planned")
+            self._check_certificates(dev)
+
+    @staticmethod
+    def _check_certificates(dev: Device) -> None:
+        """Drop a damaged certificate pin (tls), certificate of the last failed attempt
+        (tls_seen), marker of HTTPS switched off (https_off) or of a new IP (new_ip) of a
+        loaded device, with a warning (a state edited by hand); so is a damaged last complete
+        download (served_ok). A device with a valid pin at an http origin (a state of an
+        older version: a pinned device that moved and did not answer there) gets the https
+        address of its IP with the marker new_ip – no request with credentials goes to it
+        over http (see Checks._kept_https)."""
+        markers = (("https_off", valid_https_off), ("new_ip", valid_https_off))
+        for key, valid in (("tls", valid_pin), ("tls_seen", valid_seen), *markers):
+            if key in dev and not valid(dev[key]):
+                log.warning("%s: damaged certificate data (%s) dropped", plain(dev.get("name"), 64), key)
+                dev.pop(key)
+        origin = dev.get("origin")
+        if valid_pin(dev.get("tls")) and isinstance(origin, str) and origin and not is_https(origin):
+            dev["origin"] = https_origin(origin)
+            dev["new_ip"] = {"at": int(time.time())}
+            log.info("%s: pinned device at an http address – asked over HTTPS only", plain(dev.get("name"), 64))
+        if "served_ok" in dev and not (valid_served(dev["served_ok"]) and "device" not in dev["served_ok"]):
+            log.warning("%s: damaged download record dropped", plain(dev.get("name"), 64))
+            dev.pop("served_ok")
+
+    def _rebuild_pins(self) -> None:
+        """Fill the certificate pin registry (device_tls) from the stored pins of all
+        devices with an https origin, replacing the whole map (an origin a device left
+        loses its pin). Several devices on one origin: a listed device wins over a
+        removed one, then the pin trusted last (since, then the time at; a device
+        without a pin ranks below any pinned one). Every device on the origin takes
+        part: a listed device without a pin wins over a removed one with a pin, and its
+        origin gets no pin (nothing is sent: CertificateUntrustedError). Called after
+        every change of an origin, a pin or the marker removed."""
+        best: dict[str, tuple[tuple[bool, str, int], str | None]] = {}
+        for dev in self.devices.values():
+            origin = dev.get("origin")
+            if not is_https(origin):
+                continue
+            pin = dev.get("tls") if valid_pin(dev.get("tls")) else None
+            key = str(origin).rstrip("/").lower()
+            rank = (not dev.get("removed"), pin["since"] if pin else "", pin.get("at", 0) if pin else -1)
+            if key not in best or rank > best[key][0]:
+                best[key] = (rank, pin["sha256"] if pin else None)
+        device_tls.set_pins({key: bytes.fromhex(sha) for key, (_rank, sha) in best.items() if sha is not None})
+
+    @staticmethod
+    def _pin_accepted(dev: Device) -> None:
+        """A request of the device over its https origin succeeded: the certificate it
+        presented is the pin of the origin. If that is the device's own pin, the
+        certificate of a failed attempt (tls_seen) is dropped (the state is trusted
+        again). Devices reached over http and pins of another device are left alone."""
+        origin, pin = dev.get("origin"), dev.get("tls")
+        if not is_https(origin) or not valid_pin(pin) or "tls_seen" not in dev:
+            return
+        registered = device_tls.pin_for(str(origin))
+        if registered is not None and registered.digests == {bytes.fromhex(pin["sha256"])}:
+            dev.pop("tls_seen", None)
+
+    async def _note_certificate(self, dev: Device, err: BaseException) -> None:
+        """A certificate error of the device (CERTIFICATE_ERRORS): keep the certificate it
+        presents now as tls_seen (read by device_tls.read_certificate; best effort). If it
+        cannot be read, a changed certificate keeps the fingerprint the handshake showed;
+        nothing else changes. Other errors are ignored, and so is a certificate read during
+        the attempt already (certificate_read)."""
+        if not isinstance(err, CERTIFICATE_ERRORS) or not is_https(dev.get("origin")):
+            return
+        if isinstance(err, CertificateUntrustedError) and err.certificate_read:
+            return  # read during the attempt already (Checks._unpinned_https_off)
+        origin = str(dev["origin"])
+        try:
+            info = await device_tls.read_certificate(origin_ip(origin) or "", urlsplit(origin).port or 443)
+        except (TimeoutError, OSError, ValueError) as read_err:
+            log.info("%s: certificate not read: %s", plain(dev.get("name"), 64), error_text(read_err, 120))
+            presented = getattr(err, "presented", None)
+            if isinstance(presented, bytes) and len(presented) == 32:
+                info = device_tls.CertificateInfo(presented, None, None, None)
+            else:
+                return
+        dev["tls_seen"] = seen_entry(info)
 
     def _load_backup(self, backup: Path) -> None:
         """Load the backup because the state file is missing or unreadable (see _load)."""
@@ -798,6 +1070,8 @@ class ManagerCore:
         self.getting_started = data.get("getting_started") is True
         test = data.get("connection_test")
         self.connection_test = test if isinstance(test, dict) and isinstance(test.get("url"), str) else None
+        served = data.get("last_download")
+        self.last_download = served if valid_served(served) and "device" in served else None
         unknown = data.get("unknown_files")
         if isinstance(unknown, list):
             self.unknown_files = {str(n): 0 for n in unknown if isinstance(n, str)}
@@ -855,6 +1129,7 @@ class ManagerCore:
             "gen1_imports_marked": not self.gen1_marking_due,
             "getting_started": self.getting_started,
             "connection_test": self.connection_test,
+            "last_download": self.last_download,
             "unknown_files": sorted(self.unknown_files),
             "others": self.others,
             "listing": self.listing,
@@ -1203,8 +1478,13 @@ class ManagerCore:
         log.info("App options changed by %s (%s)%s", user, ", ".join(changed), " – restarting" if restart else "")
         self.events.add("options", changes=diff, user=user)
         self.options = new
-        if {"download_base_url", "host_port"} & set(changed) and self.connection_test is not None:
-            self.connection_test = None  # a test result never outlives a changed address or host port
+        served = self.last_download is not None or any("served_ok" in d for d in self.devices.values())
+        if {"download_base_url", "host_port"} & set(changed) and (self.connection_test is not None or served):
+            # A test result or a recorded download never outlives a changed address or host port
+            self.connection_test = None
+            self.last_download = None
+            for dev in self.devices.values():
+                dev.pop("served_ok", None)
             self.save()
         return changed
 
@@ -1267,6 +1547,8 @@ class ManagerCore:
             raise ShellyError(BLOCKER_TEXTS[BLOCK_RESTORING])
         if device_id is None:
             raise ValueError("device_id required for a single-device check")
+        if device_id not in self.devices:  # e.g. removed from the list while a request was on its way
+            raise ShellyError("Unknown device")
         if device_id in self.device_checks:
             raise ShellyError(BLOCKER_TEXTS[BLOCK_CHECKING])
         dev = self.devices.get(device_id, {})

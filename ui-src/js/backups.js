@@ -4,7 +4,7 @@
 // writes (manager_backups); the page shows its lists and the state of its two jobs
 // (backup run of several devices, restore).
 import {
-  $, ackGate, api, box, cell, checkbox, checkLine, closeModal, collator, confirmDialog, deviceChoice, devUrl, el,
+  $, ackGate, api, box, card, cardHead, cell, checkbox, checkLine, closeModal, collator, confirmDialog, deviceChoice, devUrl, diffTable, el, empty, emptyCard,
   filePassword, filterControl, fmt, fmtSize, formError, gateButton, guarded, icon, iconButton, input, matches, message,
   messageBody, modal, modalOpen, modelGen, passwordCopy, searchText, searchTool, section, setTip, startDownload, t, tn,
   toast, ui, uploadFile, valueList, warnBox,
@@ -209,17 +209,17 @@ export function renderBackups() {
   const cards = jobNotes(s);
   if (v.warning) cards.push(el("div", v.warning, "warnbox"));
   if (!v.totals.count) {
-    cards.push(box("div", "card", box("div", "card-head", el("h2", t("Backups · {n}", {n: 0}))),
-      el("div", t("No backups yet – “Back up now” stores the settings of your Shellys in this app. A backup is also stored automatically before every installation, and a schedule with the action “Backup” does it regularly (Schedules tab)."), "empty")));
+    cards.push(card(null, t("Backups · {n}", {n: 0}),
+      empty(t("No backups yet – “Back up now” stores the settings of your Shellys in this app. A backup is also stored automatically before every installation, and a schedule with the action “Backup” does it regularly (Schedules tab)."))));
   } else {
     const shown = view.filter === "old" ? old : view.filter === "none" ? [] : withBackup;
     const listed = ["all", "none"].includes(view.filter) ? none : [];
-    if (view.filter !== "none") cards.push(box("div", "card backups", box("div", "card-head", el("h2", t("Backups · {n}", {n: shown.length})),
+    if (view.filter !== "none") cards.push(card("backups", null, cardHead(t("Backups · {n}", {n: shown.length}),
       el("span", t("The newest {n} per device are kept", {n: v.keep}), "sub")),
       ...(shown.length ? [rowHead([["", "bk-chev"], [t("Device"), "bk-name"], [t("Latest backup"), "bk-last"], [t("Firmware"), "bk-fw"], [t("Stored"), "bk-count"],
-        [t("Size"), "bk-size"], ["", "bk-btns"]]), ...shown.flatMap(d => deviceRow(d, v.keep))] : [el("div", t("No device matches."), "empty")])));
-    if (listed.length) cards.push(box("div", "card backups", box("div", "card-head", el("h2", t("No Backup · {n}", {n: listed.length}))), ...listed.map(noneRow)));
-    else if (view.filter === "none") cards.push(box("div", "card", el("div", t("No device matches."), "empty")));
+        [t("Size"), "bk-size"], ["", "bk-btns"]]), ...shown.flatMap(d => deviceRow(d, v.keep))] : [empty(t("No device matches."))])));
+    if (listed.length) cards.push(card("backups", t("No Backup · {n}", {n: listed.length}), ...listed.map(noneRow)));
+    else if (view.filter === "none") cards.push(emptyCard(t("No device matches.")));
   }
   $("bk-cards").replaceChildren(...cards);
 }
@@ -429,17 +429,9 @@ function diffCells(part, row) {
 }
 // Why a setting of the backup is not restored (named below the differences)
 const SKIPPED = {unknown: t("not known by the firmware of the device"), fixed: t("cannot be changed by a restore"), unreadable: t("cannot be read on the device now")};
-function diffTable(part, rows) {
-  const table = el("table", null, "bk-diff"), head = el("tr");
-  for (const h of [t("Setting"), t("On the device"), t("In the backup")]) head.append(el("th", h));
-  table.append(head);
-  for (const row of rows) {
-    const [key, device, backup] = diffCells(part, row), r = el("tr");
-    r.append(el("td", key, "bk-key"), el("td", device ?? "–"), el("td", backup ?? "–", "bk-new"));
-    table.append(r);
-  }
-  return table;
-}
+/** Table of the differences of one part (a value missing on one side: "–"). */
+const partDiff = (part, rows) => diffTable([t("Setting"), t("On the device"), t("In the backup")],
+  rows.map(row => { const [key, device, backup] = diffCells(part, row); return [key, device ?? "–", backup ?? "–"]; }));
 /** One part of the restore dialog: tick, name, number of differences; "Show
  *  differences" opens the table. Without differences it is greyed out. Returns
  *  {node, input, rows}. */
@@ -454,7 +446,7 @@ function partBlock(p, gen, checked) {
     const details = el("details"), summary = el("summary");
     const label = () => { summary.textContent = rows.length ? (details.open ? t("Hide differences") : t("Show differences")) : tn(skipped.length, "{n} setting is skipped", "{n} settings are skipped"); };
     details.ontoggle = label; label();
-    details.append(...[summary, rows.length ? diffTable(p.part, rows) : null,
+    details.append(...[summary, rows.length ? partDiff(p.part, rows) : null,
       rows.length && skippedList ? el("p", t("Skipped – not restored:"), "hint") : null, skippedList].filter(Boolean));
     node.append(details);
   }

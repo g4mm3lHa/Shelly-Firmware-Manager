@@ -194,7 +194,7 @@ def _texts_of(node: ast.expr) -> list[str]:
 
 # Errors that become a status message of a device (or the answer of an install dialog)
 ERRORS = {"ShellyError", "AuthError", "AuthBlockedError", "AddressError", "HttpsRequiredError", "OtaError",
-          "UnsupportedError"}
+          "UnsupportedError", "CertificateUntrustedError", "CertificateChangedError", "HttpsGoneError"}
 # Functions whose returned text is a status message or the error of a connection test
 MESSAGE_FUNCTIONS = {"_install_diagnosis", "_ota_error_text", "fetch_error", "ap_refusal"}
 # Functions whose "error" values (keyword or ["error"]) are the result of a connection test
@@ -222,10 +222,12 @@ def _result_errors(func: ast.AsyncFunctionDef) -> list[str]:
 
 
 def _sent_texts() -> list[str]:
-    """Texts the server sends as status messages and errors: the message constants, the
-    values of "message" (keyword or dev["message"]), the texts of Shelly errors, of the
+    """Texts the server sends as status messages and errors: the message constants (also the
+    refusal of an invalid Gen1 user name), the values of "message" (keyword or
+    dev["message"]), the texts of Shelly errors, of the
     diagnosis functions, of the answer functions (plain and with an answer) and the errors
     of the connection test – with every value of an f-string as "X"."""
+    import credentials
     import manager_checks
     import manager_core
     import manager_devices
@@ -243,7 +245,26 @@ def _sent_texts() -> list[str]:
         manager_core.unexpected_text(KeyError("X")),
         manager_core.FIRST_START_BLOCK,
         shelly.HTTPS_REQUIRED,
+        shelly.CERT_UNTRUSTED,
+        shelly.CERT_CHANGED,
         manager_installs.SIGNIN_REFUSED_COMPARISON,
+        # Certificates of devices reached over HTTPS: refusals of the dialogs and reasons of "Trust all"
+        manager_checks.CERT_NOT_HTTPS,
+        manager_checks.CERT_READ_FAILED.format(error="X"),
+        manager_checks.CERT_MOVED,
+        manager_checks.CERT_PASSWORD_RUNNING,
+        manager_checks.CERT_TRUSTING,
+        manager_checks.CERT_SKIP_CHANGED,
+        manager_checks.CERT_SKIP_TRUSTED,
+        manager_checks.CERT_SKIP_UNKNOWN,
+        manager_checks.CERT_SKIP_HTTPS_OFF,
+        # A pinned Shelly that no longer answers over HTTPS, and the refusals of "Back to HTTP"
+        shelly.HTTPS_GONE,
+        manager_checks.HTTP_NOT_OFF,
+        manager_checks.HTTPS_AGAIN,
+        manager_checks.HTTP_NOT_SAME,
+        # Refusal of "store": Gen1 Basic Auth refuses user name and password as one pair
+        manager_devices.GEN1_LOGIN_REJECTED,
     ]
     app = ROOT / "shelly_firmware_manager" / "app"
     # Refusals of "Install at" (timetable.install_time, 400 of the install route) and a password too long for
@@ -254,6 +275,8 @@ def _sent_texts() -> list[str]:
               and node.func.id == "ValueError" for text in _texts_of(node.args[0])]
     # The refusals while other work runs (block_text names a running schedule)
     texts += [*manager_core.BLOCKER_TEXTS.values(), manager_devices.GEN1_TOO_LONG]
+    # Refusal of an invalid Gen1 user name (password dialogs)
+    texts.append(credentials.USERNAME_INVALID)
     texts.append(manager_core.ManagerCore.block_text(SimpleNamespace(schedule_running="X"), manager_core.BLOCK_SCHEDULE))
     for name in SOURCES + MESSAGE_ONLY:
         tree = ast.parse((app / name).read_text())

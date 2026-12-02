@@ -227,14 +227,25 @@ button.pill{cursor:pointer}
 .pill,.act,.fstrip,.prechk>li.wait{--tone:var(--secondary-text-color);--tone-text:color-mix(in srgb,var(--tone) 50%,var(--primary-text-color))}
 .p-uptodate,.p-updated,.act.s-on,.act.c-good,.fstrip.t-good,.msg-success,.prechk>li.ok{--tone:var(--success-color)}
 .act.restart,.fstrip.t-neutral{--tone:var(--primary-text-color)}
-.p-ready,.p-available,.p-installing,.p-step.p-late,.p-ignored,.p-removed,.act.c-warn,.fstrip.t-warn,.msg-warning,.prechk>li.warn{
+.p-ready,.p-available,.p-installing,.p-step.p-late,.p-ignored,.p-removed,.p-cert-untrusted,.act.c-warn,.fstrip.t-warn,.msg-warning,.prechk>li.warn{
   --tone:var(--warning-color);--tone-text:var(--warn-text)}
-.p-error,.p-unconfirmed,.act.c-alert,.fstrip.t-alert,.msg-error,.prechk>li.err{--tone:var(--error-color)}
+.p-error,.p-unconfirmed,.p-cert-changed,.p-cert-off,.act.c-alert,.fstrip.t-alert,.msg-error,.prechk>li.err{--tone:var(--error-color)}
 .p-activity,.p-scheduled,.p-queued,.p-step,.prechk>li.run{--tone:var(--primary-color)}   /* run: the step that is running (spinner) */
 /* Waiting for the Shelly update server: turns yellow when its delay (set by the script:
    5 s after the wait began) has passed */
 .p-activity.p-server{animation:server-slow 0s linear forwards}
 @keyframes server-slow{to{--tone:var(--warning-color);--tone-text:var(--warn-text)}}
+/* Certificate to review (HTTPS Shelly): the pill is the button – lock icon, yellow "Trust
+   certificate" or red "Certificate changed", exclamation mark and red "HTTPS switched off";
+   a ring in its tone pulses around it (1.6 s; the
+   script sets a negative delay from the clock, so a new rendering keeps the phase). The ring
+   (5 px) stays inside the cell padding of the table row and of the phone tile (no clipping by
+   .dev-scroll or .card). A long translation wraps inside the pill instead of widening the cell. */
+.pill.p-cert{animation:cert-pulse 1.6s ease-out infinite;white-space:normal;text-align:left;max-width:100%}
+.pill.p-cert .svg{flex:none;width:var(--icon-xs);height:var(--icon-xs)}
+.dstatus .pill.p-cert{white-space:nowrap}   /* device details: one line beside the message, like every status pill */
+@keyframes cert-pulse{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--tone) 55%,transparent)}
+  70%,100%{box-shadow:0 0 0 5px color-mix(in srgb,var(--tone) 0%,transparent)}}
 .act.alert.s-on{--tone:var(--error-color)}
 /* Bluetooth switched by the Shelly itself (firmware 2.0+): neither on nor off */
 .act.s-auto,.fstrip.t-auto{--tone:var(--primary-color)}
@@ -243,7 +254,7 @@ button.pill{cursor:pointer}
 .spinner{width:10px;height:10px;border-radius:50%;border:2px solid currentColor;border-right-color:transparent;
   animation:spin 1s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
-@media (prefers-reduced-motion:reduce){.spinner{animation:none}}
+@media (prefers-reduced-motion:reduce){.spinner,.pill.p-cert{animation:none}}
 /* Action column: compact icon strip, at most two rows (5 icons per row) */
 .act-strip{display:flex;flex-wrap:wrap;gap:2px;width:170px}
 .act{position:relative;display:inline-flex;align-items:center;justify-content:center;gap:6px;width:32px;height:32px;
@@ -313,7 +324,7 @@ html.dlg-open{overflow:hidden}
 .dlg-head h2{flex:1;font-size:1.15em;display:flex;align-items:center;gap:8px;min-width:0}
 /* Icon before the title (changelog, delete, upload, installation) */
 .dlg-head h2 .ti{width:var(--icon-l);height:var(--icon-l);flex:none;color:var(--secondary-text-color)}
-.dlg-head h2 .ti-delete,.dlg-head h2 .ti-chip{color:var(--error-color)}
+.dlg-head h2 .ti-delete,.dlg-head h2 .ti-chip,.dlg-head h2 .ti-alert{color:var(--error-color)}
 /* Status strip of the popups opened by an action icon: icon, feature name, state; a long
    state (German, phones) moves below the name instead of overlapping it */
 .fstrip{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;margin:12px 0 4px;padding:8px 12px;border-radius:var(--radius-m);
@@ -533,9 +544,10 @@ button.cell-link:disabled{color:inherit;opacity:1}
   .col-hidden,.c-details{display:none}
   /* Fixed column widths: the columns of both device cards line up */
   table:where(.dev-table){table-layout:fixed}
-  .c-select{width:40px}.c-ip{width:150px}.c-gen{width:56px}.c-firmware{width:170px}.c-status{width:140px}
-  /* German labels are longer: "Bereit" + "Installieren" stay on one line */
-  html[lang=de] .c-status{width:175px}
+  .c-select{width:40px}.c-ip{width:150px}.c-gen{width:56px}.c-firmware{width:170px}
+  /* Status: "Certificate changed" with its lock and the German "Bereit" + "Installieren" stay
+     on one line; longer translations of a certificate pill wrap inside the pill */
+  .c-status{width:175px}
   .c-action{width:190px}.c-last_update{width:150px}.c-host_name{width:170px}.c-ntp{width:150px}.c-area{width:140px}
   td.c-area{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   td.c-host_name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -588,6 +600,18 @@ td.c-device .addr-reason{white-space:normal}
 button.listing{border:0;background:none;padding:6px 4px;color:var(--secondary-text-color);font-size:var(--fs-small);cursor:pointer;min-height:0}
 button.listing .listing-link{margin-left:6px;color:var(--link-text);text-decoration:underline}
 button.listing.listing-phone{display:none}
+/* "n Shellys need their certificates trusted": line above the device cards (every width) */
+button.cert-hint{display:flex;align-items:center;gap:8px;width:100%;margin:0 0 12px;padding:8px 14px;border:0;border-radius:var(--radius-m);
+  background:color-mix(in srgb,var(--warning-color) 12%,var(--card-background-color));color:var(--primary-text-color);font-weight:400;
+  text-align:left;cursor:pointer}
+button.cert-hint .svg{flex:none;width:var(--icon-m);height:var(--icon-m);color:var(--warning-color)}
+button.cert-hint .cert-hint-link{margin-left:auto;padding-left:8px;color:var(--link-text);text-decoration:underline;white-space:nowrap}
+/* "n Shellys no longer answer over HTTPS": the same line in red */
+button.cert-hint.cert-hint-off{background:color-mix(in srgb,var(--error-color) 12%,var(--card-background-color))}
+button.cert-hint.cert-hint-off .svg{color:var(--error-color)}
+/* Table of "Trust n certificates?": headings wrap on phones, the fingerprint anywhere */
+.cert-table th{white-space:normal}
+.cert-table td.cert-short{font-size:var(--fs-small);overflow-wrap:anywhere}
 .miss-list{display:flex;flex-direction:column}
 .miss-row{padding:8px 0}
 .miss-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:space-between}
@@ -614,7 +638,7 @@ button.listing.listing-phone{display:none}
   .card-head:has(>button.primary)::before{content:"";order:-1;flex-basis:100%;height:0;margin:-6px 0}
   .card:has(.dev-table) .card-head:has(>button.primary){padding-top:10px}
   td.c-device{display:contents}
-  td.c-device .name-line{grid-column:2;grid-row:1;align-self:center;display:flex;align-items:center;gap:8px;min-width:0}
+  td.c-device .name-line{grid-column:2/4;grid-row:1;align-self:center;display:flex;align-items:center;gap:8px;min-width:0}
   td.c-device .name{font-size:var(--fs-title);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   td.c-device .name-line .tag{display:inline-block;margin:0;flex:none}
   td.c-device .shelly-name{grid-column:2;grid-row:2}

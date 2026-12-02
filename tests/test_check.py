@@ -10,6 +10,7 @@ import json
 import logging
 
 import data_paths
+import device_tls
 import manager_checks
 import manager_core
 import pytest
@@ -608,27 +609,220 @@ async def test_missing_password_fails_the_check_of_the_device(mgr, net):
     assert dev["status"] == manager_core.STATUS_READY and "settings_error" not in dev
 
 
-async def test_device_that_requires_https_is_an_error(mgr, net, monkeypatch):
-    """A Shelly that redirects to HTTPS (Enhanced Security): an error of this device
-    with the text, not "Not reachable"; the other devices are not affected. The same
-    from the settings read fails the check like a missing password."""
+# SHA-256 of the certificates the HTTPS test devices present (the second one: a changed certificate)
+CERT_ONE, CERT_TWO = bytes(range(32)), bytes(range(1, 33))
+HALL_HTTPS = "https://192.168.1.11:443"
+
+
+async def test_device_that_requires_https_switches_to_https(mgr, net, monkeypatch):
+    """A Shelly that redirects plain HTTP to HTTPS: the check switches it to its https
+    origin at once and asks there once more; without a trusted certificate it is an error
+    with the text (not "Not reachable", in Attention, no Install), and the certificate it
+    presents is kept. Later checks stay on HTTPS while Home Assistant still reports http
+    at the same IP (no redirect round trip); the other devices are not affected."""
+    net.https[B] = CERT_ONE
+    asked = []
     real = shelly.device_info
 
     async def device_info(session, origin, *args, **kwargs):
-        if origin == "http://192.168.1.11":  # Hall
-            raise shelly.HttpsRequiredError(shelly.HTTPS_REQUIRED)
+        asked.append(origin)
         return await real(session, origin, *args, **kwargs)
 
     monkeypatch.setattr(shelly, "device_info", device_info)
     assert await mgr.scan()
     hall = mgr.devices[B]
+    assert hall["origin"] == HALL_HTTPS and asked.count("http://192.168.1.11") == 1 and asked.count(HALL_HTTPS) == 1
     assert hall["status"] == manager_core.STATUS_ERROR and hall["error_level"] == "error"
-    assert hall["message"] == shelly.HTTPS_REQUIRED and hall["unreachable"] is False
+    assert hall["message"] == shelly.CERT_UNTRUSTED and hall["unreachable"] is False
+    assert hall["tls_seen"]["sha256"] == CERT_ONE.hex() and hall["tls_seen"]["issuer"] == "CN=shelly, O=Allterco"
+    assert "tls" not in hall and manager_core.cert_state(hall) == manager_core.CERT_STATE_UNTRUSTED
+    assert manager_core.section_of(hall) == manager_core.SECTION_ATTENTION
     assert mgr.devices[A]["status"] == manager_core.STATUS_READY
     assert mgr.devices[C]["status"] == manager_core.STATUS_READY
     entry = [e for e in mgr.events.entries if e["kind"] == "check"][-1]
     assert entry["severity"] == "error" and entry["errors"] == 1
-    monkeypatch.setattr(shelly, "device_info", real)
+    view = next(d for d in mgr.public_state()["devices"] if d["id"] == B)
+    assert view["cert"] == {
+        "state": "untrusted", "sha256": None, "since": None,
+        "seen": {"sha256": ":".join(f"{b:02X}" for b in CERT_ONE), "issuer": "CN=shelly, O=Allterco",
+                 "not_before": "2025-01-01", "not_after": "2035-01-01"},
+    }
+    assert view["web_url"] == "https://192.168.1.11/" and view["ip"] == "192.168.1.11"
+    assert next(d for d in mgr.public_state()["devices"] if d["id"] == A)["cert"] is None
+    asked.clear()
+    await mgr.check_device(B)
+    assert asked == [HALL_HTTPS] and hall["origin"] == HALL_HTTPS  # no redirect round trip
+
+
+async def test_trusted_https_device_is_checked_and_follows_its_ip(mgr, net):
+    """Trusted certificate: the check succeeds over HTTPS and drops the certificate of the
+    failed attempt; a new IP (Home Assistant reports http there) switches to HTTPS at the
+    new address, and the pin follows the device (the old address loses it)."""
+    net.https[B] = CERT_ONE
+    await mgr.scan()
+    cert = await mgr.trust_certificate(B, CERT_ONE.hex(), user="u")
+    assert cert["state"] == "trusted" and cert["seen"] is None and cert["since"]
+    hall = mgr.devices[B]
+    await mgr.check_device(B)
+    assert hall["status"] == manager_core.STATUS_CURRENT and "tls_seen" not in hall
+    assert manager_core.section_of(hall) == manager_core.SECTION_UP_TO_DATE
+    net.devices[B] = ("Hall", "192.168.1.31", "1.5.0", "1.5.0")
+    await mgr.check_device(B)
+    assert hall["origin"] == "https://192.168.1.31:443" and hall["status"] == manager_core.STATUS_CURRENT
+    assert device_tls.pin_for("https://192.168.1.31:443") and device_tls.pin_for(HALL_HTTPS) is None
+
+
+async def test_changed_certificate_is_an_error_not_unreachable(mgr, net):
+    """A trusted device that presents another certificate: an error with the text, the
+    presented certificate kept (state "changed", Attention), never "Not reachable" and
+    never "asleep" for a battery device. A changed certificate from the settings read fails
+    the check as well."""
+    net.https[B] = CERT_ONE
+    net.battery.add(B)
+    await mgr.scan()
+    await mgr.trust_certificate(B, CERT_ONE.hex(), user="u")
+    await mgr.check_device(B)
+    hall = mgr.devices[B]
+    assert hall["battery"] is True and hall["status"] == manager_core.STATUS_CURRENT
+    net.https[B] = CERT_TWO
+    await mgr.check_device(B)
+    assert hall["status"] == manager_core.STATUS_ERROR and hall["message"] == shelly.CERT_CHANGED
+    assert hall["error_level"] == "error" and hall["unreachable"] is False
+    assert hall["tls_seen"]["sha256"] == CERT_TWO.hex() and hall["tls"]["sha256"] == CERT_ONE.hex()
+    assert manager_core.cert_state(hall) == manager_core.CERT_STATE_CHANGED
+    assert manager_core.section_of(hall) == manager_core.SECTION_ATTENTION
+    net.settings_error = shelly.CertificateChangedError(shelly.CERT_CHANGED)
+    await mgr.check_device(A)
+    dev = mgr.devices[A]
+    assert dev["status"] == manager_core.STATUS_ERROR and dev["message"] == shelly.CERT_CHANGED
+    assert dev["settings_error"]["severity"] == "error" and not dev["unreachable"]
+
+
+async def test_changed_certificate_without_a_readable_certificate_keeps_the_handshake_digest(mgr, net, monkeypatch):
+    """The certificate cannot be read after a changed one: the digest of the handshake is kept."""
+    net.https[B] = CERT_ONE
+    await mgr.scan()
+    await mgr.trust_certificate(B, CERT_ONE.hex(), user="u")
+    net.https[B] = CERT_TWO
+
+    async def unreadable(_ip, _port=443):
+        raise TimeoutError
+
+    monkeypatch.setattr(device_tls, "read_certificate", unreadable)
+    await mgr.check_device(B)
+    seen = mgr.devices[B]["tls_seen"]
+    assert seen["sha256"] == CERT_TWO.hex() and seen["issuer"] is None and seen["not_after"] is None
+
+
+async def test_removed_https_device_counts_as_reachable(mgr, net):
+    """A removed device at its stored https origin answers the handshake with an untrusted
+    certificate: still reachable."""
+    net.https[B] = CERT_ONE
+    await mgr.scan()
+    net.removed.add(B)
+    await mgr.scan()
+    assert mgr.devices[B]["removed_reachable"] is True
+
+
+async def test_check_ranks_the_pins_after_the_removed_marker_changed(mgr, net):
+    """A device back in Home Assistant wins its origin again at once: the pin registry is
+    rebuilt after the marker removed changed, so its check runs under its own pin."""
+    net.https[B] = CERT_ONE
+    await mgr.scan()
+    await mgr.trust_certificate(B, CERT_ONE.hex(), user="u")
+    mgr.devices["0" * 31 + "f"] = {"name": "Old", "origin": HALL_HTTPS, "tls": {"sha256": CERT_TWO.hex(), "since": "2020-01-01"}}
+    mgr.devices[B]["removed"] = 5
+    mgr._rebuild_pins()
+    assert device_tls.pin_for(HALL_HTTPS).digests == {CERT_TWO}
+    await mgr.check_device(B)
+    hall = mgr.devices[B]
+    assert "removed" not in hall and hall["status"] == manager_core.STATUS_CURRENT
+    assert device_tls.pin_for(HALL_HTTPS).digests == {CERT_ONE}
+
+
+async def test_successful_pinned_request_drops_the_changed_certificate(mgr, net):
+    """The pinned certificate is presented again: any request that succeeds with the pin
+    (here Reload Device Info) drops the certificate of the failed attempt, so the state is
+    trusted again (no Attention, installs not blocked)."""
+    net.https[B] = CERT_ONE
+    await mgr.scan()
+    await mgr.trust_certificate(B, CERT_ONE.hex(), user="u")
+    await mgr.check_device(B)
+    net.https[B] = CERT_TWO
+    await mgr.check_device(B)
+    hall = mgr.devices[B]
+    assert manager_core.cert_state(hall) == manager_core.CERT_STATE_CHANGED
+    net.https[B] = CERT_ONE
+    await mgr.reload_device(B)
+    assert "tls_seen" not in hall and manager_core.cert_state(hall) == manager_core.CERT_STATE_TRUSTED
+    assert mgr.install_blocker(B) != manager_core.BLOCK_CERTIFICATE
+
+
+async def test_device_that_leaves_the_list_while_its_certificate_is_read_is_not_trusted(mgr, net, monkeypatch):
+    """"Remove from list" is refused while the certificate of the device is being trusted;
+    a device that leaves the list anyway (merged meanwhile) gets no pin and no log entry,
+    and no check can be reserved for it (it would never end)."""
+    net.https[B] = CERT_ONE
+    await mgr.scan()
+    mgr._mark_removed(mgr.devices[B])
+    real = device_tls.read_certificate
+    refused, left = [], {}
+
+    async def read_certificate(ip, port=443):
+        try:
+            mgr.forget_device(B, confirm=True)
+        except ShellyError as err:
+            refused.append(str(err))
+        left["dev"] = mgr.devices.pop(B)
+        return await real(ip, port)
+
+    monkeypatch.setattr(device_tls, "read_certificate", read_certificate)
+    with pytest.raises(ShellyError, match=f"^{manager_checks.CERT_SKIP_UNKNOWN}$"):
+        await mgr.trust_certificate(B, CERT_ONE.hex(), user="u")
+    assert refused == [manager_core.CERT_TRUSTING] and "tls" not in left["dev"]
+    assert not any(e.get("action") == "certificate_trusted" for e in mgr.events.entries)
+    with pytest.raises(ShellyError, match="^Unknown device$"):
+        mgr.reserve_check("device", B)
+    assert B not in mgr.device_checks and mgr.scan_blocker() is None
+
+
+async def test_trust_of_a_certificate_changed_since_the_last_request_needs_the_tick(mgr, net):
+    """The pinned device presents another certificate, but no request noticed it yet (state
+    trusted): replacing the pin still needs the acknowledgement; the certificate is kept."""
+    net.https[B] = CERT_ONE
+    await mgr.scan()
+    await mgr.trust_certificate(B, CERT_ONE.hex(), user="u")
+    hall = mgr.devices[B]
+    net.https[B] = CERT_TWO
+    assert manager_core.cert_state(hall) == manager_core.CERT_STATE_TRUSTED
+    with pytest.raises(ValueError, match=f"^{manager_checks.CERT_UNCONFIRMED}$"):
+        await mgr.trust_certificate(B, CERT_TWO.hex(), user="u")
+    assert hall["tls"]["sha256"] == CERT_ONE.hex() and hall["tls_seen"]["sha256"] == CERT_TWO.hex()
+    assert manager_core.cert_state(hall) == manager_core.CERT_STATE_CHANGED
+    await mgr.trust_certificate(B, CERT_TWO.hex(), acknowledged=True, user="u")
+    assert hall["tls"]["sha256"] == CERT_TWO.hex() and "tls_seen" not in hall
+
+
+async def test_trust_refused_when_a_check_moved_the_device_meanwhile(mgr, net, monkeypatch):
+    """A check that ends while the certificate is read and moves the device to another
+    address: the certificate read at the old address is not pinned."""
+    net.https[B] = CERT_ONE
+    await mgr.scan()
+    hall = mgr.devices[B]
+    real = device_tls.read_certificate
+
+    async def read_certificate(ip, port=443):
+        hall["origin"] = "https://192.168.1.99:443"
+        return await real(ip, port)
+
+    monkeypatch.setattr(device_tls, "read_certificate", read_certificate)
+    with pytest.raises(ShellyError, match=f"^{manager_checks.HTTP_CHECKED_MEANWHILE}$"):
+        await mgr.trust_certificate(B, CERT_ONE.hex(), user="u")
+    assert "tls" not in hall
+
+
+async def test_https_required_from_the_settings_read_fails_the_check(mgr, net):
+    """A redirect to HTTPS from the settings read fails the check like a missing password."""
     net.settings_error = shelly.HttpsRequiredError(shelly.HTTPS_REQUIRED)
     assert await mgr.scan()
     dev = mgr.devices[A]

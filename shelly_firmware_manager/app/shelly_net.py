@@ -2,8 +2,8 @@
 
 Every device request goes to an origin made by resolve_device_origin: the host of the
 integration's configuration_url resolved once, every address checked against the fixed
-list LAN_NETWORKS and the first one pinned as 'http://<ip>:<port>' (no DNS rebinding
-between the check and the request). The list is never extended (no carrier-grade NAT,
+list LAN_NETWORKS and the first one pinned as 'http://<ip>:<port>' or 'https://<ip>:443'
+(no DNS rebinding between the check and the request). The list is never extended (no carrier-grade NAT,
 no link-local addresses). The host name helpers only look a name up for the Host name
 column (the host name of the registry entry, else <device id>.local; a name set on the
 Shelly is never used); they never send a request.
@@ -18,9 +18,12 @@ from urllib.parse import urlsplit
 from shelly import ShellyError, clip, error_text
 
 # Why the device registry gives no usable device address (AddressError.reason)
-ADDRESS_MISSING = "missing"  # no configuration_url, or not plain http://host[:port]
+ADDRESS_MISSING = "missing"  # no configuration_url, or neither http://host[:port] nor https://host[:443]
 ADDRESS_UNRESOLVED = "unresolved"  # host name does not resolve
 ADDRESS_NOT_PRIVATE = "not_private"  # (resolved) IP address outside LAN_NETWORKS
+
+HTTPS_PORT = 443  # the only port a device is reached at over HTTPS
+DEFAULT_PORTS = {"http": 80, "https": HTTPS_PORT}  # port of a device URL that names none, by scheme
 
 
 class AddressError(ShellyError):
@@ -124,17 +127,21 @@ async def resolve_lan_address(host: str) -> str | None:
 
 
 async def resolve_device_origin(configuration_url: str | None) -> str:
-    """Returns 'http://<private-ip>:<port>' from the integration's configuration_url.
+    """Returns 'http://<private-ip>:<port>' or 'https://<private-ip>:443' from the
+    integration's configuration_url (an IPv6 address in brackets).
 
-    Raises AddressError (with its reason) if the registry gives no usable address: no
-    or no plain http URL, a host name that does not resolve, or an address outside
-    the private networks (LAN_NETWORKS)."""
+    http keeps its port (default 80); https is accepted on port 443 only (written or
+    implied). Raises AddressError (with its reason) if the registry gives no usable
+    address: no URL, another scheme, https on another port, a user name or password in
+    the URL, a host name that does not resolve, or an address outside the private
+    networks (LAN_NETWORKS)."""
     try:
         parts = urlsplit(configuration_url or "")
-        port = parts.port or 80
+        port = parts.port or DEFAULT_PORTS.get(parts.scheme)
     except ValueError:  # invalid port or brackets
         raise AddressError(ADDRESS_MISSING, "No usable local device address in the device registry") from None
-    if parts.scheme != "http" or not parts.hostname or parts.username or parts.password:
+    usable = parts.scheme == "http" or (parts.scheme == "https" and port == HTTPS_PORT)
+    if not usable or port is None or not parts.hostname or parts.username or parts.password:
         raise AddressError(ADDRESS_MISSING, "No usable local device address in the device registry")
 
     loop = asyncio.get_running_loop()
@@ -153,7 +160,7 @@ async def resolve_device_origin(configuration_url: str | None) -> str:
 
     ip = addresses[0]
     host = f"[{ip}]" if ":" in ip else ip
-    return f"http://{host}:{port}"
+    return f"{parts.scheme}://{host}:{port}"
 
 
 def origin_ip(origin: str) -> str | None:

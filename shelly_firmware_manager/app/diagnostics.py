@@ -96,7 +96,8 @@ def log_lines(entries: Iterable[dict[str, Any]], name: str, masker: Masker) -> l
 
 def report(values: dict[str, Any], entries: Iterable[dict[str, Any]]) -> str:
     """The text for a report. values: app, home_assistant, arch, the device entry
-    ("device"), whether a password is stored ("password_stored"), the download base
+    ("device", with "cert_state" for a device reached over HTTPS), whether a password is
+    stored ("password_stored"), the download base
     URL and its last connection test, the options that matter for a report."""
     dev: dict[str, Any] = values["device"]
     masker = Masker([dev.get("name"), dev.get("shelly_name"), dev.get("host_name"), dev.get("shelly_id")])
@@ -125,6 +126,8 @@ def report(values: dict[str, Any], entries: Iterable[dict[str, Any]]) -> str:
         + ("on" if dev.get("auth_enabled") is True else "off" if dev.get("auth_enabled") is False else "unknown")
         + f" · password stored in the app: {'yes' if values.get('password_stored') else 'no'}",
     ]
+    if dev.get("cert_state"):  # reached over HTTPS: the state only (a fingerprint would be masked like a MAC)
+        lines.append(f"HTTPS certificate: {dev['cert_state']}")
     test = values.get("connection_test")
     test_text = "not tested"
     if isinstance(test, dict):

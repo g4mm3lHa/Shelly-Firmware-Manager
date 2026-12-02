@@ -4,8 +4,11 @@ The other test modules replace the device requests (conftest.FakeNet); here the
 public device functions of shelly.py talk to a local aiohttp server that plays the
 Shelly: password challenge and its single answer (Gen2+ Digest SHA-256 checked by
 the server, Gen1 Basic), no downgrade of the authentication, no redirects, the
-size limit of an answer and the translation of HTTP and RPC errors. Last part: the
-Gen1 write-back of a backup restore over the same requests."""
+size limit of an answer and the translation of HTTP and RPC errors. A device with an
+https origin over a local TLS server with a self-signed certificate: reached only with
+its pin, another certificate is "changed", no pin is "not trusted" before any
+connection, redirects stay refused. Last part: the Gen1 write-back of a backup restore
+over the same requests."""
 
 import asyncio
 import base64
@@ -15,6 +18,7 @@ import json
 import re
 
 import aiohttp
+import device_tls
 import pytest
 import shelly
 import shelly_backup
@@ -48,10 +52,14 @@ class FakeDevice:
     its password to (normally its ID). challenge overrides the WWW-Authenticate header.
     blocked(signed, body) -> bool answers HTTP 429 before the password check (the
     sign-in block of firmware 2.0+); signed tells whether the request carries an
-    Authorization header."""
+    Authorization header. ssl: TLS context of the server (origin https://127.0.0.1:<port>).
+    user: the Gen1 user name the Basic answer must carry (Gen2+ always "admin")."""
 
-    def __init__(self, gen=2, password=None, routes=None, challenge=None, blocked=None, realm=REALM):
+    def __init__(self, gen=2, password=None, routes=None, challenge=None, blocked=None, realm=REALM, ssl=None,
+                 user="admin"):
         self.gen, self.password, self.challenge, self.blocked = gen, password, challenge, blocked
+        self.user = user
+        self.ssl = ssl
         self.realm = realm
         self.routes = dict(routes or {})
         self.requests = []
@@ -61,7 +69,7 @@ class FakeDevice:
         if header is None:
             return False
         if self.gen == 1:
-            return header == "Basic " + base64.b64encode(f"admin:{self.password}".encode()).decode()
+            return header == "Basic " + base64.b64encode(f"{self.user}:{self.password}".encode()).decode()
         scheme, _, params = header.partition(" ")
         values = {m[0]: m[1] or m[2] for m in DIGEST_RE.findall(params)}
         ha1 = sha256(f"admin:{self.realm}:{self.password}")
@@ -107,8 +115,8 @@ class FakeDevice:
         app = web.Application()
         app.router.add_route("*", "/{tail:.*}", self.handle)
         self.server = TestServer(app, host="127.0.0.1")
-        await self.server.start_server()
-        self.origin = f"http://127.0.0.1:{self.server.port}"
+        await self.server.start_server(ssl=self.ssl)
+        self.origin = str(self.server.make_url("")).rstrip("/")
         return self
 
     async def __aexit__(self, *_exc):
@@ -396,6 +404,42 @@ async def test_gen1_basic_auth_and_query(session):
     assert len(dev.requests) == 1
 
 
+async def test_gen1_basic_auth_uses_the_user_name(session):
+    """Gen1 Basic Auth carries the user name of the credentials: a device with another
+    user name than "admin" accepts it and refuses the default name."""
+    async with FakeDevice(gen=1, password=PASSWORD, user="ops-1", routes={"/settings": {"name": "x"}}) as dev:
+        await shelly.read_settings(session, 1, dev.origin, "SHSW-1", shelly.DeviceAuth(gen=1, password=PASSWORD,
+                                                                                         user="ops-1"))
+        assert dev.requests[-1][2] == "Basic " + base64.b64encode(b"ops-1:pw-1").decode()
+        with pytest.raises(shelly.AuthError, match="rejected the password"):
+            await shelly.read_settings(session, 1, dev.origin, "SHSW-1", shelly.DeviceAuth(gen=1, password=PASSWORD))
+
+
+async def test_gen1_protection_sends_the_user_name(session):
+    """Gen1 /settings/login gets the user name of the new credentials; the device's
+    answer reports it back, disabling sends no name."""
+    device = FakeGen1()
+    async with FakeDevice(gen=1, routes={"*": gen1_http(device)}) as dev:
+        new = shelly.DeviceAuth(gen=1, password="Secret-77", user="ops-1")
+        await shelly.set_protection(session, 1, dev.origin, None, new)
+        assert device.settings["login"] == {"enabled": True, "username": "ops-1", "password": "Secret-77"}
+        await shelly.set_protection(session, 1, dev.origin, None, None, new)
+    assert dev.requests[0][1] == "/settings/login?enabled=1&username=ops-1&password=Secret-77"
+    assert dev.requests[-1][1] == "/settings/login?enabled=0"
+    assert device.settings["login"]["enabled"] is False
+
+
+async def test_gen1_protection_with_another_reported_user_name_raises(session):
+    """A Gen1 answer that reports another user name than the one sent (e.g. a firmware
+    that shortens it) raises and names it; the password is not part of the message."""
+    device = FakeGen1(max_user=5)
+    async with FakeDevice(gen=1, routes={"*": gen1_http(device)}) as dev:
+        new = shelly.DeviceAuth(gen=1, password="Secret-77", user="operator")
+        with pytest.raises(shelly.ShellyError, match="reports the user name “opera” instead") as err:
+            await shelly.set_protection(session, 1, dev.origin, None, new)
+    assert "Secret-77" not in str(err.value)
+
+
 @pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
 async def test_redirects_are_never_followed(session, status):
     """A redirect could lead out of the LAN: the target never gets a request, for
@@ -422,6 +466,7 @@ async def test_redirect_to_https_is_named(session, location):
     is not part of the message."""
     async with FakeDevice(routes={"/shelly": GEN2_INFO, "/rpc": rpc(None)}) as target:
         host = target.origin.removeprefix("http://")
+
         def moved(_request, _body):
             return web.Response(status=301, headers={"Location": location.format(host=host)})
 
@@ -435,6 +480,116 @@ async def test_redirect_to_https_is_named(session, location):
                 await shelly.answers(session, dev.origin)
         assert target.requests == []
     assert len(dev.requests) == 3
+
+
+# ---- Devices with an https origin (certificate pin)
+
+
+@pytest.fixture
+def device_certificate(make_certificate):
+    """The certificate the HTTPS test device presents."""
+    return make_certificate("shellyplus1-a8032ab12345")
+
+
+@pytest.fixture
+def other_certificate(make_certificate):
+    """Another certificate (the one trusted before a device's certificate changed)."""
+    return make_certificate("shellyplus1-other")
+
+
+def test_ssl_parameter_of_an_origin():
+    """http: True (unchanged); https: the pinned FingerprintSet; no pin:
+    CertificateUntrustedError; another scheme: refused."""
+    assert shelly.ssl_for("http://192.168.1.10:80") is True
+    with pytest.raises(shelly.CertificateUntrustedError) as err:
+        shelly.ssl_for("https://192.168.1.10:443")
+    assert str(err.value) == shelly.CERT_UNTRUSTED
+    device_tls.set_pins({"https://192.168.1.10:443": bytes(32)})
+    assert shelly.ssl_for("https://192.168.1.10:443") is device_tls.pin_for("https://192.168.1.10:443")
+    assert shelly.ssl_for("http://192.168.1.10:80") is True
+    with pytest.raises(shelly.ShellyError, match="^Invalid device address$"):
+        shelly.ssl_for("ftp://192.168.1.10")
+
+
+def test_certificate_errors_are_no_connection_errors():
+    """Both certificate errors are ShellyErrors, never OSError or aiohttp.ClientError
+    (those read as "not reachable")."""
+    for kind in (shelly.CertificateUntrustedError, shelly.CertificateChangedError):
+        assert issubclass(kind, shelly.ShellyError)
+        assert not issubclass(kind, (OSError, aiohttp.ClientError, shelly.HttpsRequiredError))
+
+
+async def test_https_device_is_reached_with_its_pin(session, device_certificate):
+    """The pinned self-signed certificate is accepted (no CA, no host name check): GET
+    and POST, Digest authentication over the same connection setup."""
+    routes = {"/shelly": GEN2_INFO, "/rpc": rpc({"restart_required": False})}
+    async with FakeDevice(password=PASSWORD, routes=routes, ssl=device_certificate.server_context()) as dev:
+        assert dev.origin.startswith("https://127.0.0.1:")
+        device_tls.set_pins({dev.origin: device_certificate.sha256})
+        assert (await shelly.device_info(session, dev.origin))["version"] == "1.3.3"
+        await shelly.restart(session, 2, dev.origin, gen2_auth())
+    assert [(m, p) for m, p, _h, _b in dev.requests] == [("GET", "/shelly"), ("POST", "/rpc"), ("POST", "/rpc")]
+    assert dev.requests[2][2].startswith("Digest ")
+
+
+async def test_https_device_with_another_certificate(session, device_certificate, other_certificate):
+    """A certificate other than the pinned one: CertificateChangedError with the
+    presented SHA-256; nothing reaches the device (dropped after the handshake)."""
+    async with FakeDevice(routes={"/shelly": GEN2_INFO, "/rpc": rpc(None)},
+                          ssl=device_certificate.server_context()) as dev:
+        device_tls.set_pins({dev.origin: other_certificate.sha256})
+        with pytest.raises(shelly.CertificateChangedError) as err:
+            await shelly.device_info(session, dev.origin)
+        assert str(err.value) == shelly.CERT_CHANGED and err.value.presented == device_certificate.sha256
+        assert err.value.__cause__ is None and err.value.__suppress_context__
+        with pytest.raises(shelly.CertificateChangedError):
+            await shelly.restart(session, 2, dev.origin, gen2_auth())
+        with pytest.raises(shelly.CertificateChangedError):
+            await shelly.answers(session, dev.origin)
+    assert dev.requests == []
+
+
+class NoSession:
+    """A session that must never be used (a request would be a connection)."""
+
+    def request(self, *_args, **_kwargs):
+        raise AssertionError("no request may be made")
+
+
+async def test_https_device_without_a_pin_is_not_contacted(device_certificate):
+    """No pin for an https origin: CertificateUntrustedError before any connection is
+    opened (the session is never asked); also for a device that is not there."""
+    async with FakeDevice(routes={"/shelly": GEN2_INFO}, ssl=device_certificate.server_context()) as dev:
+        for call in (shelly.device_info(NoSession(), dev.origin), shelly.answers(NoSession(), dev.origin),
+                     shelly.device_rpc(NoSession(), dev.origin, "Shelly.GetStatus"),
+                     shelly.restart(NoSession(), 2, "https://192.168.1.10:443")):
+            with pytest.raises(shelly.CertificateUntrustedError, match="certificate is not trusted yet"):
+                await call
+        device_tls.set_pins({"https://127.0.0.1:1": device_certificate.sha256})  # a pin of another origin
+        with pytest.raises(shelly.CertificateUntrustedError):
+            await shelly.device_info(NoSession(), dev.origin)
+    assert dev.requests == []
+
+
+@pytest.mark.parametrize("location", ["https://{host}/shelly", "http://{host}/shelly", "/elsewhere"])
+async def test_https_device_redirects_are_never_followed(session, device_certificate, location):
+    """Over https a redirect is refused like over http, also one to HTTPS (no
+    HttpsRequiredError: the device is reached over HTTPS already); the target never
+    gets a request and is not in the text."""
+    async with FakeDevice(routes={"/shelly": GEN2_INFO, "/rpc": rpc(None)}) as target:
+        host = target.origin.partition("://")[2]
+
+        def moved(_request, _body):
+            return web.Response(status=302, headers={"Location": location.format(host=host)})
+
+        async with FakeDevice(routes={"/shelly": moved, "/rpc": moved}, ssl=device_certificate.server_context()) as dev:
+            device_tls.set_pins({dev.origin: device_certificate.sha256})
+            for call in (shelly.device_info(session, dev.origin), shelly.restart(session, 2, dev.origin)):
+                with pytest.raises(shelly.ShellyError, match=r"redirect \(HTTP 302\) – redirects are not followed") as err:
+                    await call
+                assert type(err.value) is shelly.ShellyError and host not in str(err.value)
+        assert target.requests == []
+    assert len(dev.requests) == 2
 
 
 async def test_redirect_is_never_an_answer(session):
@@ -620,3 +775,33 @@ async def test_gen1_restore_stops_when_the_password_is_refused(session):
         with pytest.raises(shelly.AuthError, match="rejected the password"):
             await shelly_backup.restore(target, backup, ["settings"], lambda _s: None)
     assert len([path for _m, path, _h, _b in dev.requests if "?" in path]) == 2  # one write and its retry
+
+
+async def test_plain_http_identity_never_signs_in(session):
+    """The HTTPS-off evidence: GET /shelly over plain HTTP without credentials, only an
+    HTTP 200 answer with a MAC address counts; a password challenge, a redirect to HTTPS
+    or another answer raises and nothing more is sent."""
+    async with FakeDevice(password=PASSWORD, routes={"/shelly": GEN2_INFO}) as dev:
+        port = int(dev.origin.rsplit(":", 1)[1])
+        assert await shelly.plain_http_mac(session, "127.0.0.1", port) == "A8032AB12345"
+        assert dev.requests == [("GET", "/shelly", None, None)]
+    challenge = web.Response(status=401, headers={"WWW-Authenticate": 'Basic realm="x"'})
+    moved = web.Response(status=301, headers={"Location": "https://127.0.0.1/shelly"})
+    for answer, error in ((challenge, shelly.AuthError), (moved, shelly.HttpsRequiredError),
+                          (web.json_response({"id": REALM}), shelly.ShellyError),
+                          (web.json_response(GEN2_INFO, status=203), shelly.ShellyError)):
+        async with FakeDevice(routes={"/shelly": answer}) as dev:
+            port = int(dev.origin.rsplit(":", 1)[1])
+            with pytest.raises(error):
+                await shelly.plain_http_mac(session, "127.0.0.1", port)
+            assert [r[2] for r in dev.requests] == [None]
+
+
+async def test_answers_with_a_given_pin(session, device_certificate, other_certificate):
+    """Try again at a new address: the given pin is used instead of the registry (which has
+    none for that origin); another certificate is CertificateChangedError."""
+    async with FakeDevice(routes={"/shelly": GEN2_INFO}, ssl=device_certificate.server_context()) as dev:
+        assert await shelly.answers(session, dev.origin, device_certificate.sha256) >= 0
+        with pytest.raises(shelly.CertificateChangedError):
+            await shelly.answers(session, dev.origin, other_certificate.sha256)
+        assert device_tls.pin_for(dev.origin) is None

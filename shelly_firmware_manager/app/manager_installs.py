@@ -24,6 +24,7 @@ import shelly_cloud
 import shelly_net
 from manager_checks import Checks
 from manager_core import (
+    BLOCK_CERTIFICATE,
     BLOCK_DOWNLOAD_BASE,
     BLOCK_GEN1,
     BLOCK_IGNORED,
@@ -33,6 +34,7 @@ from manager_core import (
     BLOCK_SCANNING,
     BLOCK_SCHEDULE,
     BLOCKER_TEXTS,
+    CERTIFICATE_ERRORS,
     DOWNLOAD_BASE_MESSAGES,
     PENDING,
     STATUS_ASLEEP,
@@ -45,6 +47,7 @@ from manager_core import (
     Device,
     holds_file,
     markdown_text,
+    needs_review,
     section_of,
     unexpected_text,
 )
@@ -151,7 +154,8 @@ class Installs(Checks):
         start of an installation: an installation of the device, the full check, a
         schedule run, other work on the device (device_busy), an ignored device, the
         download base URL, Gen1 updates disabled, no update provided (ready, or a failed
-        installation / stored fallback that keeps its file), and last a scheduled
+        installation / stored fallback that keeps its file), a certificate that needs a
+        review (BLOCK_CERTIFICATE: not trusted yet or changed), and last a scheduled
         installation (BLOCK_PLANNED: only "Install now" starts it). Not covered here:
         the approval itself (approval_matches binds it to the SHA-256 the user saw)."""
         dev = self.devices.get(device_id) or {}
@@ -172,6 +176,8 @@ class Installs(Checks):
             return BLOCK_GEN1
         if not (dev.get("status") == STATUS_READY or (dev.get("status") == STATUS_ERROR and holds_file(dev))):
             return BLOCK_NOT_PROVIDED
+        if needs_review(dev):
+            return BLOCK_CERTIFICATE
         if dev.get("planned"):
             return BLOCK_PLANNED
         return None
@@ -341,6 +347,7 @@ class Installs(Checks):
                 self.events.add("install", ok=ok, event=event, detail=diagnosis, **entry)
                 return ok, self._signin_refused(device_id)
         except (TimeoutError, ShellyError, aiohttp.ClientError, OSError, KeyError, ValueError) as err:
+            await self._note_certificate(dev, err)  # a certificate that needs a review: keep the presented one
             self._install_failed(dev, entry, downgrade, error_text(err, 500) or type(err).__name__)
             return False, False
         except Exception as err:
@@ -625,7 +632,8 @@ class Installs(Checks):
     async def _back_after_restart(self, device_id: str, dev: Device, started: float) -> bool:
         """Wait after a restart command sent at started (monotonic) until the device
         answers again (see _restart_and_wait). False if it did not answer within
-        RESTART_WAIT_S."""
+        RESTART_WAIT_S. A certificate error (CERTIFICATE_ERRORS) is raised: the device
+        is back, with a certificate that needs a review."""
         went_down = False
         await asyncio.sleep(RESTART_SETTLE_S)
         while True:
@@ -637,6 +645,8 @@ class Installs(Checks):
                     log.info("%s: no pause seen after the restart command", dev["name"])
                     self._update_step(device_id, restart_unseen=True)  # Restart & install: it may still come
                     return True
+            except CERTIFICATE_ERRORS:
+                raise
             except (TimeoutError, ShellyError, aiohttp.ClientError, OSError):
                 went_down = True
                 if time.monotonic() - started >= RESTART_WAIT_S:
@@ -667,7 +677,9 @@ class Installs(Checks):
     async def watch_restart(self, device_id: str) -> None:
         """Wait for the device after restart_watched; back in time or not, the restart has
         ended then. Back in time: the row shows its status from before again. No answer
-        within RESTART_WAIT_S: the device shows the error (the next check replaces it)."""
+        within RESTART_WAIT_S: the device shows the error (the next check replaces it). Back
+        with a certificate that needs a review: the device shows that error (it answered,
+        so it is not "not reachable") and the presented certificate is kept."""
         started = time.monotonic()
         dev = self.devices.get(device_id)
         try:
@@ -675,6 +687,12 @@ class Installs(Checks):
                 log.warning("%s: no answer within %d s after the restart", dev.get("name"), RESTART_WAIT_S)
                 dev.update(status=STATUS_ERROR, error_level="error", unreachable=True,
                            message=f"No answer from the Shelly within {RESTART_WAIT_S} s after the restart")
+                self.save()
+        except CERTIFICATE_ERRORS as err:
+            if dev is not None:
+                log.warning("%s: after the restart: %s", dev.get("name"), err)
+                await self._note_certificate(dev, err)
+                dev.update(status=STATUS_ERROR, error_level="error", unreachable=False, message=error_text(err, 500))
                 self.save()
         finally:
             self._restart_ended(device_id)
@@ -689,7 +707,9 @@ class Installs(Checks):
         a restart and again before the update command, so a device swapped at the
         address or updated meanwhile is never sent the approved file. Gen2+ sends the
         command over the RPC WebSocket (OTA events), HTTP only if nothing was sent
-        there; Gen1 over HTTP."""
+        there; Gen1 over HTTP. A certificate error (CERTIFICATE_ERRORS) before the update
+        command stops the installation at once (nothing was sent, no retry); after the
+        command it ends unconfirmed with the certificate text."""
         # 1. The approval is valid only for exactly this file and this device state
         if await asyncio.to_thread(shelly_cloud.file_sha256, data_paths.FW_DIR, dev["file"]) != sha:
             raise ShellyError("Firmware file was modified")
@@ -725,6 +745,11 @@ class Installs(Checks):
         self.save()
         try:
             return await self._await_target_version(device_id, dev, ota)
+        except CERTIFICATE_ERRORS as err:
+            # After the command the device answers with a certificate that needs a review:
+            # the update may have run, the result stays unconfirmed (never "no answer")
+            await self._note_certificate(dev, err)
+            return self._unconfirmed(dev, error_text(err, 500))
         finally:
             if reader is not None:
                 reader.cancel()
@@ -997,9 +1022,13 @@ class Installs(Checks):
     async def _poll_version(self, device_id: str, dev: Device) -> dict[str, Any] | None:
         """Device info, or None while the Shelly does not answer (restart). A refused or
         blocked sign-in of the query (it signs only if /shelly lacks a field) also gives
-        None and ends the signed requests of this installation (_version_refused)."""
+        None and ends the signed requests of this installation (_version_refused). A
+        certificate error (CERTIFICATE_ERRORS) is raised: the device answered, with
+        another certificate (see _install)."""
         try:
             return await shelly.device_info(self.session, dev["origin"], self._poll_auth(device_id))
+        except CERTIFICATE_ERRORS:
+            raise
         except AuthError as err:
             self._version_refused(device_id, dev, err)
             return None
@@ -1036,6 +1065,7 @@ class Installs(Checks):
             last_update=int(time.time()),
             message="Updated",
         )
+        dev.pop("tls_seen", None)  # the pinned certificate (if any) was accepted
         title = "Shelly downgraded" if dev.get("downgrade") else "Shelly updated"
         if device_id not in self.notify_muted:
             await self.notify(f"{title}: {dev['name']}", markdown_text(info["version"]), f"sfm_{device_id}")
@@ -1088,6 +1118,8 @@ class Installs(Checks):
                 if not unexpected and not downloaded and elapsed >= INSTALL_NO_DOWNLOAD_S:
                     break  # reachable, old version, nothing downloaded
                 check_restart = not unexpected and went_down and not checked
+            except CERTIFICATE_ERRORS:
+                raise  # the device answered with another certificate (see _install)
             except (TimeoutError, aiohttp.ClientError, ShellyError) as err:
                 if isinstance(err, AuthError):
                     self._version_refused(device_id, dev, err)  # no further signed query (counted as no answer)
@@ -1123,13 +1155,17 @@ class Installs(Checks):
 
         Returns the task that reads the device's OTA events, or None if the
         WebSocket is not usable before anything was sent (the caller then sends the
-        command over HTTP). A refusal by the device raises as with HTTP. If the
+        command over HTTP) – not after a certificate error (CERTIFICATE_ERRORS), which
+        is raised: the HTTP request needs the same certificate. A refusal by the device
+        raises as with HTTP. If the
         command was sent but its answer is lost, the update may run: it is never
         sent a second time, the events and the version polling continue."""
         headers = getattr(self.session, "headers", None)
-        channel = shelly.OtaChannel(dev["origin"], auth, headers)
         try:
+            channel = shelly.OtaChannel(dev["origin"], auth, headers)
             await channel.__aenter__()
+        except CERTIFICATE_ERRORS:
+            raise  # nothing was sent; HTTP needs the same certificate: the installation stops
         except (TimeoutError, aiohttp.ClientError, OSError, ShellyError) as err:
             log.info("%s: device WebSocket not available (%s) – update command via HTTP",
                      dev["name"], error_text(err, 120) or type(err).__name__)
@@ -1246,6 +1282,33 @@ class Installs(Checks):
             if len(holders) == 1:
                 attributed = record.setdefault("attributed", {})
                 attributed[holders[0]] = attributed.get(holders[0], 0) + 1
+
+    def download_owner(self, name: str, client_ip: str) -> str | None:
+        """The device whose running installation fetches the file name from client_ip (its
+        own address), else None – taken when a GET arrives, before the transfer (see
+        record_served)."""
+        for device_id in self.installing:
+            dev = self.devices.get(device_id) or {}
+            if dev.get("file") == name and shelly_net.origin_ip(str(dev.get("origin") or "")) == client_ip:
+                return device_id
+        return None
+
+    def record_served(self, device_id: str, name: str) -> None:
+        """A complete download of the file name by the device device_id during its
+        installation (download_owner; the download server calls it only after the whole
+        file was sent): counts as a passed test of the download server. Stored on the
+        device (served_ok {"at", "url", "port"}) and as the newest one of all devices
+        (last_download {"at", "url", "port", "device"}), both with the download base URL
+        and the host port in use (None while the port is not known); shown only while both
+        stay the current ones (current_download)."""
+        dev = self.devices.get(device_id)
+        if dev is None or dev.get("file") != name or not self.download_base:
+            return
+        port = self.host_port if self.host_port_known else None
+        record: dict[str, Any] = {"at": int(time.time()), "url": self.download_base, "port": port}
+        dev["served_ok"] = record
+        self.last_download = {**record, "device": str(dev.get("name") or "?")}
+        self.save()
 
     def _known_addresses(self) -> set[str | None]:
         """IP addresses of all known devices (None: an origin without a usable address)."""

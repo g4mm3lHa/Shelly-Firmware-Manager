@@ -51,6 +51,11 @@ class FingerprintSet(aiohttp.Fingerprint):
         self.digests = frozenset(digests)
         super().__init__(next(iter(self.digests)))  # validates length/hash algorithm
 
+    def __repr__(self) -> str:
+        """Short text for error messages: aiohttp prints the ssl parameter in its
+        connection errors ("Cannot connect to host …:443 ssl:pinned certificate")."""
+        return "pinned certificate"
+
     def check(self, transport: asyncio.Transport) -> None:
         """Called by aiohttp after the TLS handshake."""
         if not transport.get_extra_info("sslcontext"):

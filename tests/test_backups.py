@@ -20,7 +20,7 @@ from backup_store import BackupError, BackupStore
 from conftest import A, B, C
 from fake_shelly import SCRIPT, FakeGen1, FakeShelly
 from helpers import chunks, make_manager, stage_import, web_client
-from shelly import AuthError, ShellyError
+from shelly import AuthError, CertificateChangedError, ShellyError
 
 
 def target_of(device, gen=2):
@@ -647,6 +647,35 @@ async def test_a_password_refused_while_writing_ends_the_restore(one, part, meth
     failing(one, method, AuthError("The Shelly rejected the password"))
     with pytest.raises(AuthError):
         await shelly_backup.restore(target_of(one), backup, [part], lambda _s: None)
+
+
+async def test_a_changed_certificate_ends_the_restore(one):
+    """A certificate that needs a review is no refused row and no missing answer: a write
+    or the wait after the restart that meets it ends the restore with that error."""
+    backup = await shelly_backup.read(target_of(one))
+    one.config["switch:0"]["initial_state"] = "on"
+    failing(one, "Switch.SetConfig", CertificateChangedError("changed", b"\x01" * 32))
+    with pytest.raises(CertificateChangedError):
+        await shelly_backup.restore(target_of(one), backup, ["settings"], lambda _s: None)
+
+
+async def test_a_changed_certificate_after_the_restart_is_no_silence(shellys, one, monkeypatch):
+    """A device that comes back from the restart with another certificate answers: the
+    wait stops at once with the certificate error instead of running out as "no answer"."""
+    calls = []
+
+    async def get(_session, _origin, path, _auth=None, params=None):
+        calls.append(path)
+        raise CertificateChangedError("changed", b"\x01" * 32)
+
+    async def restart(_session, _gen, _origin, _auth=None):
+        return None
+
+    monkeypatch.setattr(shelly, "device_get", get)
+    monkeypatch.setattr(shelly, "restart", restart)
+    with pytest.raises(CertificateChangedError):
+        await shelly_backup._restart(target_of(one))
+    assert calls == ["/shelly"]
 
 
 async def test_a_write_without_an_answer_is_a_lost_device(one):

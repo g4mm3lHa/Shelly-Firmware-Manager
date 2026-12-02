@@ -1,5 +1,70 @@
 # Changelog
 
+## 3.14.0
+
+Release candidate. Shellys that only accept HTTPS are checked, updated and backed up,
+with their certificate pinned after your confirmation; Gen1 passwords take a user name.
+
+Changes in rc2
+
+Added
+- Devices: a Shelly that switched HTTPS off again (same device answers over plain HTTP)
+  shows a red pill "HTTPS switched off", a line above the list and its own dialog.
+- "Back to HTTP?" dialog: the app talks plain HTTP to that Shelly again only after your
+  tick; the server checks HTTPS off and the same MAC again first.
+
+Changed
+- Install dialog: a file a Shelly loaded completely from the download server counts as a
+  passed connection test (green, with date; this or another Shelly); "Test now" stays.
+
+Fixed
+- Device password: picking another mode after "Change password" no longer leaves the
+  dialog stuck with "Continue" doing nothing.
+
+Security
+- A Shelly with a trusted certificate never falls back to HTTP: at a new IP the app
+  tries HTTPS with the pinned certificate only, else it reports that HTTPS no longer
+  answers.
+- A pinned Shelly stored with an HTTP address by rc1 is moved back to HTTPS at start.
+
+Changes in rc1
+
+Added
+- Shellys that only accept HTTPS (shipped with firmware 2.0 or newer, or Enhanced
+  Security on) are reached over HTTPS on port 443 once you trusted their certificate.
+- Devices: a certificate not trusted yet (yellow) or changed (red) shows as a pulsing
+  pill in the status and the device details; the device is listed under Attention.
+- Certificate dialog: issuer, validity and SHA-256 of the certificate the Shelly shows
+  now; when you confirm, the app reads it again and pins it only if it is unchanged.
+- Trust several certificates in one dialog with one tick (never a changed one); a line
+  above the device list names how many Shellys need their certificate trusted.
+- Device details: row "Certificate" (trusted since, not trusted yet, changed) for
+  Shellys reached over HTTPS.
+- Device password (Gen1): a user name other than "admin" for "Store existing password"
+  and "Enable protection", also for several devices; a change keeps the stored name.
+- Device password (Gen1): a Shelly that saves another user name than the one sent is
+  reported with that name; the stored password is kept.
+- Device password (Gen1): a refused "Store existing password" names the user name or
+  the password, since the Shelly refuses both alike.
+
+Changed
+- A Shelly that redirects plain HTTP to HTTPS is switched to HTTPS by its next check and
+  kept there while Home Assistant reports the same IP; the redirect is never followed.
+- "The Shelly requires HTTPS" now asks to check the device again, so that the app
+  switches it to HTTPS (it was: not supported yet).
+- Not reachable (device details): a fourth common cause – a router that blocks pings or
+  isolates Wi-Fi clients (since 1.7.1 a Shelly leaves Wi-Fi without a gateway answer).
+- Not reachable: the hint of Try again names the port of the device (443 over HTTPS).
+- Security strip: a Shelly whose certificate needs a review counts under "Unknown".
+
+Security
+- Device certificates are pinned per device (SHA-256) and only after your confirmation;
+  certificate checks cannot be switched off.
+- A changed device certificate stops checks, installations, backups and settings of that
+  device until you trust the new one with an extra tick.
+- Full fingerprints are stored in the state file only (logs show them shortened); "Details
+  for a bug ticket" names the certificate state, never the fingerprint.
+
 ## 3.13.3
 
 Released 2026-11-29. The app shows why an action is not possible right now, and the

@@ -7,11 +7,12 @@ import os
 from datetime import UTC, datetime
 
 import data_paths
+import device_tls
 import events
 import manager
 import manager_core
 import pytest
-from conftest import OPTIONS, A
+from conftest import OPTIONS, A, B, C
 from credentials import Credentials
 from events import EventLog
 from helpers import chunks, firmware_zip, stage_upload
@@ -89,6 +90,40 @@ def test_password_length_per_generation():
     assert Credentials.candidate(2, "shellyplus1-aa", "x" * 128).realm == "shellyplus1-aa"
     with pytest.raises(ValueError, match="1–128 characters"):
         Credentials.candidate(2, "shellyplus1-aa", "x" * 129)
+
+
+def test_gen1_user_name_is_stored_only_when_not_admin(tmp_path):
+    """A Gen1 entry carries "user" only for another name than "admin"; an entry without
+    it (also of older versions) signs in as "admin"; Gen2+ entries have no user name."""
+    path = tmp_path / "c.json"
+    creds = Credentials(path)
+    creds.store(A, Credentials.candidate(1, None, "pw-a"))
+    creds.store(B, Credentials.candidate(1, None, "pw-b", "ops-1"))
+    creds.store(C, Credentials.candidate(2, "shellyplus1-aa", "pw-c", "admin"))
+    saved = json.loads(path.read_text())
+    assert saved[A] == {"gen": 1, "password": "pw-a"} and saved[B] == {"gen": 1, "password": "pw-b", "user": "ops-1"}
+    assert "user" not in saved[C]
+    again = Credentials(path)
+    assert again.auth_for(A, 1).user == "admin" and again.username_for(A) == "admin"
+    assert again.auth_for(B, 1).user == "ops-1" and again.username_for(B) == "ops-1"
+    assert again.auth_for(C, 2).user == "admin" and again.username_for("unknown") == "admin"
+
+
+@pytest.mark.parametrize("name", ["", "a:b", "a b", "Bürger", "x" * 51, "tab\t", 7])
+def test_gen1_user_name_is_validated(name):
+    """1–50 printable ASCII characters without space or colon (Basic Auth splits at the
+    first colon); the refusal has its own text, not the one of the password."""
+    with pytest.raises(ValueError, match="user name must have 1–50 characters"):
+        Credentials.candidate(1, None, "pw", name)
+    assert Credentials.candidate(1, None, "pw", "x" * 50).user == "x" * 50
+    assert Credentials.candidate(1, None, "pw", "Ops_1!~").user == "Ops_1!~"
+
+
+def test_gen2_user_name_is_always_admin():
+    """A Gen2+ candidate refuses another user name than "admin"."""
+    with pytest.raises(ValueError, match="always use the user name"):
+        Credentials.candidate(2, "shellyplus1-aa", "pw", "ops")
+    assert Credentials.candidate(2, "shellyplus1-aa", "pw", "admin").user == "admin"
 
 
 def test_log_limit_trims_once_and_keeps_limit(tmp_path):
@@ -347,3 +382,170 @@ def test_log_mark_grows_within_one_second(tmp_path, monkeypatch):
     monkeypatch.setattr(events.time, "time", lambda: 1001.0)
     log.add("check")
     assert log.latest() == 1001 * 1000 + 1
+
+
+# ---------------------------------------------------------------- Certificate pins of devices reached over HTTPS
+
+PIN_A, PIN_B = "ab" * 32, "cd" * 32  # stored SHA-256 pins (hex)
+
+
+async def test_certificate_data_is_checked_at_the_start_and_fills_the_pins(net, caplog):
+    """Stored pins (tls) and certificates of a failed attempt (tls_seen) of a damaged shape
+    are dropped at the start with a warning; the valid pins fill the pin registry."""
+    seen = {"sha256": PIN_B, "issuer": "CN=x", "not_before": "2025-01-01", "not_after": None, "at": 5}
+    devices = {
+        A: {"name": "K", "origin": "https://192.168.1.10:443", "tls": {"sha256": PIN_A, "since": "2026-11-30"},
+            "tls_seen": seen},
+        B: {"name": "H", "origin": "https://192.168.1.11:443", "tls": {"sha256": "AB" * 32, "since": "2026-11-30"},
+            "tls_seen": {**seen, "at": "now"}},
+        C: {"name": "G", "origin": "https://192.168.1.12:443", "tls": {"sha256": PIN_B, "since": "today"}},
+    }
+    data_paths.STATE_FILE.write_text(json.dumps({"devices": devices}))
+    with caplog.at_level("WARNING", logger="sfm.manager"):
+        m = manager.Manager(dict(OPTIONS), session=None, token="t")
+    assert m.devices[A]["tls"]["sha256"] == PIN_A and m.devices[A]["tls_seen"] == seen
+    assert "tls" not in m.devices[B] and "tls_seen" not in m.devices[B] and "tls" not in m.devices[C]
+    assert sum("damaged certificate data" in r.getMessage() for r in caplog.records) == 3
+    assert device_tls.pin_for("https://192.168.1.10:443").digests == {bytes.fromhex(PIN_A)}
+    assert device_tls.pin_for("https://192.168.1.11:443") is None
+    assert manager_core.cert_state(m.devices[A]) == manager_core.CERT_STATE_CHANGED
+    assert manager_core.cert_state(m.devices[B]) == manager_core.CERT_STATE_UNTRUSTED
+    assert "tls" not in json.dumps(m.public_state()["devices"][0]["cert"])  # the view, never the raw fields
+
+
+async def test_https_off_and_download_records_are_checked_at_the_start(net, caplog):
+    """A damaged marker of HTTPS switched off (https_off) or recorded complete download
+    (served_ok, last_download) is dropped at the start; valid ones are kept."""
+    url = OPTIONS["download_base_url"]
+    devices = {
+        A: {"name": "K", "origin": "https://192.168.1.10:443", "tls": {"sha256": PIN_A, "since": "2026-11-30"},
+            "https_off": {"at": 7}, "served_ok": {"at": 5, "url": url}},
+        B: {"name": "H", "origin": "https://192.168.1.11:443", "https_off": {"at": "now"}, "served_ok": {"at": 5}},
+        C: {"name": "G", "served_ok": {"at": 5, "url": url, "device": "G"}},
+    }
+    data_paths.STATE_FILE.write_text(json.dumps({"devices": devices, "last_download": {"at": 5, "url": url}}))
+    with caplog.at_level("WARNING", logger="sfm.manager"):
+        m = manager.Manager(dict(OPTIONS), session=None, token="t")
+    assert m.devices[A]["https_off"] == {"at": 7} and m.devices[A]["served_ok"] == {"at": 5, "url": url}
+    assert manager_core.cert_state(m.devices[A]) == manager_core.CERT_STATE_HTTPS_OFF
+    assert "https_off" not in m.devices[B] and "served_ok" not in m.devices[B] and "served_ok" not in m.devices[C]
+    assert m.last_download is None  # without the device name
+    data_paths.STATE_FILE.write_text(json.dumps({"devices": {}, "last_download": {"at": 5, "url": url, "device": "K"}}))
+    assert manager.Manager(dict(OPTIONS), session=None, token="t").last_download == {"at": 5, "url": url, "device": "K"}
+
+
+async def test_a_pinned_device_at_an_http_origin_gets_its_https_address_at_the_start(net):
+    """A state of an older version with a pinned device at an http origin (it moved and did
+    not answer there): the origin becomes https://<ip>:443 with the pin and the marker
+    new_ip (a refusal there is HTTPS_GONE); a device without a pin keeps its http origin,
+    a damaged marker new_ip is dropped."""
+    devices = {
+        A: {"name": "K", "origin": "http://192.168.1.10", "tls": {"sha256": PIN_A, "since": "2026-11-30"}},
+        B: {"name": "H", "origin": "http://192.168.1.11:80", "new_ip": {"at": "now"}},
+    }
+    data_paths.STATE_FILE.write_text(json.dumps({"devices": devices}))
+    m = manager.Manager(dict(OPTIONS), session=None, token="t")
+    assert m.devices[A]["origin"] == "https://192.168.1.10:443" and m.devices[A]["new_ip"]["at"] > 0
+    assert device_tls.pin_for("https://192.168.1.10:443").digests == {bytes.fromhex(PIN_A)}
+    assert m.devices[B]["origin"] == "http://192.168.1.11:80" and "new_ip" not in m.devices[B]
+
+
+async def test_one_origin_gets_the_pin_of_the_listed_device_then_the_latest(mgr):
+    """Several devices on one origin: a listed device wins over a removed one, then the
+    pin trusted last; an origin no device has any more loses its pin."""
+    origin = "https://192.168.1.10:443"
+    mgr.devices = {
+        A: {"origin": origin, "tls": {"sha256": PIN_A, "since": "2026-12-01"}, "removed": 5},
+        B: {"origin": origin, "tls": {"sha256": PIN_B, "since": "2026-11-01"}},
+    }
+    mgr._rebuild_pins()
+    assert device_tls.pin_for(origin).digests == {bytes.fromhex(PIN_B)}
+    mgr.devices[A].pop("removed")
+    mgr._rebuild_pins()
+    assert device_tls.pin_for(origin).digests == {bytes.fromhex(PIN_A)}
+    mgr.devices[A]["origin"] = mgr.devices[B]["origin"] = "http://192.168.1.10"
+    mgr._rebuild_pins()
+    assert device_tls.pin_for(origin) is None
+
+
+async def test_listed_device_without_a_pin_leaves_its_origin_without_one(mgr):
+    """A listed device without a pin wins its origin over a removed device with one: the
+    origin gets no pin, so nothing is sent under the removed device's pin; a listed device
+    with a pin still wins over a listed one without."""
+    origin = "https://192.168.1.10:443"
+    mgr.devices = {
+        A: {"origin": origin, "tls": {"sha256": PIN_A, "since": "2026-12-01"}, "removed": 5},
+        B: {"origin": origin},
+    }
+    mgr._rebuild_pins()
+    assert device_tls.pin_for(origin) is None
+    mgr.devices[A].pop("removed")
+    mgr._rebuild_pins()
+    assert device_tls.pin_for(origin).digests == {bytes.fromhex(PIN_A)}
+
+
+async def test_pin_trusted_last_wins_on_the_same_day(mgr):
+    """Two listed devices on one origin trusted on the same day: the pin trusted last (at)
+    wins whatever the order of the devices; a pin stored without a time ranks below."""
+    origin = "https://192.168.1.10:443"
+    mgr.devices = {
+        A: {"origin": origin, "tls": {"sha256": PIN_A, "since": "2026-11-30", "at": 200}},
+        B: {"origin": origin, "tls": {"sha256": PIN_B, "since": "2026-11-30", "at": 100}},
+        C: {"origin": origin, "tls": {"sha256": "ef" * 32, "since": "2026-11-30"}},
+    }
+    mgr._rebuild_pins()
+    assert device_tls.pin_for(origin).digests == {bytes.fromhex(PIN_A)}
+    mgr.devices[B]["tls"]["at"] = 300
+    mgr._rebuild_pins()
+    assert device_tls.pin_for(origin).digests == {bytes.fromhex(PIN_B)}
+
+
+async def test_pin_accepted_drops_the_changed_certificate_only_under_the_own_pin(mgr):
+    """A request that succeeded drops the certificate of a failed attempt only when the pin
+    of the origin is the device's own (not the pin of another device on that origin)."""
+    origin = "https://192.168.1.10:443"
+    seen = {"sha256": "ef" * 32, "issuer": None, "not_before": None, "not_after": None, "at": 5}
+    mgr.devices = {
+        A: {"origin": origin, "tls": {"sha256": PIN_A, "since": "2026-11-30", "at": 1}, "tls_seen": dict(seen)},
+        B: {"origin": origin, "tls": {"sha256": PIN_B, "since": "2026-11-30", "at": 2}, "tls_seen": dict(seen)},
+    }
+    mgr._rebuild_pins()
+    for dev in mgr.devices.values():
+        mgr._pin_accepted(dev)
+    assert "tls_seen" in mgr.devices[A] and "tls_seen" not in mgr.devices[B]
+
+
+@pytest.mark.parametrize("pin, valid", [
+    ({"sha256": PIN_A, "since": "2026-11-30"}, True),
+    ({"sha256": PIN_A, "since": "2026-11-30", "at": 1764500000}, True),
+    ({"sha256": PIN_A, "since": "2026-11-30", "at": True}, False),
+    ({"sha256": PIN_A, "since": "2026-11-30", "at": -1}, False),
+    ({"sha256": PIN_A, "since": "2026-11-30", "at": "now"}, False),
+    ({"sha256": PIN_A, "since": "2026-11-30", "x": 1}, False),
+])
+def test_pin_shape(pin, valid):
+    """A stored pin: SHA-256 and date, optionally the time it was trusted (seconds)."""
+    assert manager_core.valid_pin(pin) is valid
+
+
+async def test_merged_second_entry_hands_over_its_pin_and_forget_drops_it(mgr, net):
+    """A second registry entry of the same Shelly that is merged hands its pin to the kept
+    entry if that has none; "Remove from list" drops the pin from the registry."""
+    await mgr.scan()
+    second = "0" * 31 + "e"
+    net.extra_registry.append({"id": second, "name": "Garage", "identifiers": [["shelly", second]],
+                               "configuration_url": "http://192.168.1.12/", "connections": [["mac", "aa-bb-cc-00-00-0c"]]})
+    mgr.devices[C].update(last_success=300)
+    mgr.devices[second] = {"name": "Garage", "mac": "AABBCC00000C", "last_success": 200,
+                           "origin": "https://192.168.1.12:443", "tls": {"sha256": PIN_A, "since": "2026-11-30"}}
+    await mgr.scan()
+    kept = mgr.devices[C]
+    assert second not in mgr.devices and kept["tls"] == {"sha256": PIN_A, "since": "2026-11-30"}
+    assert kept["origin"] == "https://192.168.1.12:443"  # a pinned device never stays at its http address
+    assert device_tls.pin_for("https://192.168.1.12:443") is not None
+    net.extra_registry.clear()
+    net.removed.add(C)
+    await mgr.scan()
+    assert kept["removed"] and device_tls.pin_for("https://192.168.1.12:443") is not None
+    mgr.forget_device(C, confirm=True, user="u")
+    assert device_tls.pin_for("https://192.168.1.12:443") is None

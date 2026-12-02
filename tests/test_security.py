@@ -128,3 +128,31 @@ async def test_ids_from_the_url_take_no_trailing_line_break(client, mgr, net):
     assert (await client.get(f"/api/devices/{device}%0A/changelog")).status == 404
     assert (await client.get(f"/api/firmware/{name}/changelog")).status == 200
     assert (await client.get(f"/api/firmware/{name}%0A/changelog")).status == 404
+
+
+async def test_certificate_routes_need_the_csrf_token_and_fit_the_body_limit(client, mgr, net):
+    """The certificate routes refuse writes without the CSRF token; "Trust all" with the
+    largest allowed selection (200 devices) stays below the 32 KB body limit."""
+    from conftest import B
+
+    net.https[B] = bytes(range(32))
+    await mgr.scan()
+    for url in (f"/api/devices/{B}/certificate/probe", f"/api/devices/{B}/certificate/trust", "/api/devices/certificates/trust"):
+        assert (await client.post(url, json={"confirm": True})).status == 403
+    devices = [{"id": f"{i:032x}", "sha256": "ab" * 32} for i in range(1000, 1200)]
+    r = await client.post("/api/devices/certificates/trust", json={"devices": devices, "confirm": True, "acknowledged": True},
+                          headers={"X-CSRF-Token": client.csrf})
+    assert r.status == 200 and all(x["result"] == "skipped" for x in (await r.json())["results"])
+
+
+async def test_state_never_carries_the_raw_certificate_fields(client, mgr, net):
+    """The pin and the certificate of the last attempt reach the UI only as the
+    certificate view (fingerprints "AB:CD:…"), never as the stored fields."""
+    from conftest import B
+
+    net.https[B] = bytes(range(32))
+    await mgr.scan()
+    await mgr.trust_certificate(B, bytes(range(32)).hex(), user="u")
+    text = await (await client.get("/api/state")).text()
+    assert '"tls"' not in text and '"tls_seen"' not in text and bytes(range(32)).hex() not in text
+    assert '"state": "trusted"' in text.replace('":"', '": "')

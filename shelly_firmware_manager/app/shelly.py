@@ -7,13 +7,17 @@ through shelly_cloud; both build on the errors and text helpers defined here.
 Security:
 - Devices are only contacted at the origin pinned by shelly_net.resolve_device_origin
   (private IP, no DNS rebinding); redirects are never followed and
-  every answer is size-limited (MAX_DEVICE_BODY, MAX_WS_FRAME). A redirect to HTTPS
-  (the device's Enhanced Security) raises HttpsRequiredError, any other redirect names
-  its HTTP status; the redirect target is never shown or logged.
-- Device authentication: Gen1 Basic Auth, Gen2+ Digest Auth (SHA-256, user
-  "admin"). Credentials are only sent in the scheme matching the device's
-  generation (no downgrade from Digest to Basic, no MD5, no Digest without qop
-  "auth") and only after a challenge; a rejected password is not tried twice.
+  every answer is size-limited (MAX_DEVICE_BODY, MAX_WS_FRAME). A redirect of an http
+  origin to HTTPS (the device's Enhanced Security) raises HttpsRequiredError, any other
+  redirect names its HTTP status; the redirect target is never shown or logged.
+- An https origin is only contacted with the certificate pin of device_tls (ssl_for):
+  without a pin CertificateUntrustedError is raised before any connection is opened,
+  a certificate other than the pinned one raises CertificateChangedError. Verification
+  is never switched off without a pin.
+- Device authentication: Gen1 Basic Auth (user "admin" or the stored Gen1 user
+  name), Gen2+ Digest Auth (SHA-256, user "admin"). Credentials are only sent in the
+  scheme matching the device's generation (no downgrade from Digest to Basic, no MD5,
+  no Digest without qop "auth") and only after a challenge; a rejected password is not tried twice.
   Each request answers a fresh challenge (no nonce is reused).
 - Sign-in block of firmware 2.0+ (HTTP 429, on the WebSocket an RPC error with code
   429) while credentials are stored: AuthBlockedError. Only a request sent without
@@ -26,8 +30,8 @@ Security:
   options the device itself reported. Gen1 passwords are sent as query
   parameters (documented API); errors raised here never contain the URL.
 - Gen2+ installations use the device's RPC WebSocket at the same pinned origin
-  (OtaChannel): no redirects (one to HTTPS/WSS raises HttpsRequiredError), frame size
-  limit, SHA-256 Digest auth only.
+  (OtaChannel, ws:// or wss:// with the same pin): no redirects (one of an http origin
+  to HTTPS/WSS raises HttpsRequiredError), frame size limit, SHA-256 Digest auth only.
 """
 
 import asyncio
@@ -46,6 +50,8 @@ from types import TracebackType
 from typing import Any, Literal
 
 import aiohttp
+import device_tls
+from tls import FingerprintSet
 from yarl import URL
 
 # Build date at the start of a Gen2+ build_id ("20241011-114455/1.4.4-g6d2a586") or a Gen1
@@ -56,7 +62,7 @@ VERSION_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)(?:-(alpha|beta|rc)(\d+))?")
 
 DEVICE_TIMEOUT = aiohttp.ClientTimeout(total=15)
 MAX_DEVICE_BODY = 1024 * 1024  # upper limit for a device response
-AUTH_USER = "admin"  # fixed user name of Gen2+ devices, also the Gen1 default
+AUTH_USER = "admin"  # fixed user name of Gen2+ devices, also the default user name of Gen1 devices
 DIGEST_PARAM_RE = re.compile(r'(\w+)=(?:"([^"]*)"|([^,\s]*))')
 # auth_domain of a Gen2+ /shelly answer accepted as a Digest realm: 1-64 letters, digits, hyphens
 AUTH_DOMAIN_RE = re.compile(r"^[A-Za-z0-9-]{1,64}$")
@@ -70,7 +76,19 @@ REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 # Schemes of a redirect target that mean the device only speaks HTTPS (Enhanced Security)
 SECURE_SCHEMES = ("https://", "wss://")
 # Message of a device that redirects plain HTTP to HTTPS (HttpsRequiredError)
-HTTPS_REQUIRED = "The Shelly requires HTTPS (Enhanced Security) – not supported by this app yet"
+HTTPS_REQUIRED = "The Shelly requires HTTPS – check the device again so the app switches to HTTPS"
+# Message of an https device without a trusted certificate (CertificateUntrustedError)
+CERT_UNTRUSTED = (
+    "The Shelly only accepts HTTPS and its certificate is not trusted yet – review it in the device's status"
+)
+# Message of an https device that presents another certificate than the pinned one (CertificateChangedError)
+CERT_CHANGED = (
+    "The Shelly presents a different certificate than the one you trusted – nothing is checked, installed or "
+    "backed up until you decide"
+)
+# Message of a device that no longer answers over HTTPS (HttpsGoneError): a pinned one at a new
+# address, or HTTPS switched off on the device (nothing is sent to it over plain HTTP)
+HTTPS_GONE = "The Shelly no longer answers over HTTPS – nothing is sent over HTTP until you decide"
 
 # Gen2+ RPC over WebSocket (used during an installation to receive the OTA events)
 OTA_WS_CONNECT_TIMEOUT = aiohttp.ClientTimeout(total=None, sock_connect=10)
@@ -131,12 +149,63 @@ def _blocked() -> AuthBlockedError:
 
 
 class HttpsRequiredError(ShellyError):
-    """The device redirects plain HTTP to HTTPS (severity: error).
+    """A device reached at an http origin redirects plain HTTP to HTTPS (severity: error).
 
     Gen2+ Enhanced Security: always on for Shellys shipped with firmware 2.0 or later;
     an older one does it once Enhanced Security is switched on and an HTTPS certificate
-    is installed. The redirect is never followed and this app does not speak HTTPS to
-    devices, so the device cannot be checked, updated or backed up."""
+    is installed. The redirect is never followed; the device is reached over HTTPS only
+    at its https origin ('https://<ip>:443') with a trusted certificate."""
+
+
+class CertificateUntrustedError(ShellyError):
+    """The device has an https origin but no trusted certificate (no pin): nothing was
+    sent, no connection was opened. Not a connection error: the device is not
+    "unreachable", the user has to review its certificate."""
+
+    # The certificate the device presents was read already during this attempt (kept as
+    # tls_seen by the caller); ManagerCore._note_certificate does not read it again
+    certificate_read: bool = False
+
+
+class CertificateChangedError(ShellyError):
+    """The device presented a certificate other than the pinned one: the connection was
+    dropped after the handshake, nothing was sent. presented is the SHA-256 of the
+    certificate it presented (None if unknown). Not a connection error."""
+
+    def __init__(self, message: str, presented: bytes | None = None) -> None:
+        """Error with its text and the SHA-256 of the presented certificate."""
+        super().__init__(message)
+        self.presented = presented
+
+
+def ssl_for(origin: str) -> FingerprintSet | Literal[True]:
+    """The ssl parameter for a request to a device origin.
+
+    http origin: True (aiohttp ignores it for plain HTTP). https origin: its pinned
+    FingerprintSet from device_tls (CA chain and host name are not checked, only the
+    pin); without a pin CertificateUntrustedError, before anything is opened. Any other
+    scheme: ShellyError (no usable device address)."""
+    scheme = origin.partition("://")[0].lower()
+    if scheme == "http":
+        return True
+    if scheme == "https":
+        pin = device_tls.pin_for(origin)
+        if pin is None:
+            raise CertificateUntrustedError(CERT_UNTRUSTED)
+        return pin
+    raise ShellyError("Invalid device address")
+
+
+def _certificate_changed(err: aiohttp.ServerFingerprintMismatch) -> CertificateChangedError:
+    """CertificateChangedError for aiohttp's fingerprint mismatch (keeps the presented digest)."""
+    return CertificateChangedError(CERT_CHANGED, presented=err.got)
+
+
+class HttpsGoneError(ShellyError):
+    """A device with a pinned certificate no longer answers over HTTPS (refused
+    connection or failed TLS handshake at its new address), or a device at its https
+    origin, pinned or not, switched HTTPS off. Nothing is sent to it over plain HTTP until the user decides; not a
+    connection error (severity: error)."""
 
 
 class UnsupportedError(ShellyError):
@@ -255,16 +324,17 @@ class DeviceAuth:
     """Credentials for one device. The secrets are excluded from repr() so they
     can never end up in a log line or an error message by accident.
 
-    gen1 uses password (Basic Auth). Gen2+ uses either a stored ha1 bound to
-    realm (the device's auth domain, normally its device ID) or a plain password
-    from which HA1 is derived. A stored ha1 only answers a challenge of exactly
-    that realm.
+    gen1 uses user and password (Basic Auth). Gen2+ uses either a stored ha1 bound
+    to realm (the device's auth domain, normally its device ID) or a plain password
+    from which HA1 is derived; its user name is always "admin" (user is not used).
+    A stored ha1 only answers a challenge of exactly that realm.
     """
 
     gen: int
     password: str | None = field(default=None, repr=False)
     ha1: str | None = field(default=None, repr=False)
     realm: str | None = None
+    user: str = AUTH_USER  # Gen1 user name of Basic Auth
 
     def _ha1_for(self, realm: str) -> str:
         """HA1 for the realm of a challenge: a stored HA1 only for the device ID it belongs
@@ -281,7 +351,7 @@ class DeviceAuth:
         if self.gen == 1:
             if scheme.lower() != "basic" or self.password is None:
                 raise ShellyError("Unexpected authentication request from the Shelly")
-            token = base64.b64encode(f"{AUTH_USER}:{self.password}".encode()).decode()
+            token = base64.b64encode(f"{self.user}:{self.password}".encode()).decode()
             return f"Basic {token}"
         # Gen2+: Digest with SHA-256 only – never fall back to Basic (plain password)
         values = {m[0].lower(): m[1] or m[2] for m in DIGEST_PARAM_RE.findall(params)}
@@ -331,12 +401,12 @@ class DeviceAuth:
 Query = Mapping[str, str] | Sequence[tuple[str, str]]
 
 
-def _redirect_error(status: int, location: str | None) -> ShellyError:
-    """Error for a redirect answer of a device: HttpsRequiredError if the target is
-    HTTPS/WSS (the scheme only, compared without case), else a ShellyError naming the
-    status. The target itself is never part of the text (it is device-controlled and
-    may name an address outside the LAN)."""
-    if _secure_target(location):
+def _redirect_error(status: int, location: str | None, secure: bool) -> ShellyError:
+    """Error for a redirect answer of a device: HttpsRequiredError if the request was
+    plain (secure False) and the target is HTTPS/WSS (the scheme only, compared without
+    case), else a ShellyError naming the status. The target itself is never part of the
+    text (it is device-controlled and may name an address outside the LAN)."""
+    if not secure and _secure_target(location):
         return HttpsRequiredError(HTTPS_REQUIRED)
     return ShellyError(f"The Shelly answered with a redirect (HTTP {status}) – redirects are not followed")
 
@@ -358,9 +428,13 @@ async def _call(
 
     Returns (HTTP status, parsed JSON or None). Redirects are forbidden (they
     could lead out of the LAN): a redirect status raises before the body is read
-    (HttpsRequiredError for a redirect to HTTPS, see _redirect_error). The response
-    size is limited. Order of the status checks: redirect first, then the sign-in
-    block (429), then the password challenge (401).
+    (HttpsRequiredError for a redirect of an http origin to HTTPS, see _redirect_error).
+    The response size is limited. Order of the status checks: redirect first, then the
+    sign-in block (429), then the password challenge (401).
+
+    An https origin is reached only with its pin (ssl_for): CertificateUntrustedError
+    without one (raised before any connection), CertificateChangedError if the device
+    presents another certificate.
 
     With credentials (auth not None) an HTTP 429 means the device blocks sign-ins:
     to a request sent without credentials (the device's short block of new sign-ins)
@@ -370,9 +444,24 @@ async def _call(
     other status (it can also be a busy endpoint, and the request may be a command).
     At most three requests: unsigned, unsigned after the wait, signed.
     """
+    pin = ssl_for(origin)
     url = URL(origin + path)
     if params:
         url = url.with_query(params)
+    try:
+        return await _exchange(session, url, auth, body, pin)
+    except aiohttp.ServerFingerprintMismatch as err:
+        raise _certificate_changed(err) from None
+
+
+async def _exchange(
+    session: aiohttp.ClientSession,
+    url: URL,
+    auth: DeviceAuth | None,
+    body: dict[str, Any] | None,
+    pin: FingerprintSet | Literal[True],
+) -> tuple[int, Any]:
+    """The requests of one _call (see there) to url with the ssl parameter pin."""
     method = "GET" if body is None else "POST"
     headers: dict[str, str] | None = None  # the Authorization header once credentials are sent
     waited = False  # the one wait after a 429 to a request without credentials is used
@@ -384,9 +473,10 @@ async def _call(
             headers=headers,
             allow_redirects=False,
             timeout=DEVICE_TIMEOUT,
+            ssl=pin,
         ) as resp:
             if resp.status in REDIRECT_STATUSES:
-                raise _redirect_error(resp.status, resp.headers.get("Location"))
+                raise _redirect_error(resp.status, resp.headers.get("Location"), url.scheme == "https")
             if resp.status == 429 and auth is not None:
                 if headers is not None or waited:
                     raise _blocked()
@@ -545,16 +635,18 @@ async def trigger_update(
 async def _refuse_redirect(_session: object, _context: object, params: aiohttp.TraceRequestRedirectParams) -> None:
     """aiohttp trace hook: a redirect would lead away from the device – refuse it.
 
-    aiohttp calls it before it follows anything. A redirect to HTTPS/WSS raises
-    HttpsRequiredError (defensive: such a device already fails the check over HTTP);
-    the target is never part of the text."""
-    if _secure_target(params.response.headers.get("Location")):
+    aiohttp calls it before it follows anything. A redirect of a plain ws/http request
+    to HTTPS/WSS raises HttpsRequiredError (defensive: such a device already fails the
+    check over HTTP); the target is never part of the text."""
+    secure = params.url.scheme in ("https", "wss")
+    if not secure and _secure_target(params.response.headers.get("Location")):
         raise HttpsRequiredError(HTTPS_REQUIRED)
     raise ShellyError("The Shelly answered the WebSocket request with a redirect")
 
 
 class OtaChannel:
-    """Gen2+ installation over the device's RPC WebSocket (ws://<ip>/rpc).
+    """Gen2+ installation over the device's RPC WebSocket (ws://<ip>:<port>/rpc for an
+    http origin, wss://<ip>:443/rpc for an https origin).
 
     The official Gen2 API reports the update only as notifications of the sys
     component (ota_begin, ota_progress with progress_percent, ota_success,
@@ -562,8 +654,10 @@ class OtaChannel:
     The device sends notifications over the WebSocket once the client has sent a
     request with "src" – here the Shelly.Update command itself.
 
-    Security: the URL is built from the pinned private-IP origin (no DNS),
-    redirects are refused (one to HTTPS/WSS as HttpsRequiredError), frames are
+    Security: the URL is built from the pinned private-IP origin (no DNS); wss uses
+    the origin's certificate pin like _call (no pin: CertificateUntrustedError from the
+    constructor, another certificate: CertificateChangedError from __aenter__);
+    redirects are refused (one of ws to HTTPS/WSS as HttpsRequiredError), frames are
     limited to MAX_WS_FRAME, no proxy from the environment, Digest auth only as
     SHA-256 (DeviceAuth.ws_auth); a sign-in block (code 429) is handled as over
     HTTP (see update). Only the event name, a clipped message and the percentage
@@ -572,14 +666,20 @@ class OtaChannel:
     Usage: async with OtaChannel(origin, auth) as ota:
                accepted = await ota.update(url)
                async for event in ota.events(): ...
-    Connection errors raise from __aenter__; the caller may then fall back to HTTP.
+    Connection errors raise from __aenter__; the caller may then fall back to HTTP
+    (not after a certificate error: the HTTP request needs the same pin).
     """
 
     def __init__(self, origin: str, auth: DeviceAuth | None = None, headers: Any = None) -> None:
-        """Prepare the channel; nothing is sent before 'async with'."""
-        if not origin.startswith("http://"):
+        """Prepare the channel; nothing is sent before 'async with'. Raises ShellyError
+        for an origin that is neither http nor https and CertificateUntrustedError for an
+        https origin without a pin."""
+        scheme, _, rest = origin.partition("://")
+        websocket = {"http": "ws", "https": "wss"}.get(scheme.lower())
+        if websocket is None or not rest:
             raise ShellyError("Invalid device address")
-        self.url = "ws://" + origin[len("http://") :] + "/rpc"
+        self.ssl = ssl_for(origin)
+        self.url = f"{websocket}://{rest}/rpc"
         self.auth = auth
         self.headers = headers
         self.src = f"sfm-{secrets.token_hex(4)}"
@@ -596,8 +696,11 @@ class OtaChannel:
         )
         try:
             self.ws = await self.session.ws_connect(
-                self.url, timeout=aiohttp.ClientWSTimeout(ws_close=5), max_msg_size=MAX_WS_FRAME
+                self.url, timeout=aiohttp.ClientWSTimeout(ws_close=5), max_msg_size=MAX_WS_FRAME, ssl=self.ssl
             )
+        except aiohttp.ServerFingerprintMismatch as err:
+            await self.session.close()
+            raise _certificate_changed(err) from None
         except BaseException:
             await self.session.close()
             raise
@@ -1400,9 +1503,11 @@ async def set_protection(
     Gen2+: Shelly.SetAuth with user admin, the realm and the HA1 (null disables).
     The realm must be the device ID, never its auth domain: Shelly.SetAuth accepts
     only the device ID, and new_auth.ha1 must be derived from the same realm. Gen1:
-    /settings/login with user admin. The caller must verify the result – a lost or
-    ambiguous answer proves nothing. Network errors are re-raised without any URL
-    (Gen1 carries the password in the query)."""
+    /settings/login with the user name of new_auth (default admin); an answer that
+    reports another user name raises ShellyError naming it (the device may now be
+    protected under a name this app does not know). The caller must verify the result
+    – a lost or ambiguous answer proves nothing. Network errors are re-raised without
+    any URL (Gen1 carries the password in the query)."""
     try:
         if gen >= 2:
             if not realm:
@@ -1410,8 +1515,11 @@ async def set_protection(
             params = {"user": AUTH_USER, "realm": realm, "ha1": new_auth.ha1 if new_auth else None}
             await _rpc(session, origin, "Shelly.SetAuth", params, auth)
         elif new_auth:
-            login = {"enabled": "1", "username": AUTH_USER, "password": new_auth.password or ""}
-            await _device_json(session, origin, "/settings/login", auth, login)
+            login = {"enabled": "1", "username": new_auth.user, "password": new_auth.password or ""}
+            answer = await _device_json(session, origin, "/settings/login", auth, login)
+            reported = answer.get("username")
+            if isinstance(reported, str) and reported != new_auth.user:
+                raise ShellyError(f"The Shelly reports the user name “{plain(reported, 50)}” instead of the one sent")
         else:
             await _device_json(session, origin, "/settings/login", auth, {"enabled": "0"})
     except aiohttp.ClientError as err:
@@ -1518,12 +1626,35 @@ async def port_open(ip: str, port: int) -> float:
     return elapsed
 
 
-async def answers(session: aiohttp.ClientSession, origin: str) -> float:
+async def answers(session: aiohttp.ClientSession, origin: str, pin: bytes | None = None) -> float:
     """Seconds until the device answered GET /shelly (no authentication needed);
-    ShellyError if the answer is no device information."""
+    ShellyError if the answer is no device information. pin: the SHA-256 of the
+    certificate an https origin must present, instead of the pin registered for the
+    origin (a pinned device asked at a new address; CertificateChangedError for another
+    certificate)."""
     loop = asyncio.get_running_loop()
     started = loop.time()
-    status, data = await _call(session, origin, "/shelly", None)
+    if pin is None:
+        status, data = await _call(session, origin, "/shelly", None)
+    else:
+        try:
+            status, data = await _exchange(session, URL(origin + "/shelly"), None, None, FingerprintSet([pin]))
+        except aiohttp.ServerFingerprintMismatch as err:
+            raise _certificate_changed(err) from None
     if status >= 400 or not isinstance(data, dict):
         raise ShellyError(f"No device information (HTTP {status})")
     return loop.time() - started
+
+
+async def plain_http_mac(session: aiohttp.ClientSession, ip: str, port: int = 80) -> str:
+    """MAC address (upper case) the device at 'http://<ip>:<port>' reports on GET /shelly
+    over plain HTTP – the evidence that a pinned device switched HTTPS off. Never with
+    credentials (a password challenge raises AuthError), redirects are not followed
+    (HttpsRequiredError for one to HTTPS); only an HTTP 200 answer with a MAC address
+    counts, anything else raises ShellyError. ip comes from a validated device origin."""
+    host = f"[{ip}]" if ":" in ip else ip
+    status, data = await _call(session, f"http://{host}:{port}", "/shelly", None)
+    mac = data.get("mac") if isinstance(data, dict) else None
+    if status != 200 or not isinstance(mac, str) or not mac:
+        raise ShellyError(f"No device information (HTTP {status})")
+    return clip(mac, 32).upper()

@@ -1,26 +1,36 @@
 """Shared fixtures: a Manager on a temporary /data with all network access mocked.
 
 No test opens a connection: the HA registry, the Shellys and the Shelly cloud are
-replaced by in-memory fakes (FakeNet)."""
+replaced by in-memory fakes (FakeNet). Tests with local HTTPS servers get self-signed
+certificates made with openssl (make_certificate); the device certificate pins
+(device_tls) are empty at the start and the end of every test."""
 
 import asyncio
 import hashlib
 import re
+import shutil
+import ssl
+import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
+from typing import NamedTuple
 
+import aiohttp
 import pytest
 
 APP = Path(__file__).resolve().parents[1] / "shelly_firmware_manager" / "app"
 sys.path.insert(0, str(APP))
 
 import data_paths
+import device_tls
 import manager
 import manager_backups
 import manager_installs
 import shelly
 import shelly_cloud
 import shelly_net
+import tls
 import web_ui
 from aiohttp.test_utils import TestClient, TestServer
 
@@ -91,6 +101,17 @@ class FakeNet:
         self.ha_flows = []  # flows in progress (config_entries/flow/progress)
         self.setup_error = None  # exception raised by the request of entries and flows
         self.builds = {}  # offered version -> build ID named by the server
+        # HTTPS devices: device ID -> SHA-256 (bytes) of the certificate it presents. Such a
+        # device redirects plain HTTP to HTTPS (HttpsRequiredError) and answers at its https
+        # origin only with the matching pin (the real shelly.ssl_for decides)
+        self.https = {}
+        self.certificate_reads = 0  # certificates read (device_tls.read_certificate)
+        # HTTPS devices that switched HTTPS off: port 443 refuses the connection, plain HTTP
+        # answers without a redirect
+        self.https_off = set()
+        self.http_mac = {}  # device ID -> MAC address it reports over plain HTTP (default: its own)
+        self.http_probes = []  # IPs asked over plain HTTP without credentials (shelly.plain_http_mac)
+        self.asked = []  # origins of every device_info and read_settings call
 
     def registry(self):
         """Registry entries as delivered by HA."""
@@ -109,8 +130,45 @@ class FakeNet:
         return [{"area_id": a, "name": n} for a, n in self.areas.items()]
 
     def by_origin(self, origin):
-        """Device ID for an origin URL."""
-        return next(i for i, d in self.devices.items() if f"http://{d[1]}" == origin)
+        """Device ID for an origin URL (http or https, with or without port), by its IP."""
+        device_id = self.at_ip(shelly_net.origin_ip(origin))
+        if device_id is None:
+            raise RuntimeError(f"no fake device at {origin}")
+        return device_id
+
+    def at_ip(self, ip):
+        """Device ID with this IP, else None."""
+        return next((i for i, d in self.devices.items() if d[1] == ip), None)
+
+    def certificate(self, device_id):
+        """CertificateInfo the HTTPS device presents."""
+        return device_tls.CertificateInfo(self.https[device_id], "CN=shelly, O=Allterco", "2025-01-01", "2035-01-01")
+
+    def reach(self, origin):
+        """Device ID at an origin as a real request would reach it: an HTTPS device
+        refuses plain HTTP (redirect) and needs its pin at the https origin."""
+        device_id = self.by_origin(origin)
+        if device_id in self.https_off and origin.startswith("https://"):
+            shelly.ssl_for(origin)  # like a real request: nothing is opened without a pin
+            raise refused(shelly_net.origin_ip(origin))
+        if device_id in self.https and device_id not in self.https_off:
+            if not origin.startswith("https://"):
+                raise shelly.HttpsRequiredError(shelly.HTTPS_REQUIRED)
+            pin = shelly.ssl_for(origin)  # CertificateUntrustedError without a pin
+            if self.https[device_id] not in pin.digests:
+                raise shelly.CertificateChangedError(shelly.CERT_CHANGED, presented=self.https[device_id])
+        return device_id
+
+
+def refused(ip, port=443):
+    """The error aiohttp raises when a device refuses the connection (port closed)."""
+    key = SimpleNamespace(host=ip, port=port, ssl=True)
+    return aiohttp.ClientConnectorError(key, ConnectionRefusedError(111, "Connect call failed"))
+
+
+def mac_of(device_id):
+    """MAC address a fake device reports."""
+    return "AABBCC00000" + device_id[-1].upper()
 
 
 @pytest.fixture
@@ -138,7 +196,8 @@ def net(monkeypatch, tmp_path):
     async def device_info(_session, origin, auth_for=None, on_identity=None):
         if fake.gate is not None:
             await fake.gate.wait()
-        device_id = fake.by_origin(origin)
+        fake.asked.append(origin)
+        device_id = fake.reach(origin)
         if device_id in fake.unreachable:
             raise shelly.ShellyError("Device not reachable")
         if device_id in fake.asleep:
@@ -152,18 +211,22 @@ def net(monkeypatch, tmp_path):
             "shelly_id": f"shelly-{device_id}",
             "type": "Plus1",
             "model": "SNSW-001X16EU",
-            "mac": "AABBCC00000" + device_id[-1].upper(),
+            "mac": mac_of(device_id),
             "version": fake.devices[device_id][2],
             "build": "build-" + fake.devices[device_id][2],
         }
 
     async def read_settings(*args, **_kwargs):
         fake.settings_calls.append(args[5] if len(args) > 5 else False)  # extended flag
+        fake.asked.append(args[2])
         if fake.settings_error is not None:
             raise fake.settings_error
         answer = {"shelly_name": "plus1", "ntp": "time.local", "eco": False, "ap": False, "ble": "unsupported", "outputs": []}
         # The device reports its sleep period (battery device) whenever it answers
-        answer["battery"] = any(args[2] == f"http://{fake.devices[i][1]}" for i in fake.battery if i in fake.devices)
+        device_id = fake.at_ip(shelly_net.origin_ip(args[2]))
+        if device_id in fake.https or device_id in fake.https_off:
+            fake.reach(args[2])
+        answer["battery"] = device_id in fake.battery
         return answer
 
     def offer(version):
@@ -208,6 +271,26 @@ def net(monkeypatch, tmp_path):
     async def host_resolves(host):
         return host in fake.resolvable
 
+    async def read_certificate(ip, port=443):
+        device_id = fake.at_ip(ip)
+        if device_id in fake.https_off:
+            raise ConnectionRefusedError(111, "Connect call failed")
+        if device_id not in fake.https or port != 443:
+            raise OSError("no TLS server")
+        fake.certificate_reads += 1
+        return fake.certificate(device_id)
+
+    async def plain_http_mac(_session, ip):
+        fake.http_probes.append(ip)
+        device_id = fake.at_ip(ip)
+        if device_id is None or device_id in fake.unreachable:
+            raise OSError("no answer")
+        if device_id in fake.asleep:
+            raise TimeoutError()
+        if device_id in fake.https and device_id not in fake.https_off:
+            raise shelly.HttpsRequiredError(shelly.HTTPS_REQUIRED)
+        return fake.http_mac.get(device_id, mac_of(device_id))
+
     class NoWebSocket:
         """Gen2+ installations try the device WebSocket first; in tests there is
         none unless a test installs its own fake (the HTTP fallback is used)."""
@@ -225,10 +308,73 @@ def net(monkeypatch, tmp_path):
     monkeypatch.setattr(shelly_cloud, "download_firmware", download_firmware)
     monkeypatch.setattr(shelly, "OtaChannel", NoWebSocket)
     monkeypatch.setattr(shelly_net, "host_resolves", host_resolves)
+    monkeypatch.setattr(device_tls, "read_certificate", read_certificate)
+    monkeypatch.setattr(shelly, "plain_http_mac", plain_http_mac)
     monkeypatch.setattr(manager_backups, "AFTER_UPDATE_WAIT_S", 0)
     fake.refresh = refresh
     fake.data = data
     return fake
+
+
+class Certificate(NamedTuple):
+    """A self-signed test certificate: PEM file, key file, SHA-256 fingerprint 'AB:CD:…'
+    and the DER form."""
+
+    cert: Path
+    key: Path
+    fingerprint: str
+    der: bytes
+
+    @property
+    def sha256(self):
+        """SHA-256 of the DER form (the value a device pin stores)."""
+        return hashlib.sha256(self.der).digest()
+
+    def server_context(self):
+        """TLS context of a local test server that presents this certificate."""
+        context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+        context.load_cert_chain(self.cert, self.key)
+        return context
+
+
+@pytest.fixture(scope="session")
+def make_certificate(tmp_path_factory):
+    """make_certificate(name) -> Certificate: a fresh self-signed EC certificate with
+    subject CN=<name>, O=Test devices (two days valid; the same name gives the same
+    certificate within the session, another name another certificate). Skips without
+    openssl."""
+    if shutil.which("openssl") is None:
+        pytest.skip("openssl is needed to make the test certificate")
+    made = {}
+
+    def make(name):
+        if name not in made:
+            folder = tmp_path_factory.mktemp("tls")
+            cert, key = folder / "cert.pem", folder / "key.pem"
+            subprocess.run(
+                ["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+                 "-keyout", str(key), "-out", str(cert), "-days", "2", "-subj", f"/CN={name}/O=Test devices"],
+                check=True, capture_output=True,
+            )
+            der = ssl.PEM_cert_to_DER_cert(cert.read_text())
+            made[name] = Certificate(cert, key, tls.format_fingerprint(hashlib.sha256(der).digest()), der)
+        return made[name]
+
+    return make
+
+
+@pytest.fixture(scope="session")
+def certificate(make_certificate):
+    """The certificate of a pinned Shelly server (CN=updates.shelly.cloud)."""
+    return make_certificate("updates.shelly.cloud")
+
+
+@pytest.fixture(autouse=True)
+def no_device_pins():
+    """No device certificate pin is set before a test and none is left after it."""
+    device_tls.set_pins({})
+    yield
+    device_tls.set_pins({})
 
 
 # Running time and Wi-Fi signal during an installation: not reported by default (tests of

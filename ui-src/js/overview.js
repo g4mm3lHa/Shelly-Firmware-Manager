@@ -1,7 +1,7 @@
 // Overview parts of the Devices tab and its dialogs: the Home Assistant areas (filter
 // tool, choice of areas in schedules and "Back up now"), the strip "Security" and the
 // device list as CSV file.
-import {attachTip, box, checkbox, collator, el, icon, radio, setTip, t, tn, toolButton, ui} from "./core.js";
+import {attachTip, box, checkbox, collator, el, icon, labelTip, radio, t, tn, toolButton, ui} from "./core.js";
 import {render} from "./main.js";
 
 // ---------------------------------------------------------------- Areas
@@ -47,7 +47,7 @@ export function syncAreaFilter(devices) {
     item(t("Without area"), "", count("")));
   areaTool.button.classList.toggle("has-value", areaPick.size > 0);
   const text = t("Area: {areas}", {areas: areaPick.size ? [...areaPick].map(a => a || t("Without area")).join(", ") : t("All")});
-  setTip(areaTool.button, text); areaTool.button.setAttribute("aria-label", text);
+  labelTip(areaTool.button, text);
 }
 /** Third choice "Areas" of a device choice (schedules, "Back up now"): a radio of the group
  *  name and the areas to tick, each with its number of devices (shown while the radio is
@@ -82,8 +82,9 @@ export function areaChoice(name, devices, label, chosen) {
 // point and websocket debug log switched on, each only while it is above 0. A device whose
 // security state is not known counts in none of them but in "Unknown": never read (no read
 // time and no protection state), settings not readable at its last check or reload
-// (settings_error), not reachable at its last check (unreachable), a sleeping battery device,
-// or an ignored device (never checked: it keeps its old values).
+// (settings_error), not reachable at its last check (unreachable), a Shelly reached over HTTPS
+// whose certificate is not trusted yet or changed (cert: it cannot be read), a sleeping battery
+// device, or an ignored device (never checked: it keeps its old values).
 // "No findings" (green check) only while every counter, "Unknown" too, is 0.
 // Tiles carry a short name (phones: symbol and number only, the name in the tooltip); the
 // filter entries keep the long one. A click sets the matching filter of the list, a second
@@ -91,7 +92,8 @@ export function areaChoice(name, devices, label, chosen) {
 /** True while the device was never read: no read time of its settings and no protection state. */
 const neverRead = d => !d.settings_at && typeof d.auth_enabled !== "boolean";
 /** True while the security state of a device is not known (see above). */
-const securityUnknown = d => neverRead(d) || !!d.settings_error || !!d.unreachable || d.status === "asleep" || !!d.ignored;
+const securityUnknown = d => neverRead(d) || !!d.settings_error || !!d.unreachable || (!!d.cert && d.cert.state !== "trusted") ||
+  d.status === "asleep" || !!d.ignored;
 /** A known security state of a device passes the test. */
 const known = test => d => !securityUnknown(d) && test(d);
 /** [key, filter name, tile name, icon, test, tooltip] of each counter. */
@@ -102,7 +104,7 @@ export const SECURITY_ITEMS = [
   ["ap", t("Access point on"), t("Access point"), "ap", known(d => d.ap === true), t("Devices whose own Wi-Fi access point is switched on.")],
   ["debug", t("Debug log on"), t("Debug log"), "bug", known(d => d.debug_ws === true), t("Devices with the websocket debug log switched on.")],
   ["unknown", t("Unknown"), t("Unknown"), "alert", securityUnknown,
-    t("Devices whose security state is not known: never read, settings not readable at the last check, not reachable, asleep or ignored (never checked).")],
+    t("Devices whose security state is not known: never read, settings not readable at the last check, not reachable, certificate not trusted, asleep or ignored (never checked).")],
 ];
 /** The strip "Security" for the devices (search applied). */
 export function securityStrip(devices) {

@@ -1,9 +1,8 @@
 // Installation and downgrade dialogs (approval bound to the SHA-256 of the provided file).
 import {
-  $, api, box, checkbox, checkLine, closeModal, confirmDialog, devUrl, el, fmt, input, mb, message, modal, modelGen,
-  pad, radio, section, selected, shaRow, t, tn, toast, ui, valueList, warnBox,
+  $, api, box, checkbox, checkLine, closeModal, confirmDialog, devUrl, el, fmt, input, isoDay, mb, message, modal, modelGen,
+  pad, radio, reloadAfter, section, selected, shaRow, t, table, tn, toast, ui, valueList, warnBox,
 } from "./core.js";
-import {load} from "./main.js";
 import {connectionCheckLine} from "./diagnosis.js";
 import {blockerText} from "./devices.js";
 
@@ -101,8 +100,8 @@ function findingLine(title, items) {
   line.lastChild.replaceChildren(det);
   return line;
 }
-/** Section "Before installing": download server (while its connection was never tested
- *  successfully), previous version, backup and Wi-Fi signal; for several devices only
+/** Section "Before installing": download server (the date of a complete download from it,
+ *  or while its connection was never tested successfully), previous version, backup and Wi-Fi signal; for several devices only
  *  the findings (one line per check, expandable with the devices; or one line "every
  *  device" without findings). The signal is
  *  read when the dialog opens ("Reading …"); devices on the cable have no signal line, a
@@ -128,7 +127,7 @@ function beforeInstalling(devs) {
   };
   const block = section(t("Before installing"), list);
   const fill = values => {
-    list.replaceChildren(...[connectionCheckLine()].filter(Boolean), ...back(), ...backupCheck(one), ...signal(values));
+    list.replaceChildren(...[connectionCheckLine(devs)].filter(Boolean), ...back(), ...backupCheck(one), ...signal(values));
     block.hidden = !list.children.length;
   };
   fill(null);
@@ -144,7 +143,6 @@ const IMPORT_FALLBACK = d => (d.gen === 1 ? t("Shelly's firmware list could not 
 const BETA_WARNING = t("Beta firmware: a pre-release version of Shelly for testing. It can contain errors. Returning to a stable version is a downgrade, which needs that version in the firmware store.");
 // "Install at": once, at most 7 days ahead, in the time zone of Home Assistant
 const PLAN_DAYS = 7;
-const isoDay = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 /** "YYYY-MM-DDTHH:MM" of a time (ms) in the time zone of Home Assistant – the form of "Install at" the server
  *  checks there; the browser's own time if the zone is unknown to the browser. */
 function haStamp(ms) {
@@ -191,16 +189,13 @@ export function openInstall(devs) {
     changelogs.push(changelogDetails(d, t("Changelog"), true));
   } else {
     // Phones show the rows as two-line entries (style.css, class inst-list)
-    const table = el("table", null, "inst-list"), h = el("tr");
-    for (const c of [t("Device"), "IP", t("Installed"), t("Target"), t("Source")]) h.append(el("th", c));
-    table.append(box("thead", null, h));
-    for (const d of devs) {
-      const r = el("tr");
-      for (const [v, cls] of [[d.name], [d.ip, "num"], [d.version], [d.offer_version], [OFFER_SHORT[d.offer_source]]]) r.append(el("td", v ?? "–", cls));
+    const rows = devs.map(d => {
+      const cells = [[d.name], [d.ip, "num"], [d.version], [d.offer_version], [OFFER_SHORT[d.offer_source]]];
+      const r = box("tr", null, ...cells.map(([v, cls]) => el("td", v ?? "–", cls)));
       if (d.beta) r.children[3].append(" ", el("span", t("Beta"), "tag beta"));
-      table.append(r);
-    }
-    content.push(table, beforeInstalling(devs));
+      return r;
+    });
+    content.push(table("inst-list", [t("Device"), "IP", t("Installed"), t("Target"), t("Source")], rows), beforeInstalling(devs));
     const warnings = [betas.length ? (betas.length === devs.length ? "" : `${betas.map(d => d.name).join(", ")}: `) + BETA_WARNING : null,
       devs.some(d => d.gen === 1) ? GEN1_WARNING : null, devs.some(d => d.offer_source === "upload") ? UPLOAD_HINT : null];
     if (warnings.some(Boolean)) content.push(warnBox(warnings));
@@ -343,4 +338,4 @@ export function downgradeConfirm(d, v) {
       v.source === "import" ? el("div", IMPORT_WARNING, "warnbox") : null, ackLabel].filter(Boolean),
     action: () => startDowngrade(d, v, ack)});
 }
-$("scan").onclick = () => api("api/scan", {}).then(() => load(true)).catch(e => message(t("Check"), e.message, "error"));
+$("scan").onclick = () => reloadAfter(api("api/scan", {}), t("Check"));
