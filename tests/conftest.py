@@ -149,6 +149,7 @@ class FakeNet:
         refuses plain HTTP (redirect) and needs its pin at the https origin."""
         device_id = self.by_origin(origin)
         if device_id in self.https_off and origin.startswith("https://"):
+            shelly.ssl_for(origin)  # like a real request: nothing is opened without a pin
             raise refused(shelly_net.origin_ip(origin))
         if device_id in self.https and device_id not in self.https_off:
             if not origin.startswith("https://"):

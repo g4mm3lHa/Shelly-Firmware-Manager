@@ -116,8 +116,9 @@ BATTERY_FROM_HA = "home_assistant"  # Shelly battery sensor in Home Assistant, d
 CERT_STATE_TRUSTED = "trusted"  # its certificate is pinned and no other one was presented since
 CERT_STATE_UNTRUSTED = "untrusted"  # https origin without a pin: nothing is sent to it
 CERT_STATE_CHANGED = "changed"  # it presented another certificate than the pinned one
-# A pinned device refused HTTPS while the same device (MAC address) answered over plain HTTP at
-# its IP (device field https_off): nothing is sent to it until the user switches it back to HTTP
+# A device at its https origin (pinned or not) refused HTTPS while the same device (MAC address)
+# answered over plain HTTP at its IP (device field https_off): nothing is sent to it until the
+# user switches it back to HTTP
 CERT_STATE_HTTPS_OFF = "https_off"
 # Refusal while the certificate of the device is being trusted (read again; trust_certificate, forget_device)
 CERT_TRUSTING = "The certificate of this Shelly is being trusted – please try again in a moment"
@@ -1006,9 +1007,12 @@ class ManagerCore:
         """A certificate error of the device (CERTIFICATE_ERRORS): keep the certificate it
         presents now as tls_seen (read by device_tls.read_certificate; best effort). If it
         cannot be read, a changed certificate keeps the fingerprint the handshake showed;
-        nothing else changes. Other errors are ignored."""
+        nothing else changes. Other errors are ignored, and so is a certificate read during
+        the attempt already (certificate_read)."""
         if not isinstance(err, CERTIFICATE_ERRORS) or not is_https(dev.get("origin")):
             return
+        if isinstance(err, CertificateUntrustedError) and err.certificate_read:
+            return  # read during the attempt already (Checks._unpinned_https_off)
         origin = str(dev["origin"])
         try:
             info = await device_tls.read_certificate(origin_ip(origin) or "", urlsplit(origin).port or 443)

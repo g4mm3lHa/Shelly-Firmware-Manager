@@ -1,6 +1,7 @@
-"""Pinned Shellys that no longer answer over HTTPS: a new IP is asked over HTTPS with the
-pin only, HTTPS switched off on the device (refused port 443, the same device on plain
-HTTP) is marked https_off, and "Back to HTTP" is the user's deliberate decision."""
+"""Shellys that no longer answer over HTTPS: a pinned one at a new IP is asked over HTTPS
+with the pin only, HTTPS switched off on the device (refused port 443, the same device on
+plain HTTP; pinned or not) is marked https_off, and "Back to HTTP" is the user's deliberate
+decision."""
 
 import asyncio
 import ssl
@@ -119,6 +120,64 @@ async def test_no_https_off_without_the_evidence(mgr, net):
     net.https[B] = CERT_TWO
     await mgr.check_device(B)
     assert "https_off" not in hall and manager_core.cert_state(hall) == manager_core.CERT_STATE_CHANGED
+
+
+async def test_unpinned_device_that_switched_https_off_can_go_back_to_http(mgr, net, monkeypatch):
+    """A known device switched to its https origin but never trusted (no pin) that switches
+    HTTPS off again: the check reads port 443 (refused) and finds the same device over plain HTTP,
+    so it is https_off like a pinned one (error HTTPS_GONE, nothing sent with credentials);
+    "Back to HTTP" with the tick moves it to http. A timeout on port 443 or another MAC
+    address is no evidence (an untrusted device stays untrusted, a device marked https_off
+    keeps the marker and is not reachable), HTTPS answering again clears https_off, and the
+    certificate is read once per check."""
+    await mgr.scan()
+    hall = mgr.devices[B]
+    assert hall["mac"] and manager_core.cert_state(hall) is None
+    net.https[B] = CERT_ONE  # HTTPS switched on: the check moves it to its https origin
+    await mgr.check_device(B)
+    assert hall["origin"] == HALL_HTTPS and manager_core.cert_state(hall) == manager_core.CERT_STATE_UNTRUSTED
+    net.asked.clear()
+    net.https_off.add(B)
+    net.http_mac[B] = "001122334455"  # another device answers plain HTTP at that address
+    await mgr.check_device(B)
+    assert net.http_probes == ["192.168.1.11"] and no_http(net) and "https_off" not in hall
+    assert manager_core.cert_state(hall) == manager_core.CERT_STATE_UNTRUSTED and hall["message"] == shelly.CERT_UNTRUSTED
+    net.http_mac.clear()
+    real = device_tls.read_certificate
+
+    async def slow(ip, port=443):
+        raise TimeoutError()
+
+    monkeypatch.setattr(device_tls, "read_certificate", slow)
+    await mgr.check_device(B)
+    assert net.http_probes == ["192.168.1.11"] and "https_off" not in hall
+    monkeypatch.setattr(device_tls, "read_certificate", real)
+    await mgr.check_device(B)
+    assert hall["https_off"]["at"] > 0 and hall["message"] == shelly.HTTPS_GONE and hall["origin"] == HALL_HTTPS
+    assert manager_core.cert_state(hall) == manager_core.CERT_STATE_HTTPS_OFF and no_http(net)
+    assert hall["status"] == manager_core.STATUS_ERROR and not hall["unreachable"]
+    assert manager_core.needs_review(hall) and manager_core.section_of(hall) == manager_core.SECTION_ATTENTION
+    monkeypatch.setattr(device_tls, "read_certificate", slow)
+    await mgr.check_device(B)
+    assert manager_core.cert_state(hall) == manager_core.CERT_STATE_HTTPS_OFF and hall["unreachable"] is True
+    monkeypatch.setattr(device_tls, "read_certificate", real)
+    net.http_mac[B] = "001122334455"
+    await mgr.check_device(B)
+    assert manager_core.cert_state(hall) == manager_core.CERT_STATE_HTTPS_OFF and hall["unreachable"] is True
+    net.http_mac.clear()
+    net.https_off.discard(B)
+    reads = net.certificate_reads
+    await mgr.check_device(B)
+    assert "https_off" not in hall and manager_core.cert_state(hall) == manager_core.CERT_STATE_UNTRUSTED
+    assert net.certificate_reads == reads + 1 and hall["tls_seen"]["sha256"] == CERT_ONE.hex()  # read once
+    assert hall["message"] == shelly.CERT_UNTRUSTED
+    net.https_off.add(B)
+    await mgr.check_device(B)
+    assert manager_core.cert_state(hall) == manager_core.CERT_STATE_HTTPS_OFF
+    await mgr.back_to_http(B, acknowledged=True, user="u")
+    assert hall["origin"] == "http://192.168.1.11:80" and "https_off" not in hall and "tls" not in hall
+    await mgr.check_device(B)
+    assert hall["status"] == manager_core.STATUS_CURRENT and manager_core.cert_state(hall) is None
 
 
 def test_https_refused_counts_refusals_and_handshakes_only():

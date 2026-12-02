@@ -28,6 +28,7 @@ import shelly_cloud
 import store_transfer
 from changelog import marked
 from manager_core import (
+    BLOCK_CERTIFICATE,
     BLOCK_DOWNGRADE_FALLBACK,
     BLOCK_DOWNGRADE_GEN1,
     BLOCK_DOWNGRADE_OFF,
@@ -48,6 +49,7 @@ from manager_core import (
     FirmwareMeta,
     ManagerCore,
     holds_file,
+    needs_review,
 )
 from shelly import ShellyError, clip
 
@@ -671,7 +673,8 @@ class FirmwareStore(ManagerCore):
         """Why no downgrade can be started for the device now (BLOCK_* code), else None:
         Gen1, the option allow_downgrade off, a scheduled installation of the device, the
         full check or a schedule run, the download base URL, work on the device
-        (device_busy), a device never checked successfully (no address, build or MAC) and
+        (device_busy), a certificate that needs the user's review (needs_review), a device
+        never checked successfully (no address, build or MAC) and
         a stored version offered without the update server's answer (store fallback, until
         the next check of the device decides)."""
         dev = self.devices[device_id]
@@ -690,6 +693,8 @@ class FirmwareStore(ManagerCore):
         busy = self.device_busy(device_id)
         if busy:
             return busy
+        if needs_review(dev):
+            return BLOCK_CERTIFICATE
         if not dev.get("origin") or not dev.get("build") or not dev.get("mac"):
             return BLOCK_NOT_CHECKED
         if dev.get("store_fallback") and holds_file(dev):

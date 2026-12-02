@@ -226,7 +226,7 @@ is above 0), each with its count. A dot on the icon shows that a filter other th
 | Unconfirmed | The installation ran, but the target version was not confirmed (see the details); stays in **Updates Available** until the next check of the device |
 | Error | Check, download or installation failed; after a failed installation – or with a stored version while the Shelly server could not be asked – the device stays in **Updates Available** and can be installed (again) |
 | Trust certificate / Certificate changed | Shelly reached over HTTPS whose certificate is not trusted yet (yellow) or differs from the one you trusted (red). A click opens the review. Nothing is checked, installed or backed up until you decide (see [Certificate pinning](#certificate-pinning)) |
-| HTTPS switched off | Shelly whose certificate you trusted refuses HTTPS, while the same Shelly answers over plain HTTP (red). A click opens **Back to HTTP?**. Nothing is checked, installed or backed up until you decide (see [Shellys reached over HTTPS](#shellys-reached-over-https)) |
+| HTTPS switched off | Shelly reached over HTTPS (certificate trusted or not yet) refuses HTTPS, while the same Shelly answers over plain HTTP (red). A click opens **Back to HTTP?**. Nothing is checked, installed or backed up until you decide (see [Shellys reached over HTTPS](#shellys-reached-over-https)) |
 | Asleep | Battery device that did not answer the last check – it sleeps; the IP is dimmed. Wake it up and check it again |
 | Not checked | The device was never checked, or it is a Gen1 device skipped while Gen1 updates are off |
 | Removed | Device is no longer in the Home Assistant Shelly integration; see **Removed** above |
@@ -1235,7 +1235,8 @@ accepts only that exact certificate for that device (pinned by its SHA-256 finge
   until the Shelly answers over HTTPS at that address; no password is ever sent over
   HTTP. A trusted Shelly that an older version of the app kept at an HTTP address is asked
   at `https://<IP>:443` from the start of the app on.
-- **HTTPS switched off:** the Shelly refuses the encrypted connection on port 443 (the
+- **HTTPS switched off:** the Shelly – with a trusted certificate, or one still waiting
+  for your review – refuses the encrypted connection on port 443 (the
   port is closed or the TLS handshake fails – never just a timeout or another
   certificate), and at the same IP address the same Shelly (same MAC address) answers
   plain HTTP without a redirect. The app asks it only for its identity (`/shelly`),
@@ -1246,7 +1247,7 @@ accepts only that exact certificate for that device (pinned by its SHA-256 finge
   the Shelly. **Back to HTTP** in **Back to HTTP?** (click the status) is your decision:
   it needs the tick *I understand that the password of this Shelly is then sent
   unencrypted in my network*, the app checks once more that HTTPS is still refused
-  and the same Shelly answers over HTTP, then drops the trusted certificate, reaches the
+  and the same Shelly answers over HTTP, then drops the trusted certificate (if any), reaches the
   Shelly over HTTP from then on (its password then travels unencrypted in your network)
   and checks it. The decision is recorded in the activity log. It is never part of
   **Trust n certificates?**. If the Shelly answers over HTTPS with the trusted

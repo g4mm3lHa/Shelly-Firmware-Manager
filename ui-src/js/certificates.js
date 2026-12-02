@@ -4,7 +4,7 @@
 // of the device details. The server names the state of every device in the field cert (null
 // for HTTP): {state: trusted|untrusted|changed|https_off, sha256 (pinned, "AB:CD:…"), since,
 // seen {sha256, issuer, not_before, not_after} (the certificate presented at the last failed
-// attempt)}; https_off: the pinned Shelly refuses HTTPS while the same device answers over HTTP.
+// attempt)}; https_off: the Shelly (pinned or not) refuses HTTPS while the same device answers over HTTP.
 import {
   api, box, bulkResults, checkbox, closeModal, confirmDialog, devUrl, el, icon, message, messageBody, modal, modalOpen, readFirst, section, shaRow, t,
   table, tn, toast, ui, valueList, warnBox,
@@ -17,7 +17,7 @@ import {serverText} from "./server-texts.js";
 const REVIEW_STATES = ["untrusted", "changed", "https_off"];
 /** True while the certificate of the device needs the user's review (not trusted yet, changed, or HTTPS switched off). */
 export const needsReview = d => !!d && !!d.cert && REVIEW_STATES.includes(d.cert.state);
-/** True while HTTPS is switched off on the pinned device (nothing is sent to it until "Back to HTTP"). */
+/** True while HTTPS is switched off on the device (nothing is sent to it until "Back to HTTP"). */
 export const httpsOff = d => !!d && !!d.cert && d.cert.state === "https_off";
 /** Devices whose certificate is not trusted yet and that are neither ignored nor removed
  *  (the hint line and "Trust all"; a changed certificate is always reviewed on its own). */
@@ -93,7 +93,7 @@ const HTTP_TITLE = () => t("Back to HTTP?");
 /** Review the certificate of a device: reads it from the Shelly first (the probe route), then
  *  "Trust this certificate?" or "Certificate changed" with the certificate just read; a device
  *  that switched HTTPS off opens "Back to HTTP?" at once (nothing to read over HTTPS). */
-export async function openCertificate(d) {
+async function openCertificate(d) {
   if (httpsOff(d)) { httpDialog(d); return; }
   const changed = d.cert && d.cert.state === "changed", title = changed ? CHANGED_TITLE() : TRUST_TITLE(), titleIcon = changed ? "alert" : "lock";
   const cert = await readFirst(title, t("Reading the certificate from the Shelly …"), () => api(`${devUrl(d)}/certificate/probe`, {}),
@@ -140,9 +140,10 @@ function changedDialog(d) {
       ackLabel].filter(Boolean),
     action: () => trust(d, ack.checked)});
 }
-/** "Back to HTTP?": the pinned Shelly refuses HTTPS, the same device answers over plain HTTP.
- *  Red box with the reason, the trusted fingerprint, the red box when it is expected; "Back to
- *  HTTP" only with the tick (the server takes the evidence again before it switches). */
+/** "Back to HTTP?": the Shelly refuses HTTPS, the same device answers over plain HTTP. Red box
+ *  with the reason, the trusted fingerprint and the hint that it is dropped (pinned devices only),
+ *  the red box when it is expected; "Back to HTTP" only with the tick (the server takes the
+ *  evidence again before it switches). */
 function httpDialog(d) {
   const c = d.cert, [ack, ackLabel] = checkbox(t("I understand that the password of this Shelly is then sent unencrypted in my network"));
   confirmDialog({title: HTTP_TITLE(), icon: "alert", button: t("Back to HTTP"), cancel: t("Close"), ack,
@@ -154,7 +155,7 @@ function httpDialog(d) {
       warnBox([t(
         "Expected after a factory reset or when HTTPS was switched off on the Shelly. If you did neither, someone may be tampering with your network.")],
       true),
-      el("p", t("Back to HTTP drops the trusted certificate; the app then reaches the Shelly over HTTP and checks it."), "hint"),
+      c.sha256 ? el("p", t("Back to HTTP drops the trusted certificate; the app then reaches the Shelly over HTTP and checks it."), "hint") : null,
       ackLabel].filter(Boolean),
     action: async () => {
       await api(`${devUrl(d)}/certificate/http`, {confirm: true, acknowledged: ack.checked});
