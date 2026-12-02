@@ -17,6 +17,8 @@ from features.devices import (
     _next_steps,
     _sections,
     _security_strip,
+    _short_versions,
+    _test_now_device,
 )
 from features.firmware_tab import _downgrade, _firmware_delete_and_upload, _firmware_tab, _sorting_and_downgrade
 from features.logs import _logs
@@ -57,11 +59,13 @@ def firmware_store(browser, out):
         _keep_listed(c)
         _action_popups(c)
         _name_tips(c)
+        _short_versions(c)
         _battery(c)
         _sections(c)
         _certificates(c)
         _install_steps(c)
         _download_line(c)
+        _test_now_device(c)
         _next_steps(c)
         _downgrade(c)
         rows = _firmware_tab(c)

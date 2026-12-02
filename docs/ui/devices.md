@@ -124,6 +124,12 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   no "Check queued" pill. Tooltip of the "Asleep" pill (2026-11-19): only the wake-up
   hint and "Last contact: <date>" (last successful check, date as elsewhere).
 - Gen1 firmware column: version only.
+- Gen2+ firmware column (approved 2026-12-02): a build suffix that starts with a letter is cut
+  ("1.8.99-rgbcctbulbg3prod4" → "1.8.99"); a pre-release marker stays ("1.5.0-beta1",
+  "1.5.0-rc1-x" → "1.5.0-rc1"); other texts stay unchanged. Installed and available version,
+  table and phone tile; when a version was cut, the line has the tooltip "Installed: … ·
+  Available: …" with the full strings like Gen1. The held version of the hold note is cut the
+  same way (its tooltip names it in full). The device details keep the full strings.
 - Phone tiles: "Ignored" label wrap and truncated names accepted.
 
 ## Action icons
@@ -230,7 +236,10 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   download older than a failed connection test does not count (the yellow "failed" line shows). Without one:
   yellow "The connection was not tested yet. …" / "The last connection test failed. …", none
   after a passed connection test. Button "Test now" on every variant; no line while no
-  device can run the test or the download base URL has an issue.
+  device can run the test or the download base URL has an issue. "Test now" opens the
+  connection test with the dialog's device preselected in "Test device" (still changeable)
+  while it can run the test (`test_devices`); several devices, or one that cannot run it,
+  keep "Automatic" (approved 2026-12-02).
   Only this line counts complete downloads (approved 2026-12-01): the row "Test connection"
   in the Settings tab and step "Test the connection" of "Getting started" show the
   connection test only, and opening the dialog starts no test and sends nothing. The text

@@ -1,5 +1,16 @@
 # Changelog
 
+## 3.14.1
+
+Released 2026-12-02. Long Gen2+ firmware versions now fit the device list, and "Test
+now" in the install dialog preselects the Shelly you install.
+
+Fixed
+- Devices: a Gen2+ firmware version with a build suffix (e.g. 1.8.99-rgbcctbulbg3prod4)
+  is shortened to its number in table and tile; tooltip and details show it in full.
+- Install dialog: "Test now" for a single Shelly opens the connection test with that
+  Shelly selected (still changeable); several Shellys keep "Automatic".
+
 ## 3.14.0
 
 Released 2026-12-02. Shellys that only accept HTTPS are checked, updated and backed up,

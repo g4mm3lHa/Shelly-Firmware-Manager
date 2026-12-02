@@ -153,7 +153,8 @@ Shelly downloaded completely from the download server during an installation cou
 a passed test as well (no extra traffic; a partial download or a mere size query never
 counts); like the test result it is forgotten when the address or the host port changes.
 While neither succeeded, the installation dialog shows a yellow **Download server** line
-with **Test now**. After a complete download it shows a green line with the date instead:
+with **Test now** (for one Shelly it preselects that Shelly, if it can run the test; you
+can choose another). After a complete download it shows a green line with the date instead:
 *This Shelly loaded from the server on …* for the device you install, else *Another
 Shelly loaded from the server on …* (*A Shelly …* for several devices); **Test now** stays.
 A connection test that failed after the last complete download shows the yellow line again.
