@@ -231,6 +231,11 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   yellow "The connection was not tested yet. …" / "The last connection test failed. …", none
   after a passed connection test. Button "Test now" on every variant; no line while no
   device can run the test or the download base URL has an issue.
+  Only this line counts complete downloads (approved 2026-12-01): the row "Test connection"
+  in the Settings tab and step "Test the connection" of "Getting started" show the
+  connection test only, and opening the dialog starts no test and sends nothing. The text
+  of "Details for a bug ticket" names the connection test only, also after a complete
+  download (approved 2026-12-02; its last log lines show the installation).
   After a failed installation: section "Last attempt" with the reason, pre-ticked
   "Restart the device first" and the button "Restart & install".
 - **Backups (3.11.0, mockups `3.11.0-backups`, approved 2026-11-22):** row menu group 3:
@@ -431,7 +436,8 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   wraps inside the pill. Phones: the pill right-aligned on the version line; the HA name of
   a tile may use the space above the status (no cut name beside a wide pill). Third variant
   (2026-12-01): red "HTTPS switched off" with an exclamation mark instead of the lock for a
-  pinned Shelly that refuses HTTPS while the same device answers over plain HTTP (cert state
+  Shelly reached over HTTPS (trusted or not trusted yet; 2026-12-02) that refuses HTTPS
+  while the same device answers over plain HTTP (cert state
   `https_off`); the installation blocker then reads "HTTPS is switched off on the Shelly –
   decide on its own in the device's status".
 - **Dialogs (zertifikat-dialoge.png):** each reads the certificate from the Shelly first
