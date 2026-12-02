@@ -171,6 +171,15 @@ def _is_shelly(entry: dict[str, Any]) -> bool:
     return any(isinstance(i, list | tuple) and i and i[0] == "shelly" for i in entry.get("identifiers") or [])
 
 
+def _sub_device(entry: dict[str, Any], shelly_ids: set[Any]) -> bool:
+    """True for a part of another Shelly without firmware of its own: a device connected
+    via a Shelly (via_device_id: a channel, a BLU device behind a gateway) or a child
+    device of a Shelly (parent_device_id: Home Assistant's own entry per channel of a
+    multi-channel Shelly, without address). A via_device_id or parent_device_id that
+    points to anything else (router, bridge of another integration) does not count."""
+    return entry.get("via_device_id") in shelly_ids or entry.get("parent_device_id") in shelly_ids
+
+
 def _domains(entry: dict[str, Any], key: str) -> set[str]:
     """First parts of the identifiers or connections of a registry entry."""
     return {str(i[0]) for i in entry.get(key) or [] if isinstance(i, list | tuple) and i}
@@ -454,6 +463,8 @@ class Checks(Backups):
         keeps the comparison after that update).
         A device that is no longer in the registry is marked removed and checked at
         its last address if it still answers there (finding in the log either way).
+        A stored entry that turns out to be a sub-device of a Shelly (see _shelly_entries)
+        is dropped silently: not contacted, nothing logged, status None.
         Home Assistant is read in one scope (_ha_reads) that ends before the device is
         contacted; answers of up to HA_CACHE_S are reused (see ManagerCore._ha_cached)."""
         if device_id not in self.devices:
@@ -480,6 +491,8 @@ class Checks(Backups):
                 if entry is not None:
                     battery = device_id in self._with_duplicates(await self._battery_devices())
                     await self._apply_areas({device_id: entry})
+            if device_id not in self.devices:  # a sub-device of a Shelly, dropped by _shelly_entries
+                return {"status": None, "error": None}
             checked = False
             if entry is None:
                 self._mark_removed(dev)
@@ -632,8 +645,8 @@ class Checks(Backups):
         missing: list[dict[str, Any]] = []
         for entry in registry:
             if isinstance(entry, dict) and _is_shelly(entry) and entry.get("disabled_by"):
-                if entry.get("via_device_id") in shelly_ids:
-                    continue  # channel or BLU device of a Shelly: no firmware of its own
+                if _sub_device(entry, shelly_ids):
+                    continue  # channel, child device or BLU device of a Shelly: no firmware of its own
                 model = clip(entry.get("model_id") or entry.get("model") or "", 64) or None
                 missing.append({"name": self._entry_name(entry), "model": model, "reason": MISSING_DISABLED})
         try:
@@ -760,11 +773,11 @@ class Checks(Backups):
     def _shelly_entries(self, registry: list[dict[str, Any]], full: bool = False) -> dict[str, dict[str, Any]]:
         """Shelly main devices from the registry, ordered by name: {device ID: entry}.
 
-        Sub-devices (channels of e.g. Pro 3EM or Strip, BLU devices behind a gateway) carry
-        a via_device_id that points to another Shelly; only the main device has firmware of
-        its own – stale sub-device entries are removed (BLU devices with firmware of their
-        own are listed read-only, see other_shellys). A via_device_id that points to
-        anything else (router, bridge of another integration) does not make a sub-device.
+        Sub-devices (channels of e.g. Pro 3EM or Strip, BLU devices behind a gateway, child
+        devices of multi-channel Shellys) carry a via_device_id or parent_device_id that
+        points to another Shelly (_sub_device); only the main device has firmware of its
+        own – stale sub-device entries are removed (BLU devices with firmware of their own
+        are listed read-only, see other_shellys).
         Second registry entries of one Shelly are merged (see _merge_duplicates; full: a
         full check, which may also remove a listed second entry)."""
         shelly_ids = {entry["id"] for entry in registry if _is_shelly(entry)}
@@ -772,7 +785,7 @@ class Checks(Backups):
         for entry in registry:
             if not _is_shelly(entry) or entry.get("disabled_by"):
                 continue
-            if entry.get("via_device_id") in shelly_ids:
+            if _sub_device(entry, shelly_ids):
                 self.devices.pop(entry["id"], None)
                 self.credentials.remove(entry["id"])
                 continue
