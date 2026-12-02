@@ -237,6 +237,9 @@ if scenario == "features":  # beta firmware, a scheduled installation and schedu
     m.beta_firmware = True
     m.devices[f"{20:032x}"].update(status="ready", beta=True, offer_version="1.6.0-beta1", pending_version="1.6.0-beta1",
                                     file=f"{sha}.zip", sha256=sha, offer_source="manufacturer", message="")
+    # Firmware column: a Gen2+ version with a build suffix (shown shortened) and a full Gen1 version string
+    m.devices[f"{21:032x}"].update(type="RGBCCTBulbG3", version="1.8.99-rgbcctbulbg3prod4", offer_version="2.0.3")
+    m.devices[f"{18:032x}"]["version"] = "20230913-112003/v1.14.0-gcb84623"
     planned = m.devices[f"{17:032x}"]
     planned["planned"] = {"at": now + 86400 + 3600, "by": "demo", "on": now - 600, "sha256": sha, "version": "1.4.0",
                           "target": "1.5.0", "beta": False, "restart": False}

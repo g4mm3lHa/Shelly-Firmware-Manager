@@ -417,6 +417,85 @@ def _name_tips(c):
     page.keyboard.press("Escape")
 
 
+# Firmware line of a device row: shown parts, tab stop and whether its text (a range over its
+# contents, not the line box that spans the cell) stays inside the cell and left of the status pill
+VERSION_LINE_JS = """l => { const r = e => e.getBoundingClientRect(), pill = l.closest('tr').querySelector('.status-cell .pill');
+  const range = document.createRange(); range.selectNodeContents(l);
+  const fits = l.scrollWidth <= l.clientWidth && range.getBoundingClientRect().right <= r(pill).left + 0.5;
+  return {parts: [...l.children].map(s => s.textContent), tab: l.tabIndex, fits}; }"""
+
+
+def _short_versions(c):
+    """Firmware column (table and phone tile): a Gen2+ version with a build suffix is shown
+    shortened with the full strings as tooltip and its text fits beside the status pill; a
+    pre-release marker stays without tooltip; Gen1 keeps its version number with the full
+    string as tooltip. State faked: a cut available version, a pre-release with a build suffix."""
+    case, f, page, width = c.case, c.f, c.page, c.width
+    def line(name):
+        return f.locator("#dev-cards tr", has_text=name).first.locator("td.c-firmware .nowrap")
+    def shown(name):
+        return line(name).evaluate(VERSION_LINE_JS)
+    def tip(name):
+        target = line(name)
+        target.scroll_into_view_if_needed()
+        if width > 700:
+            target.hover()
+        else:
+            page.wait_for_timeout(300)   # a re-render after the previous state request hides every tooltip
+            target.tap()
+        text = tip_text(f)
+        if width > 700:
+            page.mouse.move(5, 5)
+        else:
+            target.tap()
+        return text
+    bulb = shown("Carport")
+    check(f"{case}: Gen2+ build suffix cut, text beside the status pill", bulb["parts"] == ["1.8.99", "→", "2.0.3"]
+          and bulb["tab"] == 0 and bulb["fits"], str(bulb))
+    text = tip("Carport")
+    check(f"{case}: Gen2+ shortened version – full strings as tooltip",
+          text == "Installed: 1.8.99-rgbcctbulbg3prod4 · Available: 2.0.3", str(text))
+    beta = shown("Workshop")
+    check(f"{case}: Gen2+ pre-release marker stays, no tooltip", beta["parts"] == ["1.4.0", "→", "1.6.0-beta1"] and beta["tab"] == -1,
+          str(beta))
+    gen1 = shown("Kids room")
+    check(f"{case}: Gen1 version number as before", gen1["parts"] == ["1.14.0"] and gen1["tab"] == 0, str(gen1))
+    text = tip("Kids room")
+    check(f"{case}: Gen1 full version as tooltip", text == "Installed: 20230913-112003/v1.14.0-gcb84623", str(text))
+    if width < 700:
+        page.screenshot(path=c.out / f"{case}-short-version.png")
+
+    def state(route):   # Carport offers a version with a build suffix, Workshop runs a pre-release with one
+        headers = {k: v for k, v in route.request.headers.items() if k.lower() != "if-none-match"}
+        s = route.fetch(headers=headers).json()
+        for d in s["devices"]:
+            if d["name"] == "Carport":
+                d["offer_version"] = "2.0.3-rgbcctbulbg3prod5"
+            elif d["name"] == "Workshop":
+                d["version"] = "1.5.0-rc1-x"
+        try:
+            route.fulfill(json=s)
+        except PlaywrightError:   # the app dropped this poll for a newer one while it was fetched
+            pass
+
+    page.route("**/api/state", state)
+    refresh_state(page, f)
+    bulb = shown("Carport")
+    check(f"{case}: Gen2+ available version cut", bulb["parts"] == ["1.8.99", "→", "2.0.3"] and bulb["tab"] == 0 and bulb["fits"],
+          str(bulb))
+    text = tip("Carport")
+    check(f"{case}: Gen2+ cut available version – full strings as tooltip",
+          text == "Installed: 1.8.99-rgbcctbulbg3prod4 · Available: 2.0.3-rgbcctbulbg3prod5", str(text))
+    beta = shown("Workshop")
+    check(f"{case}: Gen2+ pre-release with build suffix keeps the marker", beta["parts"] == ["1.5.0-rc1", "→", "1.6.0-beta1"]
+          and beta["tab"] == 0, str(beta))
+    text = tip("Workshop")
+    check(f"{case}: Gen2+ pre-release with build suffix – full strings as tooltip",
+          text == "Installed: 1.5.0-rc1-x · Available: 1.6.0-beta1", str(text))
+    page.unroute("**/api/state")
+    refresh_state(page, f)
+
+
 def _battery(c):
     """Battery devices: battery icon right after the name on the same line (table and
     tile) with a tooltip; a sleeping one shows the grey "Asleep" pill and a dimmed IP
@@ -928,6 +1007,55 @@ def _download_line(c):
     newer = line("Kitchen light")
     check(f"{case}: download line – a newer failed test wins over the download (yellow)", bool(newer) and newer[0] == "warn"
           and newer[2] == 1 and "The last connection test failed." in newer[1], str(newer))
+    page.unroute("**/api/state")
+    refresh_state(page, f)
+
+
+def _test_now_device(c):
+    """"Test now" of the line "Download server" in the installation dialog: one device that can
+    run the test (demo: Kitchen light) is preselected in "Test device" (still changeable); several
+    devices, or one that is not in test_devices (state faked), keep "Automatic"."""
+    case, f, page = c.case, c.f, c.page
+
+    def picked(name=None):
+        if name:
+            row = f.locator("#dev-cards tr", has_text=name).first
+            row.scroll_into_view_if_needed()
+            row.locator("button.install").click()
+        f.locator("#dlg-body .prechk > li", has_text="Download server").locator("button", has_text="Test now").click()
+        select = f.locator("#dlg-body select")
+        select.wait_for()
+        got = select.evaluate("s => ({value: s.value, text: s.selectedOptions[0].textContent, options: s.options.length})")
+        f.locator("#dlg-btns button", has_text="Cancel").click()
+        return got
+
+    one = picked("Kitchen light")
+    check(f"{case}: Test now – one device preselected", one["value"] != "" and one["text"].startswith("Kitchen light")
+          and one["options"] > 2, str(one))
+    updates = f.locator("#dev-cards .card[data-section=updates]")
+    every = updates.locator(".card-head input[type=checkbox]")
+    every.check()
+    updates.locator(".card-head button", has_text="Review & install").click()
+    several = picked()
+    every.uncheck()
+    check(f"{case}: Test now – several devices: Automatic", several["value"] == "" and several["text"].startswith("Automatic"),
+          str(several))
+
+    def state(route):   # Kitchen light cannot run the test now
+        headers = {k: v for k, v in route.request.headers.items() if k.lower() != "if-none-match"}
+        s = route.fetch(headers=headers).json()
+        kitchen = next(d["id"] for d in s["devices"] if d["name"] == "Kitchen light")
+        s["test_devices"] = [x for x in s["test_devices"] if x != kitchen]
+        try:
+            route.fulfill(json=s)
+        except PlaywrightError:   # the app dropped this poll for a newer one while it was fetched
+            pass
+
+    page.route("**/api/state", state)
+    refresh_state(page, f)
+    absent = picked("Kitchen light")
+    check(f"{case}: Test now – device not in test_devices: Automatic", absent["value"] == "" and absent["text"].startswith("Automatic"),
+          str(absent))
     page.unroute("**/api/state")
     refresh_state(page, f)
 

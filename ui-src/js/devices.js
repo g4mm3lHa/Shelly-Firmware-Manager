@@ -434,10 +434,15 @@ function detailsCell(d) {
 }
 
 // Gen1 version strings ("20230913-112003/v1.14.0-gcb84623") are shortened to the
-// version number ("1.14.0") in the Firmware column only; Gen2+ stays unchanged
-// (there the part after "-" marks a pre-release, e.g. "1.5.0-beta2").
+// version number ("1.14.0") in the Firmware column only. Gen2+ loses a build suffix
+// that starts with a letter ("1.8.99-rgbcctbulbg3prod4" → "1.8.99"); a pre-release
+// marker stays ("1.5.0-beta2", "1.5.0-rc1-x" → "1.5.0-rc1"); any other text stays unchanged.
 const GEN1_VERSION_RE = /\/v?(\d+\.\d+\.\d+)/;
-const shortVersion = (d, v) => { const m = d.gen === 1 && GEN1_VERSION_RE.exec(v || ""); return m ? m[1] : v; };
+const GEN2_VERSION_RE = /^(\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\d+)?)-(?!alpha|beta|rc)[a-z]/i;
+const shortVersion = (d, v) => {
+  const m = d.gen === 1 ? GEN1_VERSION_RE.exec(v || "") : d.gen >= 2 && GEN2_VERSION_RE.exec(v || "");
+  return m ? m[1] : v;
+};
 
 // Each column: label, cell renderer (returns nodes), sort value, fixed = always shown
 const COLUMNS = {
@@ -493,8 +498,9 @@ const COLUMNS = {
     const line = box("div", "nowrap", el("span", shortVersion(d, d.version) || "–"));
     if (offer) line.append(el("span", "→", "arrow"), el("span", shortVersion(d, d.offer_version), "newver"));
     else if (down) line.append(el("span", "→", "arrow"), el("span", d.target, "newver"));
-    // Gen1: the full version strings stay available as tooltip (and in the status details)
-    if (d.gen === 1 && (d.version || offer)) {
+    // Gen1 and shortened Gen2+ versions: the full version strings stay available as tooltip (and in the status details)
+    const cut = d.version !== shortVersion(d, d.version) || (offer && d.offer_version !== shortVersion(d, d.offer_version));
+    if (d.gen === 1 ? d.version || offer : cut) {
       const full = [t("Installed: {version}", {version: d.version || "–"}), offer ? t("Available: {version}", {version: d.offer_version}) : null].filter(Boolean).join(" · ");
       line.tabIndex = 0; attachTip(line, () => full, true);
     }

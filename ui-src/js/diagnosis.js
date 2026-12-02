@@ -118,15 +118,17 @@ function servedText(devs) {
  *  with the date after a complete download from the server during an installation (not
  *  older than a failed test), else yellow while the connection was never tested
  *  successfully (with the current address);
- *  "Test now" on both. Null after a passed test without a download, or when no device can
- *  run the test. */
+ *  "Test now" on both: it preselects the one device of the dialog while it can run the test
+ *  (test_devices, read at the click), else "Automatic". Null after a passed test without a
+ *  download, or when no device can run the test. */
 export function connectionCheckLine(devs) {
   const s = ui.state, test = s.connection_test, served = servedText(devs);
   if ((!served && test && test.ok) || !(s.test_devices || []).length || (s.download_base && s.download_base.issue)) return null;
   const li = served ? checkLine("ok", t("Download server"), served) : checkLine("warn", t("Download server"), test
     ? t("The last connection test failed. If the connection fails, the installation stops.")
     : t("The connection was not tested yet. If it fails, the installation stops."));
-  const b = el("button", t("Test now"), "small inline-btn"); b.type = "button"; b.onclick = () => openConnectionTest();
+  const pick = () => devs.length === 1 && (ui.state.test_devices || []).includes(devs[0].id) ? devs[0].id : "";
+  const b = el("button", t("Test now"), "small inline-btn"); b.type = "button"; b.onclick = () => openConnectionTest(pick());
   li.lastChild.append(" ", b);
   return li;
 }
