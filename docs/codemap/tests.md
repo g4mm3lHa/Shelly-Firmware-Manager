@@ -36,7 +36,7 @@ Part of `docs/CODEMAP.md`; read when you change `tests/`, `qa/` or the check flo
 `conftest.py`: `net` (FakeNet: registry, devices A/B/C, offers, downloads; HTTPS devices `https`, HTTPS switched off
 `https_off` (refused port 443 via `refused()`, plain HTTP answers), `http_mac`, recorded `asked` origins and `http_probes`; all `/data`
 paths in tmp via `data_paths`), `mgr`, `client` (UI test client with CSRF token),
-`quick_install` (short installation timings), autouse `no_link_status` / `no_update_nsteps` (no device read during an installation unless a test sets one), `updating` (the update command "installs" the served
+`quick_install` (short installation timings), autouse `no_link_status` / `no_update_nsteps` (no device read during an installation unless a test sets one), autouse `no_device_pins` (no device certificate pin before or after a test), `updating` (the update command "installs" the served
 version on the fake device; `accept` = False ignores it).
 
 # UI checks (`qa/`, Playwright against `demo.py`)

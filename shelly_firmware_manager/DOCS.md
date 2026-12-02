@@ -30,6 +30,8 @@ Assistant). Version history: `CHANGELOG.md` (Changelog tab).
 - [FAQ](#faq)
 - [Known limitations](#known-limitations)
 - [Certificate pinning](#certificate-pinning)
+  - [Shelly servers](#shelly-servers)
+  - [Shellys reached over HTTPS](#shellys-reached-over-https)
 - [Privacy and network connections](#privacy-and-network-connections)
 - [Security](#security)
 - [Upgrading from older versions](#upgrading-from-older-versions)
@@ -254,8 +256,9 @@ leaves every schedule (a schedule without devices is switched off).
 explain the common causes (battery device asleep, another network than Home Assistant,
 an outdated address in Home Assistant, a router that blocks pings or isolates Wi-Fi
 clients, see [FAQ](#faq)). **Try again** asks Home Assistant for the
-address and tests the port and the answer of the device, with the times. It changes
-nothing and starts no check; the status stays until the next check.
+address and tests the port of the device (443 for a Shelly reached over HTTPS) and its
+answer, with the times. It changes nothing and starts no check; the status stays until
+the next check.
 
 **Details for a bug ticket** (bottom left in the device details) shows a text for a bug
 report or a forum question: app and Home Assistant version, model, firmware, status,
@@ -1173,9 +1176,8 @@ in the firmware store and **Allow downgrades** is switched on (see
 - HTTPS is used on port 443 only, like the Home Assistant Shelly integration does. An
   HTTPS address with another port in the Shelly integration counts as no usable address.
 - A Shelly reached over HTTPS still downloads its firmware from the app's download
-  server, which serves plain HTTP only, like every other Shelly. Installations on such Shellys are
-  meant to work this way; whether a Shelly with Enhanced Security accepts the plain HTTP
-  download has not been verified on a real device yet.
+  server, which serves plain HTTP only, like every other Shelly. This was tested on a
+  real device with Enhanced Security switched on.
 - Shelly's server interfaces are not officially guaranteed; a change on their side can
   break checks until the app is updated.
 
@@ -1357,7 +1359,7 @@ What changes when you update from an older version:
 
 - **From 3.13.3 or older:** a Shelly that only accepts HTTPS showed an error. The first
   check after the update switches it to HTTPS; then trust its certificate once (see
-  [Certificate pinning](#shellys-reached-over-https)). Gen1 passwords stored before keep
+  [Shellys reached over HTTPS](#shellys-reached-over-https)). Gen1 passwords stored before keep
   the user name `admin`.
 - **From 3.11.1 or older:** the options move from the **Configuration** tab of the app
   page into the app. At the first start the app takes over the values saved there, stores

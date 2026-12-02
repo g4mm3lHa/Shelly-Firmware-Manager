@@ -794,11 +794,11 @@ class ManagerCore:
         self.unknown_files: dict[str, int] = {}
         # Shellys of other integrations (Bluetooth, Zigbee, Matter, MQTT) and BLU devices
         # behind a Shelly gateway: read-only list for the UI, taken from the registry at
-        # every check (see Checks._other_shellys); persisted
+        # every check (see manager_checks.other_shellys); persisted
         self.others: list[dict[str, Any]] = []
         # Shellys Home Assistant knows but the app does not list, with the reason:
         # {"listed": n, "missing": [{"name", "model", "reason"}]} (MISSING_*), taken
-        # at every full check (see Checks._missing_shellys); persisted
+        # at every full check (see Checks._update_listing); persisted
         self.listing: dict[str, Any] = {"listed": 0, "missing": []}
         self._state_file_valid = False  # state.json holds a state this run read or wrote
         # Gen1 store entries of a state written by 3.8.0 or older are marked as imported
