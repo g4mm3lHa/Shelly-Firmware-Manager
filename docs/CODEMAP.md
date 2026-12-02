@@ -32,7 +32,7 @@ both servers in parallel (cancels checks/installations, saves the state), exit 0
 - `manager_transfer.py` (3): upload, store export/import, transfers in parts → `test_firmware_store.py`, `test_store_transfer.py`
 - `manager_devices.py` (4): device settings, passwords → `test_device_settings.py`
 - `manager_backups.py` (5): backups of device settings: store, restore, download, import → `test_backups.py`
-- `manager_checks.py` (6): full and single checks, offers → `test_check.py`, `test_offers.py`
+- `manager_checks.py` (6): full and single checks, offers, device certificates (trust, Back to HTTP) → `test_check.py`, `test_offers.py`, `test_https_off.py`
 - `manager_installs.py` (7): installation, OTA, verification → `test_install.py`
 - `manager_schedules.py` (8): scheduled installations, schedules and their runs → `test_timetable.py`
 - `manager.py` (9): `Manager`, `public_state` → `test_web.py`

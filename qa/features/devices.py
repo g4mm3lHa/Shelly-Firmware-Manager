@@ -994,7 +994,7 @@ def _https_off(c):
 
 def _certificates(c):
     """Shellys reached over HTTPS (demo: Boiler and Basement not trusted yet, Wallbox meter changed,
-    Pool pump with HTTPS switched off): pill variant C (lock, yellow / red, pulsing ring, none under
+    Pool pump with HTTPS switched off): pill (lock, yellow / red, pulsing ring, none under
     reduced motion, not clipped), no Install, the tooltip, the hint line and "Trust n certificates?",
     the dialogs "Trust this certificate?" (tick optional), "Certificate changed" and "Back to HTTP?"
     (tick required), the red line of HTTPS switched off, the row "Certificate" and the head pill of
