@@ -124,11 +124,12 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   no "Check queued" pill. Tooltip of the "Asleep" pill (2026-11-19): only the wake-up
   hint and "Last contact: <date>" (last successful check, date as elsewhere).
 - Gen1 firmware column: version only.
-- Gen2+ firmware column (2026-12-02): a build suffix that starts with a letter is cut
+- Gen2+ firmware column (approved 2026-12-02): a build suffix that starts with a letter is cut
   ("1.8.99-rgbcctbulbg3prod4" → "1.8.99"); a pre-release marker stays ("1.5.0-beta1",
   "1.5.0-rc1-x" → "1.5.0-rc1"); other texts stay unchanged. Installed and available version,
   table and phone tile; when a version was cut, the line has the tooltip "Installed: … ·
-  Available: …" with the full strings like Gen1. The device details keep the full strings.
+  Available: …" with the full strings like Gen1. The held version of the hold note is cut the
+  same way (its tooltip names it in full). The device details keep the full strings.
 - Phone tiles: "Ignored" label wrap and truncated names accepted.
 
 ## Action icons
