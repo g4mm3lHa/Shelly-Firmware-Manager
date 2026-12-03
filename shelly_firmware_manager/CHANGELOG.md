@@ -2,10 +2,8 @@
 
 ## 3.14.2
 
-Release candidate. Channels of multi-channel Shellys no longer show up as devices with
+Released 2026-12-02. Channels of multi-channel Shellys no longer show up as devices with
 an address error.
-
-Changes in rc1
 
 Fixed
 - Devices: child devices of Home Assistant (channels of multi-channel Shellys) are no
