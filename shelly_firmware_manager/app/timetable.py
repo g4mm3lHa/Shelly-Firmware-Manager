@@ -4,8 +4,8 @@ and the next run (pure functions; the manager runs them, see manager_schedules).
 A schedule does one action on a set of Shellys at a local clock time of Home Assistant
 (time zone as in schedule.py). Stored in state.json as a list of objects:
 
-    {"id", "name", "on", "action", "pause", "time", "repeat", "devices",
-     "anchor", "next", "last"}
+    {"id", "name", "on", "action", "pause", "backup_type", "time", "repeat", "devices",
+     "anchor", "next", "last"[, "paused"]}
 
 - action: one of ACTIONS (one action per schedule); pause: seconds between two device
   restarts (restart only, 0 = all at once).
@@ -19,7 +19,11 @@ A schedule does one action on a set of Shellys at a local clock time of Home Ass
   last run {"at", "severity", "text"} with "counts" {done, total, unchanged, unreachable,
   refused, left} of a run, or severity "missed" with the "reason" for a run the app missed.
 - action "backup" stores the settings of each device as a backup – only of devices whose
-  settings changed since their newest backup (counts "unchanged" otherwise).
+  settings changed since their newest backup (counts "unchanged" otherwise). backup_type
+  (backup only, else None): "app" (missing in older entries) or "native" – a device backup
+  of every device at every run (it restarts; no "unchanged"), see manager_backups.
+- paused (only while set): set by the app when it switched a schedule off by itself
+  ("keys": device backups while their keys are not stored); dropped when it is saved again.
 
 DST as for the check schedule: a clock time inside a spring-forward gap runs at the first
 valid instant after the gap, a repeated autumn time at its first occurrence.
@@ -42,6 +46,8 @@ ACTIONS = {
     "ble_off": "Bluetooth off",
     "backup": "Backup",
 }
+# Backup type of the action "backup" -> label in the log ("app" first: the default)
+BACKUP_TYPES = {"app": "App backup", "native": "Device backup (native)"}
 # Device setting written by the cloud and Bluetooth actions: action -> (setting, value)
 SETTING_ACTIONS = {
     "cloud_on": ("cloud", True),
@@ -115,11 +121,15 @@ def validate(data: object, known_devices: set[str] | None) -> dict[str, Any]:
     pause = data.get("pause", PAUSE_DEFAULT_S)
     if isinstance(pause, bool) or not isinstance(pause, int) or not 0 <= pause <= PAUSE_MAX_S:
         raise ValueError(f"Pause between devices: whole number of seconds between 0 and {PAUSE_MAX_S}")
+    backup_type = data.get("backup_type") or "app"
+    if action == "backup" and (not isinstance(backup_type, str) or backup_type not in BACKUP_TYPES):
+        raise ValueError("Backup type: unknown")
     return {
         "name": name,
         "on": on,
         "action": action,
         "pause": pause if action == "restart" else None,
+        "backup_type": backup_type if action == "backup" else None,
         "time": clock,
         "repeat": _repeat(data.get("repeat")),
         "devices": _devices(data.get("devices"), known_devices),
@@ -217,7 +227,8 @@ def check_stored(item: object) -> dict[str, Any]:
         raise ValueError("next: time expected")
     if last is not None and not (isinstance(last, dict) and (last.get("at") is None or _epoch(last.get("at")))):
         raise ValueError("last: object expected")
-    return {"id": item["id"], **clean, "anchor": anchor, "next": upcoming, "last": last}
+    paused = {"paused": "keys"} if item.get("paused") == "keys" and not clean["on"] else {}
+    return {"id": item["id"], **clean, "anchor": anchor, "next": upcoming, "last": last, **paused}
 
 
 def check_plan(plan: object) -> bool:
@@ -293,6 +304,9 @@ def changes(old: dict[str, Any], new: dict[str, Any], names: dict[str, str]) -> 
         found.append(f"Action: {ACTIONS.get(old.get('action') or '', '–')} → {ACTIONS[new['action']]}")
     if old.get("pause") != new["pause"] and new["action"] == "restart":
         found.append(f"Pause: {old.get('pause')} s → {new['pause']} s")
+    if new["action"] == "backup" and (old.get("backup_type") or "app") != new["backup_type"]:
+        before = BACKUP_TYPES.get(old.get("backup_type") or "app", "–")
+        found.append(f"Backup type: {before} → {BACKUP_TYPES[new['backup_type']]}")
     if old.get("time") != new["time"] or old.get("repeat") != new["repeat"]:
         found.append(f"Repeat: {repeat_text(old)} → {repeat_text(new)}")
     if old.get("devices") != new["devices"]:

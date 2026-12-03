@@ -42,7 +42,8 @@ logging.basicConfig(level=logging.INFO, format="%(message)s")
 
 data = Path(tempfile.mkdtemp())
 for name, value in {"STATE_FILE": data / "state.json", "FW_DIR": data / "fw", "CREDENTIALS_FILE": data / "c.json",
-                    "CHANGELOG_FILE": data / "cl.json", "EVENTS_FILE": data / "ev.json",
+                    "BACKUP_KEYS_FILE": data / "bk.json", "CHANGELOG_FILE": data / "cl.json", "EVENTS_FILE": data / "ev.json",
+                    "DEFAULT_CONFIG_PASSWORDS_FILE": data / "dcp.json",
                     "BACKUP_DIR": data / "backups", "SETTINGS_FILE": data / "settings.json"}.items():
     setattr(data_paths, name, value)
 

@@ -11,9 +11,32 @@ as the UI change). Read when you change the Settings tab, the firmware store dia
   "Firmware store" with export/import, Max. import size), Backups (3.11.0, F16: "Back up
   before every installation", on; "Keep backups per device", 10, 1–50, with the note how
   many backups are stored; the firmware store hint, the export dialog and the import
-  summary name the backups as part of the export), Logs, Advanced (Max.
+  summary name the backups as part of the export; 3.15.0, PLAN.md decisions 4-5: "Store keys
+  of device backups", off, and "Devices backed up at the same time (device backups)", 1,
+  1–5, both without a restart; PLAN.md points 12 and 15: "Manage default configurations", off, and
+  "Store passwords of default configurations", off, greyed out while the first is off, both
+  without a restart), Logs, Advanced (Max.
   parallel installations, Resolve host names, Pinned certificates; 3.8.0, mockup
   `3.8.0-hostname` B). Option labels with "Max." in front. Units in texts always "MB".
+- **Store keys of device backups (3.15.0, PLAN.md decision 5):** ticking it opens "Store keys of
+  device backups?" (what it changes, yellow box: whoever reads the app data can decrypt the
+  keys; only new backups are covered; Cancel / blue "Store keys"); unticking opens "Stop storing
+  keys?" (stored keys are deleted on save, red box: schedules of device backups are paused,
+  "Show key" disappears; Cancel / red "Delete keys"). Cancel restores the tick; the change
+  applies with "Save settings".
+- **Default configurations (3.15.0, PLAN.md points 12, 13a, 15, mockups `3.15.0-native-backup/7`, `11`):**
+  ticking "Manage default configurations" opens "Manage default configurations?" (what the
+  Devices tab offers, yellow box: the setup incl. Wi-Fi access data stays on the Shelly after a
+  factory reset, own password, without it only holding the device button for 30 seconds
+  removes it; tick "Also store these passwords in this app (encrypted, like the device
+  passwords)" – sets "Store passwords of default configurations"; hint that this setting can be
+  changed any time; Cancel / blue "Turn on"). Unticking it unticks and greys out "Store
+  passwords …"; while passwords are stored (saved value) it opens "Stop managing default
+  configurations?" (stored passwords are deleted on save, red box; Cancel / red "Delete
+  passwords"). Unticking "Store passwords …" while passwords are stored opens "Stop storing
+  passwords?" (same buttons); ticking it needs no popup. Cancel restores the ticks, and so does
+  ticking "Manage …" again before the save (back to its saved value: "Store passwords …" gets its
+  earlier tick back); the change applies with "Save settings".
 - **Base colour (live test 3.13.0-rc2, finding D; mockup `3.13.0-grundfarbe` variant B, approved
   2026-11-26):** card "Display", row "Base colour" below "Language", with the i-icon help
   "Colour of the surfaces, buttons and links of this app. Default: neutral grey surfaces;

@@ -1,5 +1,44 @@
 # Changelog
 
+## 3.15.0
+
+Release candidate. Shellys with firmware 2.2.1 or newer make complete device backups and
+keep a default configuration; the Action column shows the icons you choose.
+
+Changes in rc1
+
+Added
+- Device backups (native): Shellys with firmware 2.2.1 or newer back up themselves
+  completely (also cloud, Bluetooth, Matter, counters); the device restarts once.
+- "Back up now", a single device and schedules choose the backup type; a Shelly that
+  cannot make a device backup gets an app backup instead (yellow line in the result).
+- The key of a device backup is shown once with copy buttons and "Copy all"; the dialog
+  closes only after you confirm that you saved the key(s).
+- Option "Store keys of device backups" (off): keys kept encrypted, "Show key", device
+  backups in schedules; switching it off deletes the keys and pauses those schedules.
+- Option "Devices backed up at the same time (device backups)": 1 to 5, default 1.
+- Restore of a device backup with check list, key and a required confirmation (the
+  file system is replaced), also to another listed Shelly of the same model.
+- Download of a device backup as the Shelly's own ZIP file, encrypted with its key.
+- Default configuration (option "Manage default configurations", off): a dialog saves
+  the setup on the Shelly (`Sys.CreateDefaultConfig`); a factory reset restores it.
+- Default configuration: replace or remove it with its password; option "Store passwords
+  of default configurations" (off) keeps them encrypted and uses them automatically.
+- Devices: yellow mark "Default config" next to the status and a row in the device
+  details when a Shelly keeps a default configuration.
+- Devices (desktop): the icon in the head of the Action column chooses and orders its
+  icons; device menu entries such as Check for updates or Backups can be added.
+
+Fixed
+- Devices: a single check of a device that vanished before it started (e.g. a channel
+  row) no longer stays "running" and blocks "Check all" until the app restarts.
+
+Security
+- Device backups are always requested encrypted; an unencrypted one is discarded and
+  never stored, offered or restored.
+- Keys of device backups reach the browser only once or on "Show key" (not cached),
+  never log or state; stored keys and default-configuration passwords are sealed.
+
 ## 3.14.2
 
 Released 2026-12-02. Channels of multi-channel Shellys no longer show up as devices with

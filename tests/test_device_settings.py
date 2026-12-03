@@ -1208,8 +1208,10 @@ async def test_access_point_open_refused_after_a_password(client, mgr, net, monk
     readable text is raised, logged in full and answered with 409; a refused password form
     gets the -103 text; sign-in errors, other refusals and a form sent together with other
     settings keep their kind and text; nothing is read back after a refusal."""
-    await mgr.scan()
-    refusal: list[Exception] = [ShellyError("Device reports: Invalid argument (code -103)")]
+    await mgr.scan()  # the device's refusal comes as shelly.DeviceError (see shelly._rpc)
+    refusal: list[Exception] = [
+        shelly.DeviceError("Device reports: Invalid argument (code -103)", -103, "Invalid argument")
+    ]
     reads = []
 
     async def write(*_args, **_kwargs):
@@ -1231,33 +1233,33 @@ async def test_access_point_open_refused_after_a_password(client, mgr, net, monk
     assert entry["error"] == AP_OPEN_REFUSED.format("Invalid argument (code -103)")
     # A long device message stays in the log entry in full
     long_answer = "x" * 160 + " (code -109)"
-    refusal[0] = ShellyError(f"Device reports: {long_answer}")
+    refusal[0] = shelly.DeviceError(f"Device reports: {long_answer}", -109, "x" * 160)
     with pytest.raises(ShellyError):
         await mgr.change_settings(A, open_form, "u")
     assert mgr.events.entries[-1]["error"] == AP_OPEN_REFUSED.format(long_answer)
     # Without a message the device answer is the bare code
-    refusal[0] = ShellyError("Device reports: code -103")
+    refusal[0] = shelly.DeviceError("Device reports: code -103", -103, "")
     with pytest.raises(ShellyError, match=re.escape(AP_OPEN_REFUSED.format("code -103"))):
         await mgr.change_settings(A, open_form, "u")
     # A refused password form: the -103 text
-    refusal[0] = ShellyError("Device reports: Invalid argument (code -103)")
+    refusal[0] = shelly.DeviceError("Device reports: Invalid argument (code -103)", -103, "Invalid argument")
     password_form = {"ap_config": {"enable": True, "security": "password", "password": "secret 12"}}
     with pytest.raises(ShellyError, match=re.escape(AP_INVALID.format("Invalid argument (code -103)"))):
         await mgr.change_settings(A, password_form, "u")
     # A sign-in error and another code of a password form pass unchanged
     for form, error in ((open_form, shelly.AuthError("The Shelly rejected the password")),
-                        (password_form, ShellyError("Device reports: x (code -113)"))):
+                        (password_form, shelly.DeviceError("Device reports: x (code -113)", -113, "x"))):
         refusal[0] = error
         with pytest.raises(ShellyError) as err:
             await mgr.change_settings(A, form, "u")
         assert err.value is error and mgr.events.entries[-1]["error"] == str(error)
     # With another setting in the same request the refusal may belong to that call: its text stays
-    refusal[0] = ShellyError("Device reports: Invalid argument (code -103)")
+    refusal[0] = shelly.DeviceError("Device reports: Invalid argument (code -103)", -103, "Invalid argument")
     with pytest.raises(ShellyError) as err:
         await mgr.change_settings(A, {"name": "Garden", **open_form}, "u")
     assert err.value is refusal[0] and mgr.events.entries[-1]["error"] == str(refusal[0])
     assert reads == []
     # The UI answer: 409 with the readable text
-    refusal[0] = ShellyError("Device reports: Invalid argument (code -103)")
+    refusal[0] = shelly.DeviceError("Device reports: Invalid argument (code -103)", -103, "Invalid argument")
     r = await client.post(f"/api/devices/{A}/settings", json=open_form, headers={"X-CSRF-Token": client.csrf})
     assert r.status == 409 and AP_OPEN_REFUSED.format("Invalid argument (code -103)") in await r.text()

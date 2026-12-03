@@ -11,6 +11,7 @@ import {confirmLeave, IMPORT_OWN, importDialog, renderSettings, resetBaseColor, 
 import "./install.js";
 import {renderSchedules} from "./schedules.js";
 import {renderBackups} from "./backups.js";
+import {showDefaultConfigResult} from "./default-config.js";
 import "./device-settings.js";
 
 // ---------------------------------------------------------------- Rendering, tabs & polling
@@ -33,6 +34,7 @@ export function render(force) {
   setTip($("scan"), blockerText(s.scan_blocker, null, s));
   if (s.first_start_open) askFirstStart();
   else if (loadLocal("firstStartAsked")) saveLocal("firstStartAsked", null);   // answered: a reinstallation asks again
+  if (!s.first_start_open) showDefaultConfigResult(s);
   const key = JSON.stringify([ui.view, mobileQuery.matches, s,
     ui.view === "firmware" ? ui.firmware : ui.view === "logs" ? [ui.logs, ui.logsUnreadFrom] : ui.view === "backups" ? ui.backups : null]);
   if (!force && key === ui.rendered) return;
@@ -174,10 +176,10 @@ const POLL_IDLE_MS = 30000, POLL_BUSY_MS = 3000;
 // long after it, so the Devices, Schedules and Logs tabs show it at once
 const DUE_DELAY_MS = 2000;
 let duePolled = 0;   // time of the last job the page refreshed for (epoch s)
-/** Something runs: a check, an installation, a schedule run, a backup run, a restore or
- *  another device activity. */
+/** Something runs: a check, an installation, a schedule run, a backup run, a restore, a
+ *  default configuration being set or another device activity. */
 const isActive = s => !!(s && (s.busy || s.progress || s.schedule_running || (s.backup_job && !s.backup_job.finished) ||
-  (s.restore && !s.restore.finished) || s.devices.some(d => d.installing || d.activity)));
+  (s.restore && !s.restore.finished) || (s.default_config_job && !s.default_config_job.finished) || s.devices.some(d => d.installing || d.activity)));
 /** Time of the next schedule run or scheduled installation the page has not refreshed
  *  for yet (epoch s; Infinity: none). */
 function nextDue(s) {

@@ -29,6 +29,7 @@ INT_RANGES = {
     "import_max_mb": (1, 2048),
     "offer_after_days": (0, 60),
     "backup_keep": (1, 50),
+    "backup_native_parallel": (1, 5),
 }
 BOOLS = (
     "restrict_downloads_to_devices",
@@ -38,6 +39,9 @@ BOOLS = (
     "resolve_host_names",
     "keep_installed",
     "backup_before_install",
+    "backup_keys_store",
+    "default_config_manage",
+    "default_config_passwords_store",
 )
 # Options with a fixed list of values; the first value is the default
 CHOICES = {
@@ -45,9 +49,20 @@ CHOICES = {
     # of the Home Assistant theme with neutral surfaces, a colour replaces the primary colour
     "base_color": ("default", "blue", "teal", "green", "violet", "orange"),
 }
-# Options that apply without a restart of the app: the page reads them on every load. A save
-# that changes only these stores them and keeps the app running.
-NO_RESTART = frozenset({"base_color"})
+# Options that apply without a restart of the app: the page reads them on every load, the
+# manager reads the backup options when it uses them (switching the key storage off deletes
+# the stored keys at once, see Backups.options_saved). A save that changes only these stores
+# them and keeps the app running. Switching off the password storage of default configurations
+# (or their management) deletes the stored passwords at once as well.
+NO_RESTART = frozenset(
+    {
+        "base_color",
+        "backup_keys_store",
+        "backup_native_parallel",
+        "default_config_manage",
+        "default_config_passwords_store",
+    }
+)
 DEFAULTS = {
     "check_interval_days": 7,
     "check_time": "02:45",
@@ -60,6 +75,12 @@ DEFAULTS = {
     "offer_after_days": 0,
     "backup_before_install": True,
     "backup_keep": 10,
+    # Device backups (native): keys not stored (shown once), one device restarted at a time
+    "backup_keys_store": False,
+    "backup_native_parallel": 1,
+    # Default configurations: not managed (only shown), their passwords not stored
+    "default_config_manage": False,
+    "default_config_passwords_store": False,
     "restrict_downloads_to_devices": True,
     "max_parallel_installs": 5,
     **{key: values[0] for key, values in CHOICES.items()},

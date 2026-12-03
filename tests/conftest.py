@@ -183,6 +183,8 @@ def net(monkeypatch, tmp_path):
         "STATE_FILE": data / "state.json",
         "FW_DIR": data / "firmware",
         "CREDENTIALS_FILE": data / "credentials.json",
+        "BACKUP_KEYS_FILE": data / "backup_keys.json",
+        "DEFAULT_CONFIG_PASSWORDS_FILE": data / "default_config_passwords.json",
         "CHANGELOG_FILE": data / "changelog.json",
         "EVENTS_FILE": data / "events.json",
         "BACKUP_DIR": data / "backups",

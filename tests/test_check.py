@@ -938,6 +938,18 @@ async def test_single_check_of_a_stale_child_device_drops_it_silently(mgr, net):
     assert len(mgr.events.entries) == logged
 
 
+async def test_reserved_check_of_a_device_removed_before_start_is_released(mgr):
+    """Single-device check reserved, then the device vanishes before the task starts (a running
+    check dropped it as a sub-device): the reservation is released, the full check is not blocked."""
+    mgr.devices["c1"] = {"name": "c1", "status": manager_core.STATUS_ERROR}
+    mgr.reserve_check("device", "c1")
+    mgr.devices.pop("c1")
+    with pytest.raises(KeyError):
+        await mgr.check_device("c1")
+    assert "c1" not in mgr.device_checks and "c1" not in mgr.activity
+    assert mgr.scan_blocker() is None
+
+
 async def test_full_check_skips_child_devices(mgr, net):
     """Full check with child devices of a listed Shelly: they are neither checked nor
     counted, cause no error and are no other Shelly; stale entries of them vanish."""
@@ -986,10 +998,12 @@ async def test_full_check_keeps_removed_devices_and_only_tests_them(mgr, net):
 
 
 async def test_removed_device_added_again_keeps_its_data(mgr, net):
-    """Added to Home Assistant again, the Shelly gets a new device ID: the stored entry
-    and the stored password move to it when the MAC address matches."""
+    """Added to Home Assistant again, the Shelly gets a new device ID: the stored entry,
+    the stored password and the stored password of its default configuration (sealed
+    again under the new ID) move to it when the MAC address matches."""
     await mgr.scan()
     mgr.credentials.entries[C] = {"gen": 2, "realm": "shelly-c", "ha1": "0" * 64}
+    mgr.default_config_passwords.store(C, "Def-pass 1")
     mgr.devices[C]["last_update"] = 123
     net.removed.add(C)
     new = "0" * 31 + "d"  # removed and added again between two checks
@@ -1001,6 +1015,11 @@ async def test_removed_device_added_again_keeps_its_data(mgr, net):
     dev = mgr.devices[new]
     assert dev["last_update"] == 123 and "removed" not in dev and dev["status"] == manager_core.STATUS_READY
     assert C not in mgr.credentials.entries and mgr.credentials.entries[new]["realm"] == "shelly-c"
+    assert not mgr.default_config_passwords.has(C) and mgr.default_config_passwords.get(new) == "Def-pass 1"
+    mgr.default_config_passwords.store(C, "Def-pass 2")  # an ID no longer listed (left over)
+    mgr.options.update(default_config_manage=True, default_config_passwords_store=True)
+    await mgr.start_timetable()
+    assert not mgr.default_config_passwords.has(C) and mgr.default_config_passwords.has(new)
 
 
 def schedule_data(**fields):
@@ -1059,7 +1078,8 @@ async def test_both_listed_entries_of_one_shelly_become_one(mgr, net, caplog):
 
 
 async def test_duplicate_entries_keep_their_own_password_and_wait_for_running_work(mgr, net):
-    """The kept entry keeps its own password (the other one is dropped); a duplicate a check,
+    """The kept entry keeps its own password and that of its default configuration (the
+    other one's are dropped); a duplicate a check,
     installation or reload runs on stays listed until a later check; entries without a
     MAC address are never merged."""
     second = "0" * 31 + "e"
@@ -1068,6 +1088,8 @@ async def test_duplicate_entries_keep_their_own_password_and_wait_for_running_wo
     mgr.devices[second] = {"name": "Garage", "mac": "AABBCC00000C", "last_success": 200}
     mgr.credentials.entries[C] = {"gen": 2, "realm": "own", "ha1": "1" * 64}
     mgr.credentials.entries[second] = {"gen": 2, "realm": "other", "ha1": "2" * 64}
+    mgr.default_config_passwords.store(C, "Def-own 1")
+    mgr.default_config_passwords.store(second, "Def-other 2")
     mgr.reloading.add(second)
     await mgr.scan()
     assert C in mgr.devices and second in mgr.devices and "removed" not in mgr.devices[second]
@@ -1075,6 +1097,7 @@ async def test_duplicate_entries_keep_their_own_password_and_wait_for_running_wo
     await mgr.scan()
     assert second not in mgr.devices and mgr.credentials.entries[C]["realm"] == "own"
     assert second not in mgr.credentials.entries
+    assert mgr.default_config_passwords.get(C) == "Def-own 1" and not mgr.default_config_passwords.has(second)
     third = "0" * 31 + "f"
     net.extra_registry.append({"id": third, "name": "No MAC", "identifiers": [["shelly", third]],
                                "configuration_url": "http://192.168.1.12/", "connections": []})

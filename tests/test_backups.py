@@ -1541,8 +1541,8 @@ async def test_comparison_skipped_when_a_new_installation_starts(net, shellys, m
     mgr = manager_with(net, shellys, backup_before_install=True)
     read = mgr._read_backup
 
-    async def read_then_install(device_id, dev):
-        result = await read(device_id, dev)
+    async def read_then_install(device_id, dev, *args):
+        result = await read(device_id, dev, *args)
         mgr.installing.add(device_id)  # the user starts the next installation meanwhile
         return result
 

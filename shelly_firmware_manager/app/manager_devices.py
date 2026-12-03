@@ -328,11 +328,11 @@ class DeviceSettings(Transfers):
         if err is no such refusal or keeps its text. Only a change of the access point form
         alone is read this way: with other settings in the same request (possible through the
         API only) the refusal may belong to another call, so it keeps its text. Only the
-        device's own refusal (a plain ShellyError of the RPC answer) is rewritten; a password,
+        device's own refusal (shelly.DeviceError of the RPC answer, or a plain ShellyError) is rewritten; a password,
         sign-in or HTTPS error keeps its kind and text. dev is not read again after a failed
         write, so its ap_config is the state read just before the dialog opened: open False
         means the access point had a password."""
-        if set(clean) != {"ap_config"} or type(err) is not ShellyError:
+        if set(clean) != {"ap_config"} or type(err) not in (ShellyError, shelly.DeviceError):
             return ""
         text = str(err)
         readable = shelly.ap_refusal(

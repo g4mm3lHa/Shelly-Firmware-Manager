@@ -46,7 +46,7 @@ import schedule
 import timetable
 from backup_store import BackupStore
 from changelog import Changelogs
-from credentials import Credentials
+from credentials import BackupKeys, Credentials, DefaultConfigPasswords
 from events import EventLog
 from shelly import (
     AuthError,
@@ -825,6 +825,16 @@ class ManagerCore:
         # dialogs of the UI (memory only, see manager_backups)
         self.backup_job: dict[str, Any] | None = None
         self.restore_job: dict[str, Any] | None = None
+        # Keys of the device backups of the last run that are not stored: memory only, handed
+        # out once (Backups.take_run_keys); the key of a running restore of a device backup
+        self._run_keys: list[dict[str, str]] = []
+        self._restore_key: str | None = None
+        # Setting a default configuration (one device at a time) for its dialog: device, step,
+        # result (memory only, never the password); the password of the running one
+        self.default_config_job: dict[str, Any] | None = None
+        self._default_password: str | None = None
+        self._default_typed = False  # the password of the running one was typed (stored after success)
+        self._default_removing: set[str] = set()  # devices whose default configuration is being removed
         self._backup_download = Pending()  # prepared download of one backup
         self._backup_import = Pending()  # staged backup file of an import
         # (firmware ID, version) -> running provide task (single flight)
@@ -898,6 +908,13 @@ class ManagerCore:
         self.changelogs = Changelogs(data_paths.CHANGELOG_FILE)
         self.events = EventLog(data_paths.EVENTS_FILE, options["log_retention_days"], options["log_entry_limit"])
         self.backups = BackupStore(data_paths.BACKUP_DIR)
+        # Keys of device backups while the option "Store keys of device backups" is on
+        # (encrypted with the key of the backup store, see credentials.BackupKeys)
+        self.backup_keys = BackupKeys(data_paths.BACKUP_KEYS_FILE, lambda: self.backups.key)
+        # Passwords of default configurations while their storage is on (the same way)
+        self.default_config_passwords = DefaultConfigPasswords(
+            data_paths.DEFAULT_CONFIG_PASSWORDS_FILE, lambda: self.backups.key
+        )
         self._load()
         self._rebuild_pins()
         self.schedule, changed = schedule.configure(
@@ -1478,6 +1495,7 @@ class ManagerCore:
         log.info("App options changed by %s (%s)%s", user, ", ".join(changed), " – restarting" if restart else "")
         self.events.add("options", changes=diff, user=user)
         self.options = new
+        self.options_saved(changed, user or "unknown")
         served = self.last_download is not None or any("served_ok" in d for d in self.devices.values())
         if {"download_base_url", "host_port"} & set(changed) and (self.connection_test is not None or served):
             # A test result or a recorded download never outlives a changed address or host port
@@ -1487,6 +1505,12 @@ class ManagerCore:
                 dev.pop("served_ok", None)
             self.save()
         return changed
+
+    def options_saved(self, changed: list[str], user: str) -> None:
+        """Saved options that need more than their new value (applied without a restart):
+        the layers above extend it (switching the key storage of device backups off deletes
+        the stored keys and pauses the schedules of device backups; switching the password
+        storage of default configurations off deletes the stored passwords)."""
 
     @property
     def download_base_issue(self) -> str | None:

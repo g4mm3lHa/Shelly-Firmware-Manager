@@ -212,6 +212,18 @@ class UnsupportedError(ShellyError):
     """The device does not provide the requested method/endpoint (not an outage)."""
 
 
+class DeviceError(ShellyError):
+    """A Gen2+ device answered an RPC call with an error object: its text (device_error)
+    as the message, its numeric code (None if it sent none) for the callers that tell
+    errors apart by it, and the device's own message (cleaned like plain)."""
+
+    def __init__(self, text: str, code: int | None, detail: str) -> None:
+        """Error with its text, the device's code and the device's message."""
+        super().__init__(text)
+        self.code = code
+        self.detail = detail
+
+
 class OtaError(ShellyError):
     """The device reported a failed update (Gen2+ event ota_error)."""
 
@@ -529,14 +541,17 @@ async def _rpc(
     params: dict[str, Any] | None = None,
     auth: DeviceAuth | None = None,
 ) -> dict[str, Any]:
-    """Gen2+ JSON-RPC call; device errors become a ShellyError with the device's message."""
+    """Gen2+ JSON-RPC call; device errors become a DeviceError (a ShellyError) with the device's message and code."""
     body = {"id": 1, "method": method, "params": params or {}}
     status, result = await _call(session, origin, "/rpc", auth, body=body)
     if isinstance(result, dict) and result.get("error"):  # also sent with HTTP errors
         error = result["error"]
         if isinstance(error, dict) and error.get("code") == 404:  # "No handler for <method>"
             raise UnsupportedError(f"Not supported by this device ({clip(method, 40)})")
-        raise ShellyError(f"Device reports: {device_error(error)}")
+        code = error.get("code") if isinstance(error, dict) else None
+        detail = plain(error.get("message"), 160) if isinstance(error, dict) else plain(error)
+        number = code if isinstance(code, int) and not isinstance(code, bool) else None
+        raise DeviceError(f"Device reports: {device_error(error)}", number, detail)
     if status >= 400:
         raise ShellyError(f"Shelly rejected the request (HTTP {status})")
     if not isinstance(result, dict):

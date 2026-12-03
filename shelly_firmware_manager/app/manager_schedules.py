@@ -36,6 +36,12 @@ changed since their newest backup and tries battery devices too – one that is 
 counted on its own, not failed ("3 stored · 17 unchanged · 1 asleep · 1 not backed up").
 A missed run is only logged; a run cut off by the app stop is logged as interrupted.
 
+Backup type "native" (device backups, see manager_backups): only while the keys of device
+backups are stored – a run shows no key to anyone. Every device makes a device backup at
+every run (it restarts once; nothing is skipped as unchanged), one that cannot gets an
+app backup instead. Switching the key storage off pauses these schedules (switched off,
+"paused": "keys" until saved again); so does the start of the app while it is off.
+
 A device removed from the list ("Remove from list") is struck from the schedules that
 name it (logged as a change; a schedule left without devices is switched off), a device
 back in Home Assistant with a new ID is renamed in them.
@@ -49,7 +55,7 @@ from typing import Any
 import aiohttp
 import timetable
 from events import worst
-from manager_backups import BACKUP_PARALLEL, RESULT_STORED
+from manager_backups import APP_USER, BACKUP_PARALLEL, NO_KEYS_TEXT, RESULT_STORED
 from manager_core import (
     BLOCK_BACKUP_RUN,
     BLOCK_CHECKING,
@@ -118,7 +124,8 @@ class Schedules(Installs):
         """At the start: a beta version provided while beta firmware is switched off now
         is withdrawn (the device shows "Not checked" until its next check; a scheduled
         installation of it lapses). Also completes the timetable fields of every
-        schedule (next run) and strikes device IDs no longer listed from the schedules."""
+        schedule (next run) and strikes device IDs no longer listed from the schedules
+        (and deletes the stored default-configuration passwords of such IDs)."""
         if not self.beta_firmware:
             for device_id, dev in self.devices.items():
                 if dev.get("beta") and (dev.get("status") in PENDING or dev.get("file")):
@@ -129,7 +136,50 @@ class Schedules(Installs):
         for item in self.schedules:
             if item.get("on") and not isinstance(item.get("next"), (int, float)):
                 item["next"] = timetable.next_run(item, now, self.tz)
+        if not self.keys_stored:  # switched off while the app did not run (settings file)
+            self._drop_keys(APP_USER)
+            self._pause_native(APP_USER)
+        if not self.default_config_passwords_kept:  # the same for the passwords of default configurations
+            self._drop_default_passwords(APP_USER)
+        else:  # a password of a device no longer listed has nothing left to serve
+            for device_id in [k for k in self.default_config_passwords.entries if k not in self.devices]:
+                self._forget_default_password(device_id)
         self.save()
+
+    @staticmethod
+    def _native(item: dict[str, Any]) -> bool:
+        """True for a schedule of device backups."""
+        return item.get("action") == "backup" and item.get("backup_type") == "native"
+
+    def _check_type(self, clean: dict[str, Any]) -> None:
+        """Device backups in a schedule only while their keys are stored (ValueError)."""
+        if self._native(clean) and not self.keys_stored:
+            raise ValueError(
+                "Device backups in a schedule need the setting “Store keys of device backups” (Settings → Backups)"
+            )
+
+    def options_saved(self, changed: list[str], user: str) -> None:
+        """See Backups.options_saved; switching the key storage off also pauses the
+        schedules of device backups."""
+        super().options_saved(changed, user)
+        if "backup_keys_store" in changed and not self.keys_stored:
+            self._pause_native(user)
+
+    def _pause_native(self, user: str) -> None:
+        """Switch off every schedule of device backups that is on (paused: "keys", shown
+        with NO_KEYS_TEXT); logged as a change."""
+        paused = False
+        for item in self.schedules:
+            if self._native(item) and item.get("on"):
+                item.update(on=False, next=None, paused="keys")
+                self.events.add(
+                    "schedule", event="changed", name=item.get("name"), changes=[f"Paused – {NO_KEYS_TEXT}"], user=user
+                )
+                log.info("Schedule %s paused: %s", item.get("name"), NO_KEYS_TEXT)
+                paused = True
+        if paused:
+            self.save()
+            self.timetable_changed.set()
 
     async def _withdraw_beta(self, device_id: str, dev: Device) -> None:
         """Withdraw the provided beta version of a device (option switched off)."""
@@ -459,6 +509,7 @@ class Schedules(Installs):
     def _moved_device(self, old: str, new: str) -> None:
         """A device back in Home Assistant with a new ID (see Checks._readopt_removed):
         the schedules that name it follow the new ID."""
+        super()._moved_device(old, new)
         for item in self.schedules:
             devices = item.get("devices")
             if isinstance(devices, list) and old in devices:
@@ -505,6 +556,7 @@ class Schedules(Installs):
         if len(self.schedules) >= timetable.MAX_SCHEDULES:
             raise ValueError(f"At most {timetable.MAX_SCHEDULES} schedules")
         clean = timetable.validate(data, set(self.devices))
+        self._check_type(clean)
         now = time.time()
         item: dict[str, Any] = {
             "id": timetable.new_id({str(s.get("id")) for s in self.schedules}),
@@ -532,6 +584,7 @@ class Schedules(Installs):
         starts "every n days" anew from the next run."""
         item = self._schedule(sid)
         clean = timetable.validate(data, set(self.devices))
+        self._check_type(clean)
         found = timetable.changes(item, clean, self._names())
         now = time.time()
         timing = item.get("time") != clean["time"] or item.get("repeat") != clean["repeat"]
@@ -540,6 +593,7 @@ class Schedules(Installs):
         elif timing or not item.get("anchor"):
             item["anchor"] = timetable.anchor_for(clean["time"], now, self.tz)
         item.update(clean)
+        item.pop("paused", None)
         item["next"] = timetable.next_run(item, now, self.tz)
         if found:
             self.events.add("schedule", event="changed", name=item["name"], changes=found, user=user)
@@ -603,6 +657,8 @@ class Schedules(Installs):
         code = self.run_blocker()
         if code:
             raise ShellyError(f"Not possible now – {self._run_block_text(code)}")
+        if self._native(item) and not self.keys_stored:
+            raise ShellyError(f"Not possible now – {NO_KEYS_TEXT}")
         self.schedule_running = str(item["name"])
         self._running_id = sid
         return item
@@ -633,8 +689,8 @@ class Schedules(Installs):
                 self._missed(item, planned, f"{self._run_block_text(code)} for more than {RUN_WAIT_S // 60} minutes")
                 return
             await asyncio.sleep(RUN_WAIT_POLL_S)
-        if item not in self.schedules or not item.get("on"):
-            return  # deleted or switched off while waiting
+        if item not in self.schedules or not item.get("on") or (self._native(item) and not self.keys_stored):
+            return  # deleted, switched off or paused while waiting
         self.schedule_running = str(item["name"])
         self._running_id = sid
         await self._run(item, trigger="schedule", user=SCHEDULE_USER)
@@ -698,14 +754,34 @@ class Schedules(Installs):
                 targets.append(device_id)
         return targets, left
 
-    async def _act(self, device_id: str, action: str, user: str, schedule_name: str | None = None) -> dict[str, str]:
+    async def _act(
+        self,
+        device_id: str,
+        action: str,
+        user: str,
+        schedule_name: str | None = None,
+        native_slots: asyncio.Semaphore | None = None,
+    ) -> dict[str, str]:
         """The action of a schedule on one device: {"device", "result", "detail"}
         with result ok / unreachable / refused. Backup: also unchanged (the device
         reports the settings of its newest backup: nothing is stored) and asleep (a
         battery device that did not answer), plus "severity" of the device (see
-        Backups._backup_result)."""
+        Backups._backup_result). Device backups (native_slots given): never unchanged;
+        "kind" of the stored backup and "fallback" of an app backup made instead."""
         dev = self.devices.get(device_id) or {}
         name = str(dev.get("name") or "?")
+        if action == "backup" and native_slots is not None:
+            native, _key = await self._native_result(
+                device_id, "schedule", schedule_name, user, self._backup_slots, native_slots, keys_required=True
+            )  # the keys are stored: no key comes back (refused once they are no longer stored)
+            found = {
+                "device": name,
+                "result": "ok" if native["result"] == RESULT_STORED else str(native["result"]),
+                "detail": str(native.get("detail") or native["result"]),
+                "severity": str(native["severity"]),
+            }
+            found.update({k: str(native[k]) for k in ("kind", "fallback") if native.get(k)})
+            return found
         if action == "backup":
             async with self._backup_slots:
                 outcome = await self._backup_result(
@@ -765,7 +841,8 @@ class Schedules(Installs):
                     results.append(await self._act(device_id, action, user))
             else:
                 name = str(item.get("name") or "")
-                results = list(await asyncio.gather(*(self._act(d, action, user, name) for d in targets)))
+                native = asyncio.Semaphore(self.native_parallel) if self._native(item) else None
+                results = list(await asyncio.gather(*(self._act(d, action, user, name, native) for d in targets)))
             chosen = len(targets) + len(left)
             self._record_run(item, trigger, user, results, left, time.monotonic() - started, chosen)
             # A sleeping battery device has not failed: it is backed up when a run reaches it awake
@@ -815,6 +892,12 @@ class Schedules(Installs):
         verb = "restarted" if action == "restart" else "switched"
         if not results and chosen <= len(left):
             parts = ["No device to run on"]
+        elif action == "backup" and self._native(item):
+            native = sum(1 for r in results if r.get("kind") == "native")
+            parts = [f"{done} stored ({native} device backups, {done - native} app backups)"]
+            if asleep:
+                parts.append(f"{asleep} asleep")
+            parts.append(f"{unreachable + refused} not backed up")
         elif action == "backup":
             parts = [f"{done} stored", f"{unchanged} unchanged"]
             if asleep:
@@ -840,6 +923,7 @@ class Schedules(Installs):
             event="run",
             name=item.get("name"),
             action=timetable.ACTIONS.get(action, action),
+            type="native" if self._native(item) else None,
             trigger=trigger,
             devices=len(results),
             done=done,
@@ -865,6 +949,7 @@ class Schedules(Installs):
                 "refused": refused,
                 "left": len(left),
                 "interrupted": interrupted,
+                "native": sum(1 for r in results if r.get("kind") == "native") if self._native(item) else None,
             },
         }
 
@@ -901,6 +986,8 @@ class Schedules(Installs):
                     "on": bool(item.get("on")),
                     "action": item.get("action"),
                     "pause": item.get("pause"),
+                    "backup_type": item.get("backup_type"),
+                    "paused": item.get("paused"),  # "keys": switched off by the app (key storage off)
                     "time": item.get("time"),
                     "repeat": item.get("repeat"),
                     "devices": devices,

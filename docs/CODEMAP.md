@@ -31,7 +31,7 @@ both servers in parallel (cancels checks/installations, saves the state), exit 0
 - `manager_store.py` (2): firmware store, downgrade → `test_firmware_store.py`
 - `manager_transfer.py` (3): upload, store export/import, transfers in parts → `test_firmware_store.py`, `test_store_transfer.py`
 - `manager_devices.py` (4): device settings, passwords → `test_device_settings.py`
-- `manager_backups.py` (5): backups of device settings: store, restore, download, import → `test_backups.py`
+- `manager_backups.py` (5): backups of device settings and device backups (native): store, keys, restore, download, import; default configurations → `test_backups.py`, `test_native_backups.py`, `test_default_config.py`
 - `manager_checks.py` (6): full and single checks, offers, device certificates (trust, Back to HTTP) → `test_check.py`, `test_offers.py`, `test_https_off.py`
 - `manager_installs.py` (7): installation, OTA, verification → `test_install.py`
 - `manager_schedules.py` (8): scheduled installations, schedules and their runs → `test_timetable.py`
@@ -44,13 +44,13 @@ both servers in parallel (cancels checks/installations, saves the state), exit 0
 - `shelly_net.py`: device addresses: private networks only, origin pinning, host names → `test_guards.py`, `test_check.py`
 - `shelly_cloud.py`: manufacturer servers: offers, changelog pages, firmware downloads → `test_offers.py`, `test_guards.py`, `test_tls.py`
 - `store_transfer.py`: export/import archive (pure functions) → `test_store_transfer.py`
-- `backup_store.py`: encrypted backup files and their list (no device access) → `test_backups.py`
-- `shelly_backup.py`: read, compare and restore the settings of one device → `test_backups.py`, `test_device_transport.py`
+- `backup_store.py`: encrypted backup files and their list (no device access) → `test_backups.py`, `test_native_backups.py`
+- `shelly_backup.py`: read, compare and restore the settings of one device; device backups (native), default configuration → `test_backups.py`, `test_native_backups.py`, `test_default_config.py`, `test_device_transport.py`
 - `schedule.py`: schedule, DST → `test_schedule.py`
 - `timetable.py`: schedules and "Install at": validation, next run (pure functions) → `test_timetable.py`
 - `app_options.py`: option validation → `test_options.py`
 - `events.py`: activity log → `test_state.py`
-- `credentials.py`: per-device passwords → `test_state.py`
+- `credentials.py`: per-device passwords, keys of device backups, passwords of default configurations → `test_state.py`, `test_native_backups.py`, `test_default_config.py`
 - `diagnostics.py`: text of "Details for a bug ticket", masking (pure functions) → `test_diagnosis.py`
 - `changelog.py`: changelog pages → `test_changelog.py`, `test_changelog_pages.py`
 - `tls.py`: certificate pinning → `test_security.py`, `test_tls.py`
@@ -65,7 +65,7 @@ es, pl, pt; loaded one at a time) · `server-texts.js` translation of server tex
 Getting started, Try again, bug ticket text, comparison after an update · `overview.js`
 areas, Security strip, CSV export · `install.js` install and downgrade dialogs ·
 `device-settings.js` device dialogs · `firmware.js` Firmware tab · `schedules.js`
-Schedules tab · `backups.js` Backups tab and backup dialogs · `logs.js` Logs tab · `app-settings.js` Settings tab · `main.js` entry,
+Schedules tab · `backups.js` Backups tab and backup dialogs · `default-config.js` marker and dialogs of the default configuration · `logs.js` Logs tab · `app-settings.js` Settings tab · `main.js` entry,
 header, tabs, polling.
 UI checks: `qa/features/<area>.py` (runner `qa/ui_features.py`), `qa/ui_test.py`; details in
 `docs/codemap/tests.md`.

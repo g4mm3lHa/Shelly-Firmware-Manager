@@ -3,7 +3,7 @@
 // card "Device Passwords" (several devices).
 import {
   $, ackGate, api, attachTip, box, card, checkbox, closeModal, el, field, filePassword, fmt, fmtSize, formError, guarded, icon, iconButton, input,
-  labelTip, mb, message, messageBody, modal, passwordCopy, section, selectList, startDownload, t, tn, toast, ui, uploadFile, valueList,
+  labelTip, mb, message, messageBody, modal, passwordCopy, section, selectList, startDownload, t, tn, toast, ui, uploadFile, valueList, warnBox,
 } from "./core.js";
 import {autoLanguage, setLanguage, storeLanguage} from "./i18n.js";
 import {languageChoice, LANGUAGES} from "./lang.js";
@@ -33,6 +33,10 @@ export const OPTION_FIELDS = [
   ["import_max_mb", "Max. import size (MB)", "number", "Largest file accepted by “Import store” (Settings → Firmware & Storage); 1–2048, default 100", STORAGE],
   ["backup_before_install", "Back up before every installation", "bool", "Stores the settings of a device right before an update or downgrade is installed on it; on by default", "Backups"],
   ["backup_keep", "Keep backups per device", "number", "The newest backups of each device are kept, older ones are removed automatically; a backup marked “Kept” stays. 1–50, default 10", "Backups"],
+  ["backup_keys_store", "Store keys of device backups", "bool", "Stores the key of every device backup (native) encrypted in this app, like the device passwords: device backups can then also run in schedules, and “Show key” shows a key again. Off: the key is shown once after the backup and stored nowhere. Off by default", "Backups"],
+  ["backup_native_parallel", "Devices backed up at the same time (device backups)", "number", "Device backups (native) that run at the same time; each device restarts once. App backups are not limited by it. 1–5, default 1", "Backups"],
+  ["default_config_manage", "Manage default configurations", "bool", "Offers “Default configuration” in the Devices tab for every Shelly that can keep one (firmware 2.2.1 and later): the Shelly keeps a copy of its whole setup, and a factory reset restores it. Off: a default configuration that is set is only shown. Off by default", "Backups"],
+  ["default_config_passwords_store", "Store passwords of default configurations", "bool", "Stores the password of every default configuration set in this app encrypted, like the device passwords: replacing and removing then need no input. Needs “Manage default configurations”. Off by default", "Backups"],
   ["log_entry_limit", "Max. log size (entries)", "number", "100–3000", "Logs"],
   ["log_retention_days", "Log retention (days)", "number", "1–365", "Logs"],
   ["max_parallel_installs", "Max. parallel installations", "number", "1–20; further approvals wait", "Advanced"],
@@ -175,6 +179,13 @@ export function renderSettings() {
       if (key === "download_base_url" && !control.value) control.value = suggestedBaseUrl();   // only a suggestion: counts as unsaved
       control.id = id; settingsInputs[key] = control;
       if (key === "allow_downgrade") control.addEventListener("change", () => { if (control.checked) confirmDowngrades(control); });
+      if (key === "backup_keys_store") control.addEventListener("change", () => confirmKeys(control));
+      if (key === "backup_native_parallel") Object.assign(control, {min: 1, max: 5});
+      if (key === "default_config_manage") control.addEventListener("change", () => confirmDefaults(control));
+      if (key === "default_config_passwords_store") {   // greyed out while default configurations are not managed
+        control.disabled = !settingsInputs.default_config_manage.checked;
+        control.addEventListener("change", () => confirmDefaultPasswords(control));
+      }
       // One block per option: name with help icon, control (and the live warning of
       // the download base URL). On wide screens the block is "display: contents", so the
       // name/control grid is unchanged. The help text is a tooltip of the name and the
@@ -243,6 +254,83 @@ function confirmDowngrades(control) {
     [{text: t("Cancel"), cancel: true, action: untick}, {text: t("Enable"), kind: "danger", action: closeModal}], "history");
   ackGate(ack);
 }
+/** Popup when "Store keys of device backups" is switched: on – what storing means (blue
+ *  "Store keys"); off – the stored keys are deleted with the save and the schedules of device
+ *  backups are paused (red "Delete keys"). Cancel, the X and Escape take the change back.
+ *  Like every option it applies only after saving. */
+function confirmKeys(control) {
+  const undo = () => { control.checked = !control.checked; control.dispatchEvent(new Event("change", {bubbles: true})); closeModal(); };
+  if (control.checked === !!ui.options.backup_keys_store) return;   // back to the saved value: nothing to confirm
+  if (control.checked) {
+    modal(t("Store keys of device backups?"), [
+      el("p",
+        t("From now on the key of every device backup is stored encrypted in this app, like the device passwords. Device backups can then also run in schedules, and “Show key” shows a key again.")),
+      warnBox([
+        t("Anyone who can read the data of this app can decrypt the keys, and with a backup file read the whole device backup, including the Wi-Fi password."),
+        t("The keys of earlier device backups were shown once and are not stored; only new backups are covered.")])],
+    [{text: t("Cancel"), cancel: true, action: undo}, {text: t("Store keys"), kind: "primary", action: closeModal}], "key");
+    return;
+  }
+  modal(t("Stop storing keys?"), [
+    el("p",
+      t("The stored keys of all device backups will be deleted when you save the settings. These backups can then only be restored with a key you saved yourself.")),
+    warnBox([
+      t("Schedules with the backup type “Device backup (native)” are paused (“No device backup without stored keys”). “Show key” disappears."),
+    ], true)],
+  [{text: t("Cancel"), cancel: true, action: undo}, {text: t("Delete keys"), kind: "danger", action: closeModal}], "key");
+}
+let storeBeforeOff = null;   // tick of "Store passwords …" before Manage was unticked (back with Manage)
+/** Popup when "Manage default configurations" is switched: on – what a default configuration
+ *  means (yellow box) and the tick that also stores their passwords (sets "Store passwords of
+ *  default configurations"), blue "Turn on"; off – "Store passwords …" goes off with it, and
+ *  while passwords are stored a red "Delete passwords" confirms that they are deleted with the
+ *  save. Cancel, the X and Escape take the change back; ticking Manage again before the save
+ *  also gives "Store passwords …" its tick back. Applies only after saving. */
+function confirmDefaults(control) {
+  const store = settingsInputs.default_config_passwords_store, o = ui.options, before = store.checked;
+  store.disabled = !control.checked;
+  if (control.checked === !!o.default_config_manage) {   // back to the saved value: nothing to confirm
+    if (control.checked && storeBeforeOff !== null && store.checked !== storeBeforeOff) {   // its tick comes back too
+      store.checked = storeBeforeOff; store.dispatchEvent(new Event("change", {bubbles: true}));
+    }
+    storeBeforeOff = null;
+    return;
+  }
+  const undo = () => {
+    store.checked = before; control.checked = !control.checked; control.dispatchEvent(new Event("change", {bubbles: true})); closeModal();
+  };
+  if (!control.checked) {
+    storeBeforeOff = before; store.checked = false;
+    if (!(o.default_config_passwords_store && o.default_config_manage)) return;
+    modal(t("Stop managing default configurations?"), [
+      el("p", t("The default configurations stay on the Shellys and are still shown. The stored passwords of all default configurations will be deleted when you save the settings.")),
+      warnBox([t("Without its password only holding the button on the device itself for 30 seconds removes a default configuration.")], true)],
+    [{text: t("Cancel"), cancel: true, action: undo}, {text: t("Delete passwords"), kind: "danger", action: closeModal}], "fileCog");
+    return;
+  }
+  const [tick, tickLabel] = checkbox(t("Also store these passwords in this app (encrypted, like the device passwords)"), store.checked);
+  modal(t("Manage default configurations?"), [
+    el("p", t("From now on the Devices tab offers “Default configuration” for every Shelly that supports it (firmware 2.2.1 and later).")),
+    warnBox([t("A default configuration stays on the Shelly: after a factory reset the device comes back with that setup, including the Wi-Fi access data."),
+      t("It is protected by its own password. Without that password only holding the button on the device itself for 30 seconds removes the default configuration.")]),
+    tickLabel, el("p", t("Can be changed at any time with the setting “Store passwords of default configurations”."), "hint")],
+  [{text: t("Cancel"), cancel: true, action: undo}, {text: t("Turn on"), kind: "primary", action: () => {
+    store.checked = tick.checked; store.dispatchEvent(new Event("change", {bubbles: true})); closeModal();
+  }}],
+  "fileCog");
+}
+/** Popup when "Store passwords of default configurations" is switched off while passwords are
+ *  stored: they are deleted with the save (red "Delete passwords"); Cancel, the X and Escape
+ *  take the change back. Switching it on needs no popup. Applies only after saving. */
+function confirmDefaultPasswords(control) {
+  const o = ui.options;
+  if (control.checked || !(o.default_config_passwords_store && o.default_config_manage)) return;
+  const undo = () => { control.checked = true; control.dispatchEvent(new Event("change", {bubbles: true})); closeModal(); };
+  modal(t("Stop storing passwords?"), [
+    el("p", t("The stored passwords of all default configurations will be deleted when you save the settings. Replacing or removing a default configuration then asks for its password again.")),
+    warnBox([t("Without its password only holding the button on the device itself for 30 seconds removes a default configuration.")], true)],
+  [{text: t("Cancel"), cancel: true, action: undo}, {text: t("Delete passwords"), kind: "danger", action: closeModal}], "fileCog");
+}
 // Columns of the Settings tab: the cards fill independent stacks from left to right (card
 // n goes to stack n mod columns), so the cards of a column follow each other without the
 // gaps of shared row heights. Three columns from 1600 px, two from 1168 px (two cards of
@@ -310,7 +398,7 @@ function optionChanges() {
 }
 // Options that apply without a restart of the app (server: app_options.NO_RESTART): a save
 // that changes only these keeps the app running and the page open
-const NO_RESTART = new Set(["base_color"]);
+const NO_RESTART = new Set(["base_color", "backup_keys_store", "backup_native_parallel", "default_config_manage", "default_config_passwords_store"]);
 // Waiting for the restart after "Save settings": poll interval, time after which any
 // answer reloads the page (restart not noticed), poll interval after that time (ms)
 const RESTART_POLL = 500, RESTART_GIVE_UP = 60000, RESTART_SLOW_POLL = 2000;

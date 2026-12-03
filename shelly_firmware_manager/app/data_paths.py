@@ -15,6 +15,9 @@ DATA_DIR = Path("/data")
 STATE_FILE = DATA_DIR / "state.json"
 FW_DIR = DATA_DIR / "firmware"
 CREDENTIALS_FILE = DATA_DIR / "credentials.json"
+BACKUP_KEYS_FILE = DATA_DIR / "backup_keys.json"  # keys of device backups (see credentials.BackupKeys)
+# passwords of default configurations (see credentials.DefaultConfigPasswords)
+DEFAULT_CONFIG_PASSWORDS_FILE = DATA_DIR / "default_config_passwords.json"
 CHANGELOG_FILE = DATA_DIR / "changelog.json"
 EVENTS_FILE = DATA_DIR / "events.json"
 BACKUP_DIR = DATA_DIR / "backups"  # backups of device settings (see backup_store)

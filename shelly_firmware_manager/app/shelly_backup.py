@@ -18,15 +18,30 @@ device are removed. The network settings are a part of their own that is never w
 unless it is named. Afterwards the device is read again: a part counts as applied only
 as far as the device then reports the values of the backup.
 
-compare, digest and summary are pure; everything else talks to one device (Target)
-with the limits and the error handling of the shelly module.
+A device backup (native, Gen2+ firmware 2.2.1 and later) is the device's own complete
+backup: created with encryption always (the device makes the key and returns it once),
+written while the device restarts, downloaded and uploaded in blocks and restored as a
+whole (the device erases its file system). An archive that is not encrypted is refused
+everywhere (native_encrypted).
+
+A default configuration (same firmware and detection) is a copy of the whole current setup
+that the device keeps itself: a factory reset restores it. It is set with its own password
+while the device restarts and removed without a restart (default_config_create / _clear);
+the password goes to the device only.
+
+compare, digest, summary and native_encrypted are pure; everything else talks to one
+device (Target) with the limits and the error handling of the shelly module.
 """
 
 import asyncio
+import base64
 import contextlib
 import hashlib
+import io
 import json
+import re
 import time
+import zipfile
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -39,6 +54,7 @@ from shelly import (
     CertificateChangedError,
     CertificateUntrustedError,
     DeviceAuth,
+    DeviceError,
     ShellyError,
     UnsupportedError,
     clip,
@@ -962,3 +978,368 @@ async def restore(
             still += [{"key": key, "error": error} for key, error in refused.items()]  # e.g. a script not started
         results.append({"part": part, "total": len(rows), "open": still, "skipped": before[part]["skipped"]})
     return {"parts": results, "restart": restarted, "running": running, "confirmed": after is not None, "lost": lost}
+
+
+# ------------------------------------------------------------------ Device backup (native)
+# The device's own complete backup (component Sys, firmware 2.2.1 and later): the device
+# writes a ZIP archive while it boots, encrypted with a key only it creates; the app
+# downloads the archive in blocks and can upload it again to restore it. The key is
+# returned once by Sys.CreateBackup and never kept by the device.
+
+NATIVE_MIN_VERSION = (2, 2, 1)  # first firmware whose device backup the app uses (2.2.0 renamed device IDs)
+
+NATIVE_METHOD = "Sys.CreateBackup"  # listed by Shelly.ListMethods on a device that can do it
+
+NATIVE_BLOCK = 8192  # bytes per Sys.DownloadBackup request
+
+NATIVE_UPLOAD_BLOCK = 6144  # bytes per Sys.UploadBackup request (8 KiB as base64)
+
+NATIVE_MAX = 2 * 1024 * 1024  # bytes; largest device backup accepted (a device reports about 40 KB)
+
+NATIVE_KEY_MAX = 128  # characters; longest key accepted (the device creates about 30)
+
+NATIVE_WAIT_S = 120  # longest wait for the device and its new backup after the restart
+
+# Steps of a device backup and of its restore (progress of the dialogs)
+NATIVE_CREATE = "create"
+NATIVE_RESTART = "restart"
+NATIVE_WAIT = "wait"
+NATIVE_DOWNLOAD = "download"
+NATIVE_UPLOAD = "upload"
+NATIVE_RESTORE = "restore"
+
+# The device did not answer again within NATIVE_WAIT_S (dialog, log)
+NATIVE_GONE = "the device did not come back within 2 minutes"
+
+# A device backup that is not encrypted holds the Wi-Fi password and other secrets in
+# clear: it is never stored, offered or uploaded (dialog, log)
+NATIVE_PLAIN = "The device backup is not encrypted – it was discarded"
+
+
+def native_encrypted(archive: bytes) -> bool:
+    """True if the archive is a ZIP file whose every entry is encrypted (flag bit 0 of its
+    header; AES entries set it too). Only the directory is read, nothing is decrypted. An
+    archive that is no ZIP file or holds no entry counts as not encrypted."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(archive)) as packed:
+            entries = packed.infolist()
+    except (zipfile.BadZipFile, ValueError, OSError, EOFError):
+        return False
+    return bool(entries) and all(entry.flag_bits & 0x1 for entry in entries)
+
+
+def native_capable(gen: object, version: object, battery: object) -> bool:
+    """True if a device can have a device backup by what is known of it: Gen2+, no battery
+    device (it sleeps and cannot be restarted on demand), firmware 2.2.1 or later. Whether
+    it really has one says native_supported (the list of its methods)."""
+    if not isinstance(gen, int) or gen < 2 or battery is True:
+        return False
+    try:
+        return shelly.parse_version(version)[:3] >= NATIVE_MIN_VERSION
+    except ShellyError:
+        return False
+
+
+async def listed_methods(target: Target) -> frozenset[str]:
+    """The RPC methods the device lists (Shelly.ListMethods); empty for a device without
+    that list. A sign-in block is raised (no further request)."""
+    try:
+        answer = await target.rpc("Shelly.ListMethods")
+    except UnsupportedError:
+        return frozenset()
+    methods = answer.get("methods")
+    return frozenset(m for m in methods if isinstance(m, str)) if isinstance(methods, list) else frozenset()
+
+
+async def native_supported(target: Target) -> bool:
+    """True if the device lists Sys.CreateBackup (Shelly.ListMethods); a device without that
+    list has no device backup. A sign-in block is raised (no further request)."""
+    return NATIVE_METHOD in await listed_methods(target)
+
+
+def native_key(value: object) -> str:
+    """A key as the device creates and the user enters it: printable, 1 to NATIVE_KEY_MAX
+    characters, spaces around it removed; ValueError otherwise (the text names no value)."""
+    text = value.strip() if isinstance(value, str) else ""
+    if not 0 < len(text) <= NATIVE_KEY_MAX or not text.isprintable():
+        raise ValueError("Enter the key of the device backup")
+    return text
+
+
+async def _backup_status(target: Target) -> tuple[object, object, float | None]:
+    """(created, error, uptime) of the device backup as Sys.GetStatus reports it."""
+    status = await target.rpc("Sys.GetStatus")
+    found = status.get("backup")
+    backup: dict[str, Any] = found if isinstance(found, dict) else {}
+    uptime = status.get("uptime")
+    seconds = float(uptime) if isinstance(uptime, (int, float)) and not isinstance(uptime, bool) else None
+    return backup.get("created"), backup.get("error"), seconds
+
+
+async def native_create(target: Target, step: Callable[[str], None]) -> tuple[bytes, str]:
+    """Make a device backup and download it: Sys.CreateBackup with encryption (always: the
+    device creates the key), Shelly.Reboot (the device writes the backup while it starts),
+    wait until Sys.GetStatus reports a new backup, then download it in blocks. step is
+    called with each step that begins. Returns (archive, key); ShellyError if the device
+    refuses, returns no key, reports an error of the backup, does not come back within
+    NATIVE_WAIT_S or delivers an archive that is not encrypted (native_encrypted). Every
+    request goes through the transport of the shelly module (HTTPS with the device's pin
+    where it has one); a refused password or a certificate that needs a review
+    (STOP_ERRORS) is raised at once, also while waiting for the restart."""
+    before, _error, _uptime = await _backup_status(target)
+    step(NATIVE_CREATE)
+    answer = await target.rpc(NATIVE_METHOD, {"encrypt": True})
+    try:
+        key = native_key(answer.get("key"))
+    except ValueError:
+        raise ShellyError("The device returned no key for the backup – nothing was stored") from None
+    step(NATIVE_RESTART)
+    try:
+        await shelly.restart(target.session, target.gen, target.origin, target.auth)
+    except STOP_ERRORS:
+        raise
+    except (TimeoutError, aiohttp.ClientError, OSError):
+        pass  # the device may restart before its answer arrives
+    started = time.monotonic()
+    step(NATIVE_WAIT)
+    await asyncio.sleep(RESTART_FIRST_S)
+    answered = False
+    while time.monotonic() - started < NATIVE_WAIT_S:
+        try:
+            created, error, uptime = await _backup_status(target)
+        except STOP_ERRORS:
+            raise  # a refused password or a certificate to review: no silence, no further wait
+        except (TimeoutError, ShellyError, aiohttp.ClientError, OSError):
+            await asyncio.sleep(RESTART_POLL_S)
+            continue
+        # Restarted: running for less time than has passed since the restart was asked for
+        restarted = uptime is not None and uptime < time.monotonic() - started + RESTART_POLL_S
+        answered = answered or restarted
+        if created is not None and created != before and not error:
+            break
+        if restarted and error:
+            raise ShellyError(f"The device could not create the backup ({clip(error, 120)})")
+        await asyncio.sleep(RESTART_POLL_S)
+    else:
+        if answered:
+            raise ShellyError("The device restarted but reported no new backup – nothing was stored")
+        raise ShellyError(f"Not stored – {NATIVE_GONE}")
+    step(NATIVE_DOWNLOAD)
+    archive = await native_download(target)
+    if not native_encrypted(archive):
+        raise ShellyError(NATIVE_PLAIN)
+    return archive, key
+
+
+async def native_download(target: Target) -> bytes:
+    """The device backup the device holds, read in blocks of NATIVE_BLOCK (Sys.DownloadBackup:
+    base64 data and the bytes left). ShellyError for a broken answer or a backup larger
+    than NATIVE_MAX."""
+    blob = bytearray()
+    while True:
+        answer = await target.rpc("Sys.DownloadBackup", {"offset": len(blob), "len": NATIVE_BLOCK})
+        data, left = answer.get("data"), answer.get("left")
+        try:
+            part = base64.b64decode(data if isinstance(data, str) else "", validate=True)
+        except ValueError:
+            raise ShellyError("Invalid backup data from the device") from None
+        if isinstance(left, bool) or not isinstance(left, int) or left < 0 or (left and not part):
+            raise ShellyError("Invalid backup data from the device")
+        blob += part
+        if len(blob) + left > NATIVE_MAX:
+            raise ShellyError("The device backup is too large for this app")
+        if not left:
+            break
+    if not blob:
+        raise ShellyError("The device holds no backup")
+    return bytes(blob)
+
+
+async def native_upload(target: Target, blob: bytes) -> dict[str, Any]:
+    """Upload a device backup in blocks (Sys.UploadBackup; offset 0 starts anew) and return
+    the manifest the device reads from it: {"model", "app_name", "fw_ver", "device_name",
+    "encrypt", "created_at"} (texts clipped; missing fields None)."""
+    answer: dict[str, Any] = {}
+    for offset in range(0, len(blob), NATIVE_UPLOAD_BLOCK):
+        part = blob[offset : offset + NATIVE_UPLOAD_BLOCK]
+        final = offset + len(part) >= len(blob)
+        answer = await target.rpc(
+            "Sys.UploadBackup", {"offset": offset, "data": base64.b64encode(part).decode(), "final": final}
+        )
+    found = answer.get("manifest")
+    manifest: dict[str, Any] = found if isinstance(found, dict) else {}
+    view: dict[str, Any] = {key: clip(manifest.get(key), 64) or None for key in ("model", "app_name", "fw_ver")}
+    view["device_name"] = clip(manifest.get("device_name"), 64) or None
+    view["encrypt"] = manifest.get("encrypt") if isinstance(manifest.get("encrypt"), bool) else None
+    created = manifest.get("created_at")
+    view["created_at"] = created if isinstance(created, int) and not isinstance(created, bool) else None
+    if view["encrypt"] is False:
+        raise ShellyError("The device reads the backup as not encrypted – nothing was restored")
+    return view
+
+
+async def native_restore(target: Target, key: str | None, step: Callable[[str], None]) -> bool:
+    """Restore the uploaded device backup (Sys.RestoreBackup: the device erases its file
+    system, writes the backup and restarts at once) and wait until it answers again (step
+    NATIVE_WAIT). A refusal of the device (e.g. a wrong key) is raised as ShellyError, and
+    so is a password refused or a certificate to review while waiting (STOP_ERRORS); False
+    if the device does not answer again within NATIVE_WAIT_S."""
+    with contextlib.suppress(TimeoutError, aiohttp.ClientError, OSError):  # it may restart before its answer
+        await target.rpc("Sys.RestoreBackup", {"key": key} if key else {})
+    step(NATIVE_WAIT)
+    await asyncio.sleep(RESTART_FIRST_S)
+    deadline = time.monotonic() + NATIVE_WAIT_S
+    while time.monotonic() < deadline:
+        try:
+            await shelly.device_get(target.session, target.origin, "/shelly")
+        except STOP_ERRORS:
+            raise  # e.g. another certificate after the restore: the device answers, but is not trusted
+        except (TimeoutError, ShellyError, aiohttp.ClientError, OSError):
+            await asyncio.sleep(RESTART_POLL_S)
+        else:
+            return True
+    return False
+
+
+# ------------------------------------------------------------------ Default configuration
+# The device keeps a copy of its whole current setup (component Sys, firmware 2.2.1 and
+# later, detected like the device backup): a factory reset then restores that setup instead
+# of emptying the device. The first Sys.CreateDefaultConfig sets its password; replacing and
+# removing it need the same password (lost: only the button on the device itself, held for
+# 30 seconds, returns it to its true factory settings). The device stores it while it
+# restarts; Sys.ClearDefaultConfig removes it without a restart. The password is sent to the
+# device only (through the transport of the shelly module) and never kept here.
+
+DEFAULT_CONFIG_METHOD = "Sys.CreateDefaultConfig"  # listed by Shelly.ListMethods on a device that can do it
+
+DEFAULT_CONFIG_TOO_BIG = -108  # error code: the setup does not fit ("Not enough space (N > M bytes)"); nothing changed
+
+DEFAULT_CONFIG_PASSWORD_MAX = 128  # characters; longest password accepted for a default configuration
+
+# Steps of setting a default configuration (progress of the dialog)
+DEFAULT_REQUEST = "request"
+DEFAULT_RESTART = "restart"
+
+# The numbers of the device's "Not enough space (61234 > 57344 bytes)"
+_SPACE_RE = re.compile(r"\(\s*(\d+)\s*>\s*(\d+)\s*bytes\s*\)")
+
+
+class DefaultConfigTooBig(ShellyError):
+    """The device refused the default configuration: the setup needs more space than it may
+    take (error DEFAULT_CONFIG_TOO_BIG). Nothing was changed and the device was not
+    restarted. needed / limit: the bytes the device named (None if its message had none)."""
+
+    def __init__(self, detail: str) -> None:
+        """Error with the device's message; its numbers are read from it."""
+        found = _SPACE_RE.search(detail)
+        self.needed = int(found.group(1)) if found else None
+        self.limit = int(found.group(2)) if found else None
+        super().__init__(f"Not enough space on the device – nothing was changed ({clip(detail, 120)})")
+
+
+def default_config_password(value: object) -> str:
+    """A password of a default configuration as the user enters it: printable, 1 to
+    DEFAULT_CONFIG_PASSWORD_MAX characters, taken as it is (spaces count); ValueError
+    otherwise (the text names no value)."""
+    if not isinstance(value, str) or not 0 < len(value) <= DEFAULT_CONFIG_PASSWORD_MAX or not value.isprintable():
+        raise ValueError("Enter the password of the default configuration (1–128 characters)")
+    return value
+
+
+def _number(value: object) -> int | None:
+    """A whole number reported by the device (a float is cut), else None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return int(value)
+
+
+def default_config_view(found: object) -> dict[str, Any] | None:
+    """The default configuration as Sys.GetStatus reports it ("default_config"), cleaned:
+    {"exists", "created" (seconds or None), "error" (device text or None), "max_size"
+    (bytes or None)}; None if the device reports no such object."""
+    if not isinstance(found, dict):
+        return None
+    error = shelly.plain(found.get("error"), 160) if found.get("error") else ""
+    return {
+        "exists": found.get("exists") is True,
+        "created": _number(found.get("created")),
+        "error": error or None,
+        "max_size": _number(found.get("max_size")),
+    }
+
+
+async def _default_status(target: Target) -> tuple[dict[str, Any] | None, float | None]:
+    """(default configuration as default_config_view returns it, uptime) from Sys.GetStatus."""
+    status = await target.rpc("Sys.GetStatus")
+    uptime = status.get("uptime")
+    seconds = float(uptime) if isinstance(uptime, (int, float)) and not isinstance(uptime, bool) else None
+    return default_config_view(status.get("default_config")), seconds
+
+
+async def default_config_status(target: Target) -> dict[str, Any] | None:
+    """The default configuration of the device now (see default_config_view)."""
+    view, _uptime = await _default_status(target)
+    return view
+
+
+async def default_config_create(
+    target: Target, password: str, step: Callable[[str], None]
+) -> tuple[dict[str, Any], int]:
+    """Set the current setup as the default configuration of the device (or replace it):
+    Sys.CreateDefaultConfig with the password, Shelly.Reboot (the device stores it while it
+    starts), then wait until Sys.GetStatus reports it. step is called with each step that
+    begins. Returns (default configuration as default_config_view reports it, seconds from
+    the restart until the device confirmed it).
+
+    Raised: DefaultConfigTooBig when the setup does not fit (nothing changed, no restart);
+    the device's refusal (e.g. a wrong password) as DeviceError (nothing changed, no
+    restart); ShellyError if the device reports an error of the default configuration after
+    the restart or does not confirm it within NATIVE_WAIT_S. A refused password or a
+    certificate that needs a review (STOP_ERRORS) is raised at once, also while waiting."""
+    before = await default_config_status(target)
+    created_before = before["created"] if before and before["exists"] else None
+    step(DEFAULT_REQUEST)
+    try:
+        await target.rpc(DEFAULT_CONFIG_METHOD, {"password": password})
+    except DeviceError as err:
+        if err.code == DEFAULT_CONFIG_TOO_BIG:
+            raise DefaultConfigTooBig(err.detail) from None
+        raise
+    step(DEFAULT_RESTART)
+    try:
+        await shelly.restart(target.session, target.gen, target.origin, target.auth)
+    except STOP_ERRORS:
+        raise
+    except (TimeoutError, aiohttp.ClientError, OSError):
+        pass  # the device may restart before its answer arrives
+    started = time.monotonic()
+    await asyncio.sleep(RESTART_FIRST_S)
+    answered = False
+    while time.monotonic() - started < NATIVE_WAIT_S:
+        try:
+            view, uptime = await _default_status(target)
+        except STOP_ERRORS:
+            raise  # a refused password or a certificate to review: no silence, no further wait
+        except (TimeoutError, ShellyError, aiohttp.ClientError, OSError):
+            await asyncio.sleep(RESTART_POLL_S)
+            continue
+        # Restarted: running for less time than has passed since the restart was asked for
+        restarted = uptime is not None and uptime < time.monotonic() - started + RESTART_POLL_S
+        answered = answered or restarted
+        if view and view["exists"]:
+            fresh = view["created"] is not None and view["created"] != created_before
+            if fresh or (restarted and view["created"] is None):
+                return view, max(1, round(time.monotonic() - started))
+        if restarted and view and view["error"]:
+            raise ShellyError(f"The device could not store the default configuration ({view['error']})")
+        await asyncio.sleep(RESTART_POLL_S)
+    if answered:
+        raise ShellyError("The device restarted but reported no new default configuration")
+    raise ShellyError(f"Not confirmed – {NATIVE_GONE}")
+
+
+async def default_config_clear(target: Target, password: str) -> None:
+    """Remove the default configuration of the device (Sys.ClearDefaultConfig with its
+    password; no restart). The device's refusal (e.g. a wrong password) is raised as
+    DeviceError – nothing was changed."""
+    await target.rpc("Sys.ClearDefaultConfig", {"password": password})
