@@ -11,13 +11,30 @@ Storage rules:
   Home Assistant backups (see README). Their user name is "admin" unless another one
   was entered: only then the entry carries it as "user" (entries without it sign in
   as "admin"). Gen2+ devices always use "admin".
+
+Keys of device backups (BackupKeys, only while the option "Store keys of device
+backups" is on): /data/backup_keys.json (mode 0600, written like the passwords), one
+entry per backup ID, each key encrypted and authenticated with the key of the backup
+store (backup_store.seal) – never in the state file, logs or API answers except the
+one answer of "Show key".
+
+Passwords of default configurations (DefaultConfigPasswords, only while the options
+"Manage default configurations" and "Store passwords of default configurations" are on):
+/data/default_config_passwords.json, stored exactly like the keys of device backups, one
+entry per device ID – never in the state file, logs or any API answer (the app sends them
+to their device only).
 """
 
+import base64
+import binascii
 import json
 import logging
+import re
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import backup_store
 import data_paths
 from shelly import AUTH_USER, DeviceAuth, ShellyError, gen2_ha1
 
@@ -156,3 +173,112 @@ class Credentials:
         except OSError as err:
             log.error("Stored passwords could not be saved: %s", err)
             raise ShellyError(f"The stored passwords could not be saved ({err})") from None
+
+
+class BackupKeys:
+    """Stored keys of device backups (see the module text): backup ID -> key, encrypted
+    with the key of the backup store, which `cipher` returns (None while it cannot be read).
+    The class attributes name what is stored (DefaultConfigPasswords stores other secrets
+    the same way)."""
+
+    ID_RE = backup_store.ID_RE  # the ID an entry is stored under (also bound into its seal)
+    FIELD = "key"  # field of the secret inside the seal
+    WHAT = "keys of the device backups"  # what the file holds (log lines and errors)
+
+    def __init__(self, path: Path, cipher: Callable[[], bytes | None]) -> None:
+        """Load the stored entries (still encrypted); a missing or broken file means none."""
+        self.path = path
+        self._cipher = cipher
+        self.entries: dict[str, str] = {}  # backup ID -> sealed key (base64)
+        try:
+            data = json.loads(path.read_text())
+            if isinstance(data, dict):
+                self.entries = {
+                    k: v for k, v in data.items() if self.ID_RE.fullmatch(k) and isinstance(v, str)
+                }
+        except FileNotFoundError:
+            pass
+        except (ValueError, OSError) as err:
+            log.warning("File of the %s unreadable, ignoring it: %s", self.WHAT, type(err).__name__)
+
+    def __repr__(self) -> str:
+        """Never reveal secrets, not even in a debug log."""
+        return f"{type(self).__name__}({len(self.entries)} entries)"
+
+    def has(self, backup_id: str) -> bool:
+        """True if a key is stored for this backup."""
+        return backup_id in self.entries
+
+    def _key(self) -> bytes:
+        """The key of the backup store; ShellyError while it cannot be read."""
+        key = self._cipher()
+        if key is None:
+            raise ShellyError(backup_store.KEY_UNREADABLE)
+        return key
+
+    def store(self, backup_id: str, key: str) -> None:
+        """Store the key of a backup (encrypted); ShellyError if it cannot be saved."""
+        sealed = backup_store.seal(self._key(), {"id": backup_id}, {self.FIELD: key})
+        self.entries[backup_id] = base64.b64encode(sealed).decode()
+        self._save()
+
+    def get(self, backup_id: str) -> str | None:
+        """The stored key of a backup, None if there is none or it cannot be opened."""
+        sealed = self.entries.get(backup_id)
+        if sealed is None:
+            return None
+        try:
+            meta, data = backup_store.open_sealed(
+                self._key(), base64.b64decode(sealed, validate=True), backup_store.WRONG_KEY
+            )
+        except (binascii.Error, ValueError, ShellyError) as err:
+            log.error("Stored entry %s of the %s cannot be read: %s", backup_id, self.WHAT, type(err).__name__)
+            return None
+        key = data.get(self.FIELD)
+        return key if meta.get("id") == backup_id and isinstance(key, str) else None
+
+    def rename(self, old_id: str, new_id: str) -> None:
+        """Move the entry of old_id to new_id, sealed again (the ID is bound into the seal);
+        an entry new_id already has is kept and the old one dropped, as is an old entry that
+        cannot be opened. ShellyError while the key of the backup store cannot be read (the
+        entry stays) or if the file cannot be saved."""
+        if old_id not in self.entries:
+            return
+        if new_id not in self.entries:
+            key = self._key()
+            secret = self.get(old_id)
+            if secret is not None:
+                sealed = backup_store.seal(key, {"id": new_id}, {self.FIELD: secret})
+                self.entries[new_id] = base64.b64encode(sealed).decode()
+        del self.entries[old_id]
+        self._save()
+
+    def remove(self, *backup_ids: str) -> None:
+        """Forget the keys of these backups (deleted or removed by the limit)."""
+        if any(self.entries.pop(backup_id, None) is not None for backup_id in list(backup_ids)):
+            self._save()
+
+    def clear(self) -> int:
+        """Delete every stored key (option switched off). Returns how many there were."""
+        count = len(self.entries)
+        if count or self.path.exists():
+            self.entries = {}
+            self._save()
+        return count
+
+    def _save(self) -> None:
+        """Write atomically and durably with mode 0600; a write error raises ShellyError."""
+        try:
+            data_paths.write_atomic(self.path, json.dumps(self.entries).encode(), durable=True, private=True)
+        except OSError as err:
+            log.error("Stored %s could not be saved: %s", self.WHAT, err)
+            raise ShellyError(f"The {self.WHAT} could not be saved ({err})") from None
+
+
+class DefaultConfigPasswords(BackupKeys):
+    """Stored passwords of the default configurations of the devices (see the module text):
+    device ID -> password, encrypted like the keys of device backups."""
+
+    ID_RE = re.compile(r"^[0-9a-f]{32}$")  # Home Assistant device ID
+    FIELD = "password"
+    WHAT = "passwords of the default configurations"

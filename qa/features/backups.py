@@ -323,9 +323,10 @@ def _back_up_now(c):
     d = dialog(f)
     check(f"{case}: Back up now – all Shellys chosen", d["buttons"][-1][0].startswith("Back up ") and "All Shellys (" in d["body"]
           and "Selected devices" in d["body"], f"{d['buttons']} {d['body'][:80]}")
-    f.locator("#dlg .modes input[type=radio]").nth(1).check()
+    devices = f.locator("#dlg input[type=radio][name=bk-dev]")   # section "Devices" (the "Backup type" radios come first)
+    devices.nth(1).check()
     check(f"{case}: Back up now – nothing selected, nothing to start", f.locator("#dlg-btns button").last.is_disabled())
-    f.locator("#dlg .modes input[type=radio]").first.check()
+    devices.first.check()
     f.locator("#dlg-btns button").last.click()
     f.wait_for_selector("#dlg .bk-progress")
     done = wait_until(lambda: "devices backed up." in dialog(f)["body"], timeout=60)

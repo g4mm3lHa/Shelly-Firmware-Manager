@@ -56,3 +56,10 @@ as the UI change). Read when you change the Schedules tab or the schedule dialog
   while a device has an area: the areas and "Without area" to tick, each with "n devices";
   the radio shows the device count. Stored as areas, resolved at every run. The list names
   "Areas: A, B (n)".
+- **Backup type (3.15.0, PLAN.md decision 8):** field "Backup type" for the action Backup:
+  App backup / Device backup (native). The device backup is offered only while "Store keys
+  of device backups" is on; otherwise greyed out with the explanation and the setting. A
+  run of device backups backs up every device (restart, no "unchanged"); devices that cannot
+  get an app backup ("n stored (x device backups, y app backups)", warning). Switching the
+  setting off pauses these schedules (off, hint "No device backup without stored keys"
+  under the name) until they are saved again; "Run now" is refused meanwhile.

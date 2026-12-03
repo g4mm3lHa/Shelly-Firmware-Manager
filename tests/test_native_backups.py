@@ -1,0 +1,785 @@
+"""Device backups (native): the device's own encrypted backup made with Sys.CreateBackup –
+detection, creation with restart, the encrypted storage, keys shown once or stored
+encrypted (option "Store keys of device backups"), the fallback to an app backup,
+restore, download, schedules and the API.
+
+No connection is opened: the Shellys are in-memory fakes (FakeShelly with native True)."""
+
+import asyncio
+import json
+
+import backup_store
+import data_paths
+import manager_backups
+import manager_core
+import pytest
+import shelly
+import shelly_backup
+import shelly_net
+from backup_store import BackupError
+from conftest import A, B, C
+from fake_shelly import NATIVE_KEY, FakeShelly, native_zip
+from helpers import make_manager, web_client
+from shelly import CertificateChangedError, ShellyError
+
+NEW = "2.2.1"  # first firmware with device backups the app uses
+
+
+# SHA-256 of the certificates an HTTPS test device presents (the second one: a changed certificate)
+CERT_ONE, CERT_TWO = bytes(range(32)), bytes(range(1, 33))
+HALL_HTTPS = "https://192.168.1.11:443"
+
+
+class Shellys(dict):
+    """The fakes by "http://<ip>", and origins: (origin, method or path) of every request
+    that reached one of them."""
+
+    def __init__(self):
+        super().__init__()
+        self.origins = []
+
+
+@pytest.fixture
+def shellys(monkeypatch, net):
+    """Fake Shellys by IP with short waits; the device requests go to them through the
+    rules of the transport (net.reach: an HTTPS device only at its https origin and only
+    with its pin – nothing reaches the fake otherwise). origins: (origin, method) of every
+    request that reached a fake."""
+    devices = Shellys()
+
+    def device_at(origin, what):
+        net.reach(origin)
+        devices.origins.append((origin, what))
+        return devices[f"http://{shelly_net.origin_ip(origin)}"]
+
+    async def rpc(_session, origin, method, params=None, _auth=None):
+        return await device_at(origin, method).rpc(method, params)
+
+    async def get(_session, origin, path, _auth=None, params=None):
+        if device_at(origin, path).down:
+            raise TimeoutError()
+        return {}
+
+    async def restart(_session, _gen, origin, _auth=None):
+        device_at(origin, "restart").restart()
+
+
+    monkeypatch.setattr(shelly, "device_rpc", rpc)
+    monkeypatch.setattr(shelly, "device_get", get)
+    monkeypatch.setattr(shelly, "restart", restart)
+    monkeypatch.setattr(shelly_backup, "RESTART_FIRST_S", 0)
+    monkeypatch.setattr(shelly_backup, "RESTART_POLL_S", 0.01)
+    monkeypatch.setattr(shelly_backup, "RESTART_WAIT_S", 0.2)
+    monkeypatch.setattr(shelly_backup, "NATIVE_WAIT_S", 0.3)
+    return devices
+
+
+@pytest.fixture
+def one(shellys):
+    """One Gen2+ fake with device backups at the address of the targets."""
+    shellys["http://192.168.1.10"] = FakeShelly()
+    shellys["http://192.168.1.10"].native = True
+    return shellys["http://192.168.1.10"]
+
+
+def target():
+    return shelly_backup.Target(None, 2, "http://192.168.1.10", None)
+
+
+async def native_manager(net, shellys, **options):
+    """A checked manager: Kitchen (A) and Hall (B) run firmware 2.2.1 with device backups,
+    Garage (C) runs 1.4.0 (app backups only)."""
+    for device_id in (A, B):
+        name, ip, _v, _o = net.devices[device_id]
+        net.devices[device_id] = (name, ip, NEW, NEW)
+    m = make_manager(net, **options)
+
+    async def registry():
+        await asyncio.sleep(0)
+        return net.registry()
+
+    m._registry = registry
+    m.changelogs.refresh = net.refresh
+    for device_id, (_name, ip, _v, _o) in net.devices.items():
+        device = FakeShelly("AABBCC00000" + device_id[-1].upper())
+        device.native = device_id in (A, B)
+        shellys[f"http://{ip}"] = device
+    await m.scan()
+    return m
+
+
+def fake(shellys, net, device_id):
+    return shellys[f"http://{net.devices[device_id][1]}"]
+
+
+async def finished(job_of):
+    for _ in range(300):
+        await asyncio.sleep(0.01)
+        if job_of()["finished"]:
+            return job_of()
+    raise AssertionError("not finished")
+
+
+def written_files():
+    """Everything the app wrote to its data folder (state, log, keys, backups)."""
+    return b"".join(p.read_bytes() for p in data_paths.DATA_DIR.rglob("*") if p.is_file())
+
+
+# ---------------------------------------------------------------- Device side (shelly_backup)
+
+
+def test_native_capable_and_key():
+    """Gen2+ with firmware 2.2.1 or later and no battery; the key is printable and short."""
+    assert shelly_backup.native_capable(2, "2.2.1", False)
+    assert shelly_backup.native_capable(3, "2.3.0-beta1", None)
+    for gen, version, battery in ((1, "2.2.1", False), (2, "2.2.0", False), (2, "2.2.1", True), (2, None, False)):
+        assert not shelly_backup.native_capable(gen, version, battery)
+    assert shelly_backup.native_key("  abc-123 ") == "abc-123"
+    for bad in (None, "", " ", "x" * 129, "a\nb", 42):
+        with pytest.raises(ValueError, match="Enter the key"):
+            shelly_backup.native_key(bad)
+
+
+async def test_native_detection(one):
+    """Only a device that lists Sys.CreateBackup has device backups."""
+    assert await shelly_backup.native_supported(target())
+    one.native = False
+    assert not await shelly_backup.native_supported(target())
+
+
+async def test_native_create_restarts_waits_and_downloads(one, monkeypatch):
+    """Encrypted always; restart, new backup reported, download in blocks."""
+    monkeypatch.setattr(shelly_backup, "NATIVE_BLOCK", 100)
+    steps = []
+    archive, key = await shelly_backup.native_create(target(), steps.append)
+    assert one.native_params == [{"encrypt": True}] and one.restarts == 1
+    assert key == NATIVE_KEY and archive == one.backup and len(archive) > 100
+    assert steps == ["create", "restart", "wait", "download"]
+    assert one.calls.count("Sys.DownloadBackup") == -(-len(archive) // 100)
+
+
+async def test_native_create_reports_what_went_wrong(one, monkeypatch):
+    """An error of the device, no new backup after the restart, a device that does not
+    come back – nothing is returned."""
+    one.native_error = "no space"
+    with pytest.raises(ShellyError, match="could not create the backup .no space"):
+        await shelly_backup.native_create(target(), lambda _s: None)
+    one.native_error = None
+    one.native_stuck = True
+    with pytest.raises(ShellyError, match="restarted but reported no new backup"):
+        await shelly_backup.native_create(target(), lambda _s: None)
+    one.native_stuck = False
+    gone = one.restart
+
+    def restart():
+        gone()
+        one.down = True
+
+    monkeypatch.setattr(one, "restart", restart)
+    with pytest.raises(ShellyError, match=shelly_backup.NATIVE_GONE):
+        await shelly_backup.native_create(target(), lambda _s: None)
+
+
+async def test_unencrypted_device_backup_is_refused(one, net, shellys, tmp_path):
+    """A device backup that is not encrypted (it holds the Wi-Fi password in clear) is
+    never returned, stored, uploaded, imported or offered for download."""
+    one.native_plain = True
+    with pytest.raises(ShellyError, match="not encrypted"):
+        await shelly_backup.native_create(target(), lambda _s: None)
+    assert not shelly_backup.native_encrypted(native_zip(encrypted=False))
+    assert not shelly_backup.native_encrypted(b"PK\x03\x04 no zip")
+    one.manifest["encrypt"] = False
+    with pytest.raises(ShellyError, match="not encrypted"):
+        await shelly_backup.native_upload(target(), native_zip())
+    meta = {"id": "0123456789abcdef", "mac": "AABBCC00000A", "gen": 2, "at": 1_700_000_000, "kind": "native"}
+    with pytest.raises(BackupError, match="not encrypted"):
+        backup_store.clean_imported(meta, backup_store.native_data(native_zip(encrypted=False)))
+    # In the manager: nothing is stored, the run reports the refusal
+    del shellys["http://192.168.1.10"]
+    mgr = await native_manager(net, shellys)
+    fake(shellys, net, A).native_plain = True
+    ids = mgr.reserve_backup_run([A], "native")
+    await mgr.run_backups(ids, "alice")
+    result = mgr.backup_job["results"][0]
+    assert result["result"] == "refused" and "not encrypted" in result["detail"]
+    assert not mgr.backups.of("AABBCC00000A") and mgr.take_run_keys() == []
+    # A stored archive that is not encrypted (e.g. from an older store) is neither
+    # offered for download nor restored
+    entry = mgr.backups.add(
+        {"id": "00000000000000aa", "at": 1_700_000_000, "reason": "manual", "kind": "native", "mac": "AABBCC00000A",
+         "gen": 2, "device": "Kitchen", "model": "SNSW-001X16EU", "type": "Plus1", "parts": {"settings": True},
+         "digest": "d" * 64},
+        backup_store.native_data(native_zip(encrypted=False)),
+    )  # fmt: skip
+    with pytest.raises(ShellyError, match="not encrypted"):
+        await mgr.prepare_backup_download(entry["id"], "alice")
+    mgr.reserve_restore(entry["id"], None, None, "alice", key=NATIVE_KEY, erase_acknowledged=True)
+    await mgr.run_restore()
+    assert "not encrypted" in mgr.restore_job["error"] and fake(shellys, net, A).upload == bytearray()
+
+
+def test_store_kind_and_native_import():
+    """Every entry has a kind ("app" when missing: older backups); an imported device
+    backup gets its digest from the archive."""
+    meta = {"id": "0123456789abcdef", "mac": "AABBCC00000A", "gen": 2, "at": 1_700_000_000}
+    assert backup_store.clean_meta(dict(meta))["kind"] == "app"
+    assert backup_store.clean_meta({**meta, "kind": "other"})["kind"] == "app"
+    archive = native_zip()
+    clean = backup_store.clean_imported({**meta, "kind": "native"}, backup_store.native_data(archive))
+    assert clean["kind"] == "native" and clean["digest"] == backup_store.native_digest(archive)
+    assert backup_store.native_archive(backup_store.native_data(archive)) == archive
+    for bad in ({}, {"native": ""}, {"native": "%%%"}):
+        with pytest.raises(BackupError):
+            backup_store.native_archive(bad)
+
+
+# ---------------------------------------------------------------- Manager: backups and keys
+
+
+async def test_detection_at_the_check_and_in_the_state(net, shellys):
+    """The check asks a device once per firmware whether it can make a device backup."""
+    mgr = await native_manager(net, shellys)
+    assert [mgr.native_support(mgr.devices[d]) for d in (A, B, C)] == [True, True, False]
+    fake(shellys, net, B).native = False
+    del mgr.devices[B]["native_backup"]
+    await mgr.check_device(B)
+    assert mgr.native_support(mgr.devices[B]) is False
+    calls = fake(shellys, net, A).calls.count("Shelly.ListMethods")
+    await mgr.check_device(A)
+    assert fake(shellys, net, A).calls.count("Shelly.ListMethods") == calls  # known for this firmware
+    state = mgr.public_state()
+    assert state["backup_keys_store"] is False and state["backup_native_parallel"] == 1
+    assert {d["id"]: d["native_backup"] for d in state["devices"]}[A] is True
+
+
+async def test_run_of_device_backups_with_fallback_and_keys_shown_once(net, shellys):
+    """A device that cannot make a device backup gets an app backup (warning); the key is
+    handed out once and is written nowhere – the archive is stored encrypted."""
+    mgr = await native_manager(net, shellys)
+    with pytest.raises(ValueError):
+        mgr.reserve_backup_run([A], "zip")
+    ids = mgr.reserve_backup_run([A, C], "native")
+    assert mgr.backup_job["device"] is None and mgr.backup_job["keys_stored"] is False
+    await mgr.run_backups(ids, "alice")
+    results = {r["device"]: r for r in mgr.backup_job["results"]}
+    assert results["Kitchen"]["kind"] == "native" and results["Kitchen"]["severity"] == "success"
+    assert results["Garage"]["kind"] == "app" and results["Garage"]["fallback"] == "unsupported"
+    assert results["Garage"]["severity"] == "warning" and mgr.backup_job["keys"] == 1
+    assert fake(shellys, net, C).restarts == 0 and fake(shellys, net, A).restarts == 1
+    run = mgr.events.entries[-1]
+    assert run["result"] == "2 stored (1 device backups, 1 app backups)" and run["type"] == "native"
+    native = mgr.backups.of("AABBCC00000A")[0]
+    assert native["kind"] == "native" and native["size"] > 0
+    view = mgr.backups_view()
+    kitchen = next(d for d in view["devices"] if d["id"] == A)
+    assert kitchen["native"] is True and kitchen["backups"][0]["kind"] == "native"
+    assert kitchen["backups"][0]["key"] is False and view["keys_stored"] is False
+    mgr.save()
+    assert NATIVE_KEY.encode() not in written_files() and b"manifest.json" not in written_files()
+    assert NATIVE_KEY not in json.dumps(mgr.public_state())
+    assert mgr.take_run_keys() == [{"id": A, "device": "Kitchen", "key": NATIVE_KEY}]
+    assert mgr.take_run_keys() == [] and mgr.backup_job["keys"] == 0
+    mgr.clear_backup_run()
+    assert mgr.backup_job is None
+
+
+async def test_keys_are_not_taken_before_the_run_ends(net, shellys):
+    mgr = await native_manager(net, shellys)
+    mgr.reserve_backup_run([A], "native")
+    with pytest.raises(ShellyError, match="not finished"):
+        mgr.take_run_keys()
+
+
+async def test_battery_and_gen1_fall_back_without_restart(net, shellys):
+    mgr = await native_manager(net, shellys)
+    mgr.devices[B]["battery"] = True
+    ids = mgr.reserve_backup_run([B], "native")
+    await mgr.run_backups(ids, "alice")
+    assert mgr.backup_job["results"][0]["fallback"] == "battery" and fake(shellys, net, B).restarts == 0
+    assert mgr.backup_job["device"] == "Hall"
+
+
+async def test_stored_keys_show_key_and_switching_the_option_off(net, shellys):
+    """With the option on the key is stored encrypted, "Show key" returns it (logged without
+    the key); switching it off deletes every key and is logged with the count."""
+    mgr = await native_manager(net, shellys, backup_keys_store=True)
+    ids = mgr.reserve_backup_run([A, B], "native")
+    assert mgr.backup_job["keys_stored"] is True
+    await mgr.run_backups(ids, "alice")
+    assert mgr.backup_job["keys"] == 0 and mgr.take_run_keys() == []
+    bid = mgr.backups.of("AABBCC00000A")[0]["id"]
+    assert mgr.backup_keys.get(bid) == NATIVE_KEY
+    raw = data_paths.BACKUP_KEYS_FILE.read_bytes()
+    assert NATIVE_KEY.encode() not in raw and oct(data_paths.BACKUP_KEYS_FILE.stat().st_mode & 0o777) == "0o600"
+    assert mgr._entry_view(mgr.backups.get(bid))["key"] is True
+    assert mgr.show_backup_key(bid, "alice") == NATIVE_KEY
+    shown = mgr.events.entries[-1]
+    assert shown["event"] == "key_shown" and NATIVE_KEY not in json.dumps(mgr.events.entries)
+    mgr.delete_backup(mgr.backups.of("AABBCC00000B")[0]["id"], True, "alice")
+    assert len(mgr.backup_keys.entries) == 1
+    await mgr.save_options({"backup_keys_store": False}, "alice")
+    assert not mgr.backup_keys.entries and not mgr.backup_keys.has(bid)
+    deleted = [e for e in mgr.events.entries if e.get("event") == "keys_deleted"]
+    assert deleted[-1]["count"] == 1
+    with pytest.raises(ShellyError, match="No key"):
+        mgr.show_backup_key(bid, "alice")
+
+
+async def test_key_that_cannot_be_stored_discards_the_backup(net, shellys, monkeypatch):
+    mgr = await native_manager(net, shellys, backup_keys_store=True)
+
+    def broken(*_a):
+        raise ShellyError("disk full")
+
+    monkeypatch.setattr(mgr.backup_keys, "store", broken)
+    ids = mgr.reserve_backup_run([A], "native")
+    await mgr.run_backups(ids, "alice")
+    assert mgr.backup_job["results"][0]["result"] == "refused" and not mgr.backups.of("AABBCC00000A")
+
+
+async def test_device_waiting_for_its_turn_is_checked_again_before_its_restart(net, shellys, monkeypatch):
+    """One device backup at a time: work that started on a waiting device (here Reload
+    Device Info) refuses its device backup when its turn comes – it is never restarted
+    under that work; the same for a password action and a restart already running."""
+    mgr = await native_manager(net, shellys, backup_native_parallel=1)
+    create = shelly_backup.native_create
+    first = []
+
+    async def busy_meanwhile(target, step):
+        first.append(net.at_ip(shelly_net.origin_ip(target.origin)))
+        other = B if first[0] == A else A
+        if len(first) == 1:
+            mgr.reloading.add(other)  # started while the device waits for its turn
+        return await create(target, step)
+
+    monkeypatch.setattr(shelly_backup, "native_create", busy_meanwhile)
+    ids = mgr.reserve_backup_run([A, B], "native")
+    await mgr.run_backups(ids, "alice")
+    other = B if first[0] == A else A
+    results = {r["id"]: r for r in mgr.backup_job["results"]}
+    assert results[first[0]]["kind"] == "native" and results[other]["result"] == "refused"
+    assert results[other]["detail"] == manager_core.BLOCKER_TEXTS[manager_core.BLOCK_RELOADING]
+    assert fake(shellys, net, other).restarts == 0 and first == [first[0]]
+    mgr.reloading.clear()
+    mgr.clear_backup_run()
+    mgr.password_actions[A] = 1
+    ended = asyncio.Event()
+    mgr.restarting[B] = ended  # a restart from the app: its entry stays untouched
+    ids = mgr.reserve_backup_run([A, B], "native")
+    await mgr.run_backups(ids, "alice")
+    assert {r["result"] for r in mgr.backup_job["results"]} == {"refused"}
+    assert mgr.restarting[B] is ended and fake(shellys, net, A).restarts == (1 if first[0] == A else 0)
+
+
+async def test_schedule_run_stops_its_device_backups_once_the_keys_are_off(net, shellys, monkeypatch):
+    """Store keys of device backups switched off during a schedule run of device backups:
+    the backup of the running device is not stored (its key would be lost) and the devices
+    still waiting are refused without a restart; no key comes back."""
+    mgr = await native_manager(net, shellys, backup_keys_store=True, backup_native_parallel=1)
+    item = mgr.create_schedule({"name": "Device backup", "action": "backup", "backup_type": "native",
+                                "time": "03:30", "repeat": {"kind": "daily"}, "devices": [A, B], "pause": 0}, "alice")
+    create = shelly_backup.native_create
+
+    async def option_off_meanwhile(target, step):
+        found = await create(target, step)
+        await mgr.save_options({"backup_keys_store": False}, "alice")
+        return found
+
+    monkeypatch.setattr(shelly_backup, "native_create", option_off_meanwhile)
+    mgr.reserve_schedule_run(item["id"])
+    await mgr.run_schedule_now(item["id"], "alice")
+    assert not mgr.backups.of("AABBCC00000A") and not mgr.backups.of("AABBCC00000B")
+    assert fake(shellys, net, A).restarts + fake(shellys, net, B).restarts == 1
+    assert mgr.schedules[0]["paused"] == "keys" and not mgr.backup_keys.entries
+    assert "0 stored" in mgr.events.entries[-1]["result"]
+
+
+# ---------------------------------------------------------------- Manager: restore and download
+
+
+async def make_native(mgr, device_id=A):
+    ids = mgr.reserve_backup_run([device_id], "native")
+    await mgr.run_backups(ids, "alice")
+    keys = mgr.take_run_keys()
+    mgr.clear_backup_run()
+    return mgr.backups.of("AABBCC00000" + device_id[-1].upper())[0], keys
+
+
+async def test_restore_of_a_device_backup(net, shellys):
+    """Check list, the erase confirmation and the key; app backup "Before restore", upload,
+    Sys.RestoreBackup with the key, wait for the device."""
+    mgr = await native_manager(net, shellys)
+    entry, keys = await make_native(mgr)
+    device = fake(shellys, net, A)
+    preview = await mgr.preview_restore(entry["id"])
+    assert preview["native"] is True and preview["key_stored"] is False and preview["same_device"] is True
+    assert preview["supported"] is True and preview["reachable"] is True and "other" not in preview
+    with pytest.raises(ValueError, match="not confirmed"):
+        mgr.reserve_restore(entry["id"], None, None, "alice", key=NATIVE_KEY)
+    with pytest.raises(ValueError, match="Enter the key"):
+        mgr.reserve_restore(entry["id"], None, None, "alice", erase_acknowledged=True)
+    mgr.reserve_restore(entry["id"], None, None, "alice", key=keys[0]["key"], erase_acknowledged=True)
+    assert mgr.restore_job["steps"] == ["backup", "upload", "restore", "wait"]
+    assert NATIVE_KEY not in json.dumps(mgr.restore_view())
+    await mgr.run_restore()
+    job = mgr.restore_job
+    assert job["error"] is None and job["result"]["native"] is True and job["result"]["confirmed"] is True
+    assert device.restored == [NATIVE_KEY] and bytes(device.upload) == device.backup
+    assert mgr.backups.of("AABBCC00000A")[0]["reason"] == "restore" and mgr._restore_key is None
+    restored = mgr.events.entries[-1]
+    assert restored["event"] == "restored" and restored["type"] == "native"
+    assert NATIVE_KEY.encode() not in written_files()
+
+
+async def test_restore_goes_only_to_the_chosen_device_not_to_another_one_at_its_address(net, shellys, monkeypatch):
+    """Another Shelly of the same model answers at the address of the chosen device (e.g. the
+    address went to another device): the preview refuses it (for the preselected own device as
+    refusal, with the choice of targets), the restore stops before anything reaches it – no
+    "Before restore" under its MAC address, no upload, no restore."""
+    mgr = await native_manager(net, shellys)
+    entry, keys = await make_native(mgr)
+    other = FakeShelly("AABBCC0000FF")
+    other.native = True
+    shellys["http://192.168.1.10"] = other
+    info_of = shelly.device_info
+
+    async def replaced(*args, **kwargs):
+        info = await info_of(*args, **kwargs)
+        return {**info, "mac": "AABBCC0000FF"} if "192.168.1.10" in args[1] else info
+
+    monkeypatch.setattr(shelly, "device_info", replaced)
+    preview = await mgr.preview_restore(entry["id"])
+    assert preview["refusal"] == manager_backups.TARGET_FOREIGN and preview["device"]["id"] == A
+    assert [x["id"] for x in preview["targets"]] == [A, B] and "same_device" not in preview
+    with pytest.raises(ShellyError, match="Another device answers at the address of this device"):
+        await mgr.preview_restore(entry["id"], A)
+    mgr.reserve_restore(entry["id"], None, None, "alice", key=keys[0]["key"], erase_acknowledged=True)
+    await mgr.run_restore()
+    assert mgr.restore_job["error"] == "Another device answers at the address – nothing was restored"
+    assert other.restored == [] and not other.upload and not mgr.backups.of("AABBCC0000FF")
+    assert mgr.events.entries[-1]["event"] == "restore_failed"
+
+
+async def test_preview_names_a_refusal_of_the_own_device_with_the_choice(net, shellys):
+    """The preselected own device is busy: the first preview answers with the refusal and the
+    targets (the dialog still offers another device); a chosen busy target raises."""
+    mgr = await native_manager(net, shellys)
+    entry, _keys = await make_native(mgr)
+    mgr.reloading.add(A)
+    preview = await mgr.preview_restore(entry["id"])
+    assert preview["refusal"] == manager_core.BLOCKER_TEXTS[manager_core.BLOCK_RELOADING]
+    assert preview["device"]["id"] == A and [x["id"] for x in preview["targets"]] == [A, B]
+    with pytest.raises(ShellyError, match=manager_core.BLOCKER_TEXTS[manager_core.BLOCK_RELOADING]):
+        await mgr.preview_restore(entry["id"], A)
+    assert (await mgr.preview_restore(entry["id"], B))["supported"] is True
+
+
+async def test_restore_with_a_wrong_key_or_another_model(net, shellys):
+    mgr = await native_manager(net, shellys, backup_keys_store=True)
+    entry, _keys = await make_native(mgr)
+    mgr.reserve_restore(entry["id"], None, None, "alice", key="ignored", erase_acknowledged=True)  # stored key used
+    await mgr.run_restore()
+    assert mgr.restore_job["error"] is None
+    mgr.clear_restore()
+    await mgr.save_options({"backup_keys_store": False}, "alice")
+    mgr.reserve_restore(entry["id"], None, None, "alice", key="wrong-key", erase_acknowledged=True)
+    await mgr.run_restore()
+    assert "wrong key" in mgr.restore_job["error"]
+    mgr.clear_restore()
+    fake(shellys, net, A).manifest["model"] = "S3SW-002P16EU"
+    mgr.reserve_restore(entry["id"], None, None, "alice", key=NATIVE_KEY, erase_acknowledged=True)
+    await mgr.run_restore()
+    assert "another model" in mgr.restore_job["error"]
+
+
+async def test_restore_of_a_device_backup_to_another_listed_device_of_the_model(net, shellys):
+    """The dialog's choice: the own device first, then the listed devices of the model that can
+    make device backups (Garage runs an older firmware). Restored to Hall: Hall's app backup
+    "Before restore", upload and restore on Hall only, Kitchen untouched, the restored backup
+    stays, the log names Hall and the device the backup was made on."""
+    mgr = await native_manager(net, shellys)
+    entry, keys = await make_native(mgr)
+    kitchen, hall = fake(shellys, net, A), fake(shellys, net, B)
+    preview = await mgr.preview_restore(entry["id"])
+    assert preview["targets"] == [{"id": A, "name": "Kitchen", "own": True}, {"id": B, "name": "Hall", "own": False}]
+    assert preview["device"]["id"] == A and preview["same_device"] is True
+    preview = await mgr.preview_restore(entry["id"], B)
+    assert preview["device"]["id"] == B and preview["same_device"] is False and preview["supported"] is True
+    assert "other" not in preview and preview["reachable"] is True and preview["device"]["version"] == NEW
+    mgr.reserve_restore(entry["id"], None, None, "alice", key=keys[0]["key"], erase_acknowledged=True, target=B)
+    assert mgr.restore_job["device"] == B and mgr.restore_job["name"] == "Hall" and B in mgr.restoring
+    await mgr.run_restore()
+    job = mgr.restore_job
+    assert job["error"] is None and job["result"]["same_device"] is False and job["result"]["confirmed"] is True
+    assert hall.restored == [NATIVE_KEY] and bytes(hall.upload) == kitchen.backup
+    assert kitchen.restored == [] and not kitchen.upload
+    safety = mgr.backups.of("AABBCC00000B")[0]
+    assert safety["reason"] == "restore" and safety["kind"] == "app" and safety["at"] == job["safety"]
+    assert [b["id"] for b in mgr.backups.of("AABBCC00000A")] == [entry["id"]] and not mgr.restoring
+    restored = mgr.events.entries[-1]
+    assert restored["event"] == "restored" and restored["device"] == "Hall" and restored["backup_device"] == "Kitchen"
+    assert restored["other_device"] is True and NATIVE_KEY.encode() not in written_files()
+
+
+async def test_restore_target_is_refused_unless_listed_of_the_model_supported_and_free(net, shellys):
+    """Another model, a device without sure device backups, a removed or busy device, an
+    unknown ID: refused before anything is sent; an app backup only to its own device; the
+    manifest the target reads must name its model too."""
+    mgr = await native_manager(net, shellys)
+    entry, keys = await make_native(mgr)
+    hall = fake(shellys, net, B)
+    restore = {"key": keys[0]["key"], "erase_acknowledged": True}
+    assert C not in [x["id"] for x in mgr.restore_targets(entry)]  # Garage: firmware without device backups
+    for target, text in ((C, "cannot restore a device backup"), ("x" * 32, "listed device"), (["a"], "listed device")):
+        with pytest.raises((ShellyError, ValueError), match=text):
+            await mgr.preview_restore(entry["id"], target)
+        with pytest.raises((ShellyError, ValueError), match=text):
+            mgr.reserve_restore(entry["id"], None, None, "alice", target=target, **restore)
+    mgr.devices[B]["model"] = "S3SW-002P16EU"
+    assert [x["id"] for x in mgr.restore_targets(entry)] == [A]
+    with pytest.raises(ShellyError, match="another model"):
+        await mgr.preview_restore(entry["id"], B)
+    mgr.devices[B]["model"] = "SNSW-001X16EU"
+    mgr.devices[B]["removed"] = True
+    assert [x["id"] for x in mgr.restore_targets(entry)] == [A]
+    with pytest.raises(ShellyError, match="Removed from Home Assistant"):
+        mgr.reserve_restore(entry["id"], None, None, "alice", target=B, **restore)
+    del mgr.devices[B]["removed"]
+    mgr.reloading.add(B)
+    assert B in [x["id"] for x in mgr.restore_targets(entry)]  # busy devices are offered; the restore says why not
+    with pytest.raises(ShellyError, match=manager_core.BLOCKER_TEXTS[manager_core.BLOCK_RELOADING]):
+        await mgr.preview_restore(entry["id"], B)
+    with pytest.raises(ShellyError, match=manager_core.BLOCKER_TEXTS[manager_core.BLOCK_RELOADING]):
+        mgr.reserve_restore(entry["id"], None, None, "alice", target=B, **restore)
+    mgr.reloading.discard(B)
+    await mgr.backup_now(C, "alice")
+    app = mgr.backups.of("AABBCC00000C")[0]
+    with pytest.raises(ValueError, match="only to the device it was made on"):
+        await mgr.preview_restore(app["id"], A)
+    with pytest.raises(ValueError, match="only to the device it was made on"):
+        mgr.reserve_restore(app["id"], ["settings"], None, "alice", target=A)
+    assert (await mgr.preview_restore(app["id"], C))["device"]["id"] == C
+    hall.manifest["model"] = "S3SW-002P16EU"  # the target reads the archive as made on another model
+    mgr.reserve_restore(entry["id"], None, None, "alice", target=B, **restore)
+    await mgr.run_restore()
+    assert "another model" in mgr.restore_job["error"] and hall.restored == []
+    failed = mgr.events.entries[-1]
+    assert failed["event"] == "restore_failed" and failed["device"] == "Hall" and failed["backup_device"] == "Kitchen"
+
+
+async def test_device_backup_of_a_device_no_longer_listed_goes_to_a_chosen_device(net, shellys):
+    """Its own device is gone: the check list waits for a target (no default), the restore
+    without one is refused; the chosen device of the model gets it."""
+    mgr = await native_manager(net, shellys)
+    entry, keys = await make_native(mgr)
+    del mgr.devices[A]
+    preview = await mgr.preview_restore(entry["id"])
+    assert preview["device"] is None and preview["targets"] == [{"id": B, "name": "Hall", "own": False}]
+    with pytest.raises(ValueError, match="Choose the device"):
+        mgr.reserve_restore(entry["id"], None, None, "alice", key=keys[0]["key"], erase_acknowledged=True)
+    mgr.reserve_restore(entry["id"], None, None, "alice", key=keys[0]["key"], erase_acknowledged=True, target=B)
+    await mgr.run_restore()
+    assert mgr.restore_job["error"] is None and fake(shellys, net, B).restored == [NATIVE_KEY]
+
+
+async def test_restore_to_another_device_follows_its_certificate_and_stored_key(net, shellys):
+    """A target reached over HTTPS without a trusted certificate: preview and restore stop
+    before anything reaches it (no "Before restore", no upload). With stored keys the stored
+    key is used for another target too."""
+    mgr = await native_manager(net, shellys, backup_keys_store=True)
+    entry, _keys = await make_native(mgr)
+    hall = fake(shellys, net, B)
+    net.https[B] = CERT_ONE
+    await mgr.check_device(B)
+    assert manager_core.needs_review(mgr.devices[B]) and B in [x["id"] for x in mgr.restore_targets(entry)]
+    hall.calls.clear()
+    with pytest.raises(shelly.CertificateUntrustedError):
+        await mgr.preview_restore(entry["id"], B)
+    mgr.reserve_restore(entry["id"], None, None, "alice", key="ignored", erase_acknowledged=True, target=B)
+    await mgr.run_restore()
+    assert shelly.CERT_UNTRUSTED in mgr.restore_job["error"]
+    assert not hall.calls and not hall.upload and hall.restored == [] and not mgr.backups.of("AABBCC00000B")
+    mgr.clear_restore()
+    await mgr.trust_certificate(B, CERT_ONE.hex(), user="alice")
+    mgr.reserve_restore(entry["id"], None, None, "alice", key="ignored", erase_acknowledged=True, target=B)
+    await mgr.run_restore()
+    assert mgr.restore_job["error"] is None and hall.restored == [NATIVE_KEY]
+    assert mgr.backups.of("AABBCC00000B")[0]["reason"] == "restore"
+
+
+async def test_download_of_a_device_backup(net, shellys):
+    """The archive of the device as it is (no password of this app), single use."""
+    mgr = await native_manager(net, shellys)
+    entry, _keys = await make_native(mgr)
+    prepared = await mgr.prepare_backup_download(entry["id"], "alice")
+    assert prepared["kind"] == "native" and prepared["key"] is False and "password" not in prepared
+    assert prepared["filename"].startswith("device-backup-") and prepared["filename"].endswith(".zip")
+    c = await web_client(mgr)
+    try:
+        r = await c.get(f"/api/backups/download/{prepared['token']}")
+        assert r.status == 200 and await r.read() == fake(shellys, net, A).backup
+    finally:
+        await c.close()
+
+
+# ---------------------------------------------------------------- Schedules
+
+
+async def test_schedules_of_device_backups_need_stored_keys(net, shellys):
+    """Without stored keys no schedule of device backups; switching the option off pauses
+    them, saving one again takes the pause off."""
+    mgr = await native_manager(net, shellys)
+    data = {"name": "Device backup", "action": "backup", "backup_type": "native", "time": "03:30",
+            "repeat": {"kind": "daily"}, "devices": [A, C], "pause": 0}  # fmt: skip
+    with pytest.raises(ValueError, match="Store keys of device backups"):
+        mgr.create_schedule(data, "alice")
+    for unknown in ("zip", ["native"], {"type": "native"}):  # also no TypeError for an unhashable value
+        with pytest.raises(ValueError, match="Backup type"):
+            mgr.create_schedule({**data, "backup_type": unknown}, "alice")
+    await mgr.save_options({"backup_keys_store": True}, "alice")
+    item = mgr.create_schedule(data, "alice")
+    assert item["backup_type"] == "native" and "paused" not in item
+    mgr.reserve_schedule_run(item["id"])
+    await mgr.run_schedule_now(item["id"], "alice")
+    run = mgr.events.entries[-1]
+    assert run["kind"] == "schedule" and run["type"] == "native"
+    assert run["result"].startswith("2 stored (1 device backups, 1 app backups)")
+    assert mgr.schedules[0]["last"]["counts"]["native"] == 1 and mgr.schedules[0]["last"]["severity"] == "warning"
+    assert fake(shellys, net, A).restarts == 1 and mgr.backup_keys.entries
+    await mgr.save_options({"backup_keys_store": False}, "alice")
+    paused = mgr.schedules[0]
+    assert paused["on"] is False and paused["paused"] == "keys" and paused["next"] is None
+    assert mgr.schedules_view()[0]["paused"] == "keys"
+    with pytest.raises(ShellyError, match="No device backup without stored keys"):
+        mgr.reserve_schedule_run(item["id"])
+    app = mgr.update_schedule(item["id"], {**data, "backup_type": "app"}, "alice")
+    assert "paused" not in app and app["backup_type"] == "app"
+
+
+# ---------------------------------------------------------------- API
+
+
+async def test_http_device_backups_and_keys(net, shellys):
+    """The keys leave the app only by POST with the CSRF token and are never cached."""
+    mgr = await native_manager(net, shellys)
+    c = await web_client(mgr)
+    hdr = {"X-CSRF-Token": c.csrf}
+    try:
+        r = await c.post("/api/backups/run", json={"devices": [A], "type": "native"}, headers=hdr)
+        assert (await r.json()) == {"started": True, "total": 1}
+        await finished(lambda: mgr.backup_job)
+        state = await (await c.get("/api/state")).text()
+        assert NATIVE_KEY not in state
+        assert (await c.post("/api/backups/run/keys", json={})).status == 403
+        r = await c.post("/api/backups/run/keys", json={}, headers=hdr)
+        assert r.headers["Cache-Control"] == "no-store"
+        assert (await r.json())["keys"] == [{"id": A, "device": "Kitchen", "key": NATIVE_KEY}]
+        assert (await (await c.post("/api/backups/run/keys", json={}, headers=hdr)).json())["keys"] == []
+        bid = mgr.backups.of("AABBCC00000A")[0]["id"]
+        assert (await c.post(f"/api/backups/{bid}/key", json={}, headers=hdr)).status in (400, 409)
+        await mgr.save_options({"backup_keys_store": True}, "alice")
+        mgr.backup_keys.store(bid, NATIVE_KEY)
+        assert (await c.post(f"/api/backups/{bid}/key", json={})).status == 403
+        r = await c.post(f"/api/backups/{bid}/key", json={}, headers=hdr)
+        assert r.headers["Cache-Control"] == "no-store" and (await r.json()) == {"key": NATIVE_KEY}
+        assert (await c.post("/api/backups/run", json={"devices": [A], "type": "x"}, headers=hdr)).status == 400
+        r = await c.post(f"/api/backups/{bid}/restore", json={"confirm": True}, headers=hdr)
+        assert r.status == 400 and "not confirmed" in await r.text()
+        assert (await c.post(f"/api/backups/{bid}/preview", json={"target": B})).status == 403
+        r = await c.post(f"/api/backups/{bid}/preview", json={"target": B}, headers=hdr)
+        answer = await r.json()
+        assert r.status == 200 and answer["device"]["id"] == B and answer["same_device"] is False
+        assert [x["id"] for x in answer["targets"]] == [A, B]
+        r = await c.post(f"/api/backups/{bid}/preview", json={"target": C}, headers=hdr)
+        assert r.status == 409 and "cannot restore a device backup" in await r.text()
+        body = {"confirm": True, "erase_acknowledged": True, "target": B}
+        assert (await c.post(f"/api/backups/{bid}/restore", json=body)).status == 403
+        assert (await c.post(f"/api/backups/{bid}/restore", json={**body, "target": 7}, headers=hdr)).status == 400
+        assert (await c.post(f"/api/backups/{bid}/restore", json=body, headers=hdr)).status == 200
+        await finished(lambda: mgr.restore_job)
+        assert mgr.restore_job["device"] == B and mgr.restore_job["error"] is None
+        assert fake(shellys, net, B).restored == [NATIVE_KEY]
+    finally:
+        await c.close()
+
+
+# ---------------------------------------------------------------- Devices over HTTPS
+
+
+async def test_device_backup_of_an_https_device_follows_its_certificate(net, shellys):
+    """A Shelly reached over HTTPS: without a trusted certificate nothing is sent (no
+    device backup, no restart, no app backup instead) and the presented certificate is
+    kept; trusted, the device backup runs over HTTPS only; a changed certificate stops
+    backup, preview and restore before anything is sent."""
+    mgr = await native_manager(net, shellys)
+    hall, dev = fake(shellys, net, B), mgr.devices[B]
+    net.https[B] = CERT_ONE  # the Shelly switched to HTTPS (Enhanced Security) after its first check
+    await mgr.check_device(B)
+    hall.calls.clear()
+    assert dev["origin"] == HALL_HTTPS and manager_core.needs_review(dev)
+    ids = mgr.reserve_backup_run([B], "native")
+    await mgr.run_backups(ids, "alice")
+    result = mgr.backup_job["results"][0]
+    assert result["result"] == "refused" and shelly.CERT_UNTRUSTED in result["detail"] and "fallback" not in result
+    assert not hall.calls and hall.restarts == 0 and not mgr.backups.of("AABBCC00000B")
+    assert dev["tls_seen"]["sha256"] == CERT_ONE.hex()
+    mgr.clear_backup_run()
+    await mgr.trust_certificate(B, CERT_ONE.hex(), user="alice")
+    shellys.origins.clear()
+    ids = mgr.reserve_backup_run([B], "native")
+    await mgr.run_backups(ids, "alice")
+    assert mgr.backup_job["results"][0]["kind"] == "native" and hall.restarts == 1
+    assert {origin for origin, _what in shellys.origins} == {HALL_HTTPS}
+    assert {"Shelly.ListMethods", "Sys.CreateBackup", "restart", "Sys.DownloadBackup"} <= {w for _o, w in shellys.origins}
+    keys = mgr.take_run_keys()
+    mgr.clear_backup_run()
+    entry = mgr.backups.of("AABBCC00000B")[0]
+    net.https[B] = CERT_TWO
+    calls = list(hall.calls)
+    ids = mgr.reserve_backup_run([B], "native")
+    await mgr.run_backups(ids, "alice")
+    result = mgr.backup_job["results"][0]
+    assert result["result"] == "refused" and shelly.CERT_CHANGED in result["detail"]
+    assert hall.calls == calls and hall.restarts == 1 and dev["tls_seen"]["sha256"] == CERT_TWO.hex()
+    assert manager_core.cert_state(dev) == manager_core.CERT_STATE_CHANGED
+    mgr.clear_backup_run()
+    preview = await mgr.preview_restore(entry["id"])  # the own device: named as refusal, the choice stays
+    assert shelly.CERT_CHANGED in preview["refusal"] and "targets" in preview
+    with pytest.raises(CertificateChangedError):
+        await mgr.preview_restore(entry["id"], preview["device"]["id"])
+    mgr.reserve_restore(entry["id"], None, None, "alice", key=keys[0]["key"], erase_acknowledged=True)
+    await mgr.run_restore()
+    assert shelly.CERT_CHANGED in mgr.restore_job["error"]
+    assert hall.calls == calls and not hall.upload and hall.restored == []
+
+
+async def test_a_changed_certificate_while_waiting_is_no_silence(one, monkeypatch):
+    """A device that comes back from the restart of its device backup (or of a restore) with
+    another certificate answers: the wait stops at once with the certificate error instead
+    of running out as "did not come back"."""
+    monkeypatch.setattr(shelly_backup, "NATIVE_WAIT_S", 30)
+    asked = []
+
+    def changed(*_a):
+        asked.append(1)
+        raise CertificateChangedError(shelly.CERT_CHANGED, presented=CERT_TWO)
+
+    original = one.native_rpc
+
+    def status(method, params):
+        if method == "Sys.GetStatus" and one.restarts:
+            changed()
+        return original(method, params)
+
+    monkeypatch.setattr(one, "native_rpc", status)
+    with pytest.raises(CertificateChangedError):
+        await shelly_backup.native_create(target(), lambda _s: None)
+    assert asked == [1]
+
+    async def get(*_a, **_k):
+        changed()
+
+    monkeypatch.setattr(shelly, "device_get", get)
+    with pytest.raises(CertificateChangedError):
+        await shelly_backup.native_restore(target(), NATIVE_KEY, lambda _s: None)
+    assert asked == [1, 1]

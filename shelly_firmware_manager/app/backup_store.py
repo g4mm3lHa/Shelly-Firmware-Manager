@@ -22,7 +22,9 @@ with a key stream of SHAKE-256 over a per-file key (HMAC-SHA256 of the key and t
 random nonce of the header); the tag is an HMAC-SHA256 over everything before it
 (encrypt-then-MAC, standard library only). Stored backups use the key of this app. A
 downloaded or exported backup uses a key derived from its password instead (scrypt,
-parameters and salt in the header) – the key of this app never leaves /data.
+parameters and salt in the header) – the key of this app never leaves /data. A device
+backup (kind "native") holds the archive of the device as data; it is stored the same
+way, and its download is the archive itself (encrypted with the key of the device).
 
 The key derivation (SCRYPT, SALT_BYTES, derive_key, kdf_salt) is shared with the store
 export (store_transfer): the key of an export password seals its manifest (HMAC over
@@ -40,6 +42,7 @@ for a moment: callers derive password keys in a worker thread.
 """
 
 import asyncio
+import base64
 import contextlib
 import hashlib
 import hmac
@@ -117,6 +120,12 @@ KEY_UNREADABLE = (
 
 # Fields of an index entry (the meta data of the file plus size and the two markers)
 ENTRY_TEXT = {"device": 64, "model": 64, "type": 64, "fw": 64, "note": 160}
+
+# Kind of a backup (meta "kind"): the settings the app reads ("app", also every backup
+# without the field) or the device's own complete backup ("native": data {"native": the
+# archive as base64}, encrypted with the key of the device, see shelly_backup)
+KIND_APP = "app"
+KIND_NATIVE = "native"
 
 
 class BackupError(ValueError):
@@ -245,6 +254,28 @@ def open_sealed(key: bytes, blob: bytes, wrong_key: str) -> tuple[dict[str, Any]
     return meta, data
 
 
+def native_data(archive: bytes) -> dict[str, Any]:
+    """The data of a device backup (see KIND_NATIVE)."""
+    return {"native": base64.b64encode(archive).decode()}
+
+
+def native_archive(data: dict[str, Any]) -> bytes:
+    """The archive of a device backup from its data; BackupError if it holds none."""
+    value = data.get("native")
+    try:
+        archive = base64.b64decode(value if isinstance(value, str) else "", validate=True)
+    except ValueError:
+        archive = b""
+    if not archive:
+        raise BackupError("Damaged backup file: content incomplete")
+    return archive
+
+
+def native_digest(archive: bytes) -> str:
+    """Digest of a device backup: SHA-256 of its archive."""
+    return hashlib.sha256(archive).hexdigest()
+
+
 def _count(value: object) -> int:
     """A count of the parts of a backup (0 for anything that is no small whole number)."""
     return value if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 10000 else 0
@@ -269,6 +300,7 @@ def clean_meta(meta: dict[str, Any]) -> dict[str, Any]:
         "gen": gen,
         "at": at,
         "reason": meta.get("reason") if meta.get("reason") in REASONS else "manual",
+        "kind": KIND_NATIVE if meta.get("kind") == KIND_NATIVE else KIND_APP,
         "parts": {"settings": True, **{k: _count(parts.get(k)) for k in counted}},
         "digest": meta["digest"] if isinstance(meta.get("digest"), str) and len(meta["digest"]) == 64 else None,
     }
@@ -287,6 +319,12 @@ def clean_imported(meta: dict[str, Any], data: dict[str, Any]) -> dict[str, Any]
     clean = clean_meta(meta)
     if clean["at"] > time.time() + MAX_AHEAD_S:
         raise BackupError("Damaged backup file: its time lies in the future")
+    if clean["kind"] == KIND_NATIVE:
+        archive = native_archive(data)
+        if not shelly_backup.native_encrypted(archive):
+            raise BackupError(shelly_backup.NATIVE_PLAIN)
+        clean["digest"] = native_digest(archive)
+        return clean
     try:
         clean["digest"] = shelly_backup.digest(clean["gen"], data)
     except (TypeError, ValueError, KeyError, AttributeError):
@@ -296,7 +334,7 @@ def clean_imported(meta: dict[str, Any], data: dict[str, Any]) -> dict[str, Any]
 
 class BackupStore:
     """The stored backups: files, key and index. Entries are plain JSON objects
-    {"id", "mac", "gen", "at", "reason", "note", "device", "model", "type", "fw",
+    {"id", "mac", "gen", "at", "reason", "kind", "note", "device", "model", "type", "fw",
     "parts", "digest", "size", "kept", "imported"}."""
 
     def __init__(self, folder: Path) -> None:

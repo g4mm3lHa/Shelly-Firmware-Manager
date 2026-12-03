@@ -150,7 +150,28 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   `sys.debug.websocket.enable`, written via `Sys.SetConfig` with only that field, read
   back like other settings) grey off, yellow on, "?" unknown, Gen1 greyed out ("no
   websocket debug log").
-- Action column: `.act-strip` 170 px, two rows (5 + 5 since the cloud icon), column 190 px.
+- Action column: at most 5 icons per row (32 px, gap 2 px), any number of rows; the strip
+  is 34 px per icon of a row wide (5 icons: 170 px, column 190 px), fewer than 5 icons make
+  the column narrower (at least 100 px for its title and head icon).
+- **Action icons (3.15.0, PLAN points 17–19, mockup `3.15.0-native-backup/10`, approved
+  2026-12-02):** icon (MDI "tune") after the title "Action" in the column head (wide screens
+  only) opens the list "Action icons": per entry tick (shown), icon and name, arrows up/down
+  (order; tooltip "Move <name> up/down"), "Reset action icons" last; a click keeps the list
+  open; blue dot on the head icon while the choice differs from the default; kept per
+  browser like the columns (not reset by "Reset columns"); the last shown icon cannot be
+  unticked ("At least one action icon stays shown.").
+  Selectable: the ten feature icons (default shown, in the order above) and the permanent
+  row menu entries (default hidden, in menu order): Check for updates, Downgrade (only
+  while "Allow downgrades" is on), Device details, Reload device info, Open web UI, NTP
+  server, Backups, Default configuration (only while "Manage default configurations" is on;
+  MDI "file-cog"), Ignore device (Resume device while ignored, Remove from list for a
+  removed device). Their icons are dark without a state colour; Ignore is yellow while the
+  device is ignored, Default configuration while one is set. An icon is available exactly when its row menu entry is (one rule,
+  `MENU_ACTIONS`); greyed out with the reason in the tooltip otherwise, and greyed out with
+  "<name>: not available for this device" where the row menu has no such entry (Downgrade
+  on Gen1, Open web UI without address). Not selectable (temporary, row menu only): Install
+  update / Install now, Offer update now, Cancel scheduled installation, Comparison after
+  update. Phone tiles keep the ten feature icons as labeled buttons.
 - Wide screens (2026-11-17): titles and content of all columns except "Device"
   centred (status cell and action strip too); IP and Firmware with
   `font-variant-numeric: tabular-nums`; IP in the normal font (2026-11-22, U11). Phone
@@ -496,3 +517,48 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   for Shellys reached over HTTPS: "Trusted since <date>", "Not trusted yet", "Changed" or
   "HTTPS switched off";
   none for HTTP. The IP link, "Open web UI" and the Diagnostics link accept `https://`.
+
+## Default configuration (3.15.0, PLAN.md points 12–16, mockups `3.15.0-native-backup/7`–`9`, `11`)
+- **Marker:** yellow pill "Default config" next to the status (like "Ignored", phones 26 px)
+  while the device reports a default configuration – shown whether "Manage default
+  configurations" is on or not. Tooltip: "Default configuration set on <date time>." and "A
+  factory reset restores that setup instead of emptying the device."; with the option on the
+  pill is a button (opens the dialog) and the tooltip adds "Click to replace or remove it".
+- **Device details:** row "Default configuration" in section Device: "Set on <date time>" or
+  "Not set" (none while unknown or not supported), independent of the option.
+- **Row menu:** "Default configuration" in group 3 after "Backups", only while the option is on
+  and only for devices that can keep one (listed in Home Assistant); greyed out with the reason
+  while the device is busy (installation, check, reload, restore, restart incl. device backup,
+  a run of "Back up now", a schedule run, a certificate to review): the reason as a hint below
+  the entry, unless the common hint of the menu (full check or work on the device) names one.
+  Also a selectable action icon (see Action icons).
+- **Dialog "Default configuration"** (title icon file-cog, yellow): status strip (Set yellow /
+  Not set), explanation, section Device (Device, Default configuration, "Space on the device"
+  = "up to <max_size>"), section "Set the current setup as default" or "Replace with the
+  current setup" (whole setup, no choice), password: new twice ("New password for the default
+  configuration", "Repeat the password"), its password ("Password of the default
+  configuration") or, while stored, the row "Password: Stored in this app · used
+  automatically" with the small button "Enter the password instead" (shows the field; a typed
+  password wins and is stored after success); hint whether this app stores it and "Password lost: only holding the button
+  on the device itself for 30 seconds removes the default configuration – it returns the device
+  to its true factory settings." (13a); yellow box (restart now, outputs follow the power-on
+  action; factory reset keeps the setup incl. Wi-Fi access data, remove it before passing the
+  device on); required tick; buttons "Remove …" (left, only while set), Cancel, blue "Set as
+  default" / "Replace" (enabled with the tick and the password; different passwords: error line
+  in the dialog). While the status is not known (not read yet, or unknown after a failed
+  restart) only the message "The status of the default configuration is not known yet – run
+  “Check now” first" (no "Not set" with a new password).
+- **Progress and result:** device name, check list "Requested from the device" ("Password
+  accepted, the setup fits"), "Restart" ("Waiting for the device …", then "Back after <n> s"),
+  "Default configuration stored" ("Confirmed by the device: set on <date time>"); result green
+  "<name> now has a default configuration. A factory reset restores today's setup." with the
+  hint where the password is kept. Too big: red message with the device's numbers ("the setup
+  needs <n>, the default configuration may take up to <m>"), "Nothing was changed and the
+  device was not restarted. Scripts usually take the most space …". Other errors (e.g. a wrong
+  password): red message with the device's text. Close forgets the result. Closed while it runs
+  (or the page loaded anew): the job goes on and its result opens by itself once it finished and
+  no other dialog is open.
+- **"Remove default configuration?":** status strip, "<name> keeps running as it is, no restart.
+  After the next factory reset the device is empty again.", password field (or the stored row
+  with "Enter the password instead"),
+  the 30-second hint; Cancel (back to the dialog) / red "Remove". No restart.

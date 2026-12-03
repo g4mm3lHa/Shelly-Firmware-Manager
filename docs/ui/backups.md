@@ -25,7 +25,8 @@ as the UI change). Read when you change the Backups tab, a backup dialog or the 
 - **Retention (F7):** one counter for all reasons, setting "Keep backups per device".
 - **Removed devices:** a device removed from Home Assistant keeps its backups (tag
   "Removed", no new backup). Backups of a device that is no longer listed stay as a row
-  "no longer listed": download and delete only.
+  "no longer listed": download and delete only (a device backup may still be restored to
+  another device, see "Restore" of device backups).
 - **Download (F12 b):** download icon per backup → dialog "Download backup": value list
   (device, backup, contents, file), generated password in a read-only field with copy
   icon, yellow box (sealed with it, shown only here, stored nowhere; as in the store
@@ -81,6 +82,49 @@ as the UI change). Read when you change the Backups tab, a backup dialog or the 
   reason / restart), hint naming the "Before restore" backup.
 - **Another device:** red check line "Another device", only "Close". Device not
   reachable: red check line, only "Close" (the comparison needs the device).
+
+## Device backups (native) (3.15.0, PLAN.md decisions 1-11, mockups `3.15.0-native-backup` sheets 1-6)
+- **Kind:** an additional kind next to the app backup, which stays the default. Only a
+  device detected for sure (Gen2+, firmware 2.2.1 or later, no battery device,
+  `Sys.CreateBackup` in `Shelly.ListMethods`) makes one; any other device gets an app backup
+  without restart (yellow line "App backup stored (…)" in the result). No main switch.
+- **Marks:** only a device backup has a tag: green "Device backup (native)"; contents
+  "Complete device backup". Same counter "Keep backups per device"; no filter of its own.
+- **Back up now:** section "Backup type" on top (App backup preselected, Device backup
+  (native) with its text); with the device backup a yellow hint (restart, key, fallback,
+  the setting that stores keys). Device list tags "Device backup possible" / "App backup
+  only" only where known for sure. One device that can: small dialog "Back up <name>" with
+  the same choice; a device that cannot goes straight to the app backup.
+- **Progress and result:** one device shows its steps (creating, restarting, waiting,
+  downloading, storing). Result "n of m devices backed up (x device backups, y app
+  backups)". Keys not stored: section "Keys of the device backups" with one row per device
+  (name, key, copy icon), "Copy all" top right above the list with the copy icon (lines
+  "Device: key"), yellow box (shown only now, Wi-Fi passwords inside, keep apart, the
+  setting); the dialog closes (also X and Escape) only after the tick "I have saved the
+  key(s)". Keys stored: one line that says so.
+- **Show key:** while keys are stored, a key icon per device backup opens "Key of the
+  device backup": hidden key, "Show" fetches it (POST, no-store), copy icon, yellow box
+  (whoever has key and file reads everything; not in the log).
+- **Download:** the device's own ZIP; dialog with value list (type Device backup
+  (native)), yellow box (device key, not an app password; without the key no restore),
+  with stored keys a section "Key of the backup" (hidden, "Show key"); "Download" only after
+  the tick "I understand". No import of such a file.
+- **Restore:** title "Restore device backup?"; section "Restore to" (select): the backup's
+  own device preselected while it is listed (marked "(device of the backup)"), else
+  "Choose a device"; offered are only listed devices of the same model with sure device
+  backup support (as in the lists) that are not removed (PLAN.md 21); busy ones are offered
+  and the check says why not. A refusal of the preselected own device (busy, certificate,
+  another device at its address) is a red check line below the choice, never a dialog
+  without it. Only the chosen device is restored: another MAC address at its address is
+  refused (preview and restore). The check list and the key refer to the chosen device; a
+  change reads it again. Own device no longer listed: Restore stays enabled for device
+  backups (app backups: own device only). Check list: same device (green) or "Another
+  device of the same model" (yellow: cloud, Bluetooth pairings and Matter set up again),
+  another model (red, only "Close"), firmware supports the restore, reachable, key stored
+  in this app (else a required key field). Red box (file system erased, ALL replaced,
+  immediate restart; app backup "Before restore" first, no restart) with the required tick
+  "I know the device is erased and restarts at once"; red "Restore" enabled after it.
+  Progress: Before restore, upload, restore, waiting for the device.
 
 ## German (F17)
 Backups, Jetzt sichern, Wiederherstellen, Anlass, Behalten, Vor Update, Kein Backup.

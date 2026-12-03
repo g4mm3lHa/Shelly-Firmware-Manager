@@ -48,7 +48,7 @@ import shelly_cloud
 import shelly_net
 from backup_store import normalize_mac
 from events import worst
-from manager_backups import Backups
+from manager_backups import PASSWORD_RUNNING, Backups
 from manager_core import (
     ACTIVITY_CHECKING,
     ACTIVITY_DOWNLOADING,
@@ -121,7 +121,7 @@ REMOVED_UNREACHABLE = "Removed from Home Assistant / the Shelly integration and 
 CERT_NOT_HTTPS = "The Shelly is reached over HTTP – it has no certificate to review"
 CERT_READ_FAILED = "The certificate of the Shelly could not be read ({error})"
 CERT_MOVED = "The certificate changed while you reviewed it – open the dialog again"
-CERT_PASSWORD_RUNNING = "A password action is running on this Shelly – please try again afterwards"  # noqa: S105
+CERT_PASSWORD_RUNNING = PASSWORD_RUNNING
 CERT_UNCONFIRMED = "Confirmation incomplete"  # a changed certificate is trusted only with acknowledged
 CERT_SKIP_CHANGED = "The certificate changed – review it on its own in the device's status"
 CERT_SKIP_TRUSTED = "The certificate is trusted already"
@@ -464,10 +464,15 @@ class Checks(Backups):
         A device that is no longer in the registry is marked removed and checked at
         its last address if it still answers there (finding in the log either way).
         A stored entry that turns out to be a sub-device of a Shelly (see _shelly_entries)
-        is dropped silently: not contacted, nothing logged, status None.
+        is dropped silently: not contacted, nothing logged, status None. A device removed
+        between its reservation and the start releases the reservation (KeyError).
         Home Assistant is read in one scope (_ha_reads) that ends before the device is
         contacted; answers of up to HA_CACHE_S are reused (see ManagerCore._ha_cached)."""
         if device_id not in self.devices:
+            if self._reserved("device", device_id):
+                # Removed between reservation and start (e.g. a sub-device dropped by a running
+                # check): release the reservation, or the device stays "queued" and blocks the full check
+                self._end_device_check(device_id)
             raise KeyError(device_id)
         if not self._reserved("device", device_id):
             self.reserve_check("device", device_id)
@@ -729,10 +734,6 @@ class Checks(Backups):
             log.info("%s is back in Home Assistant with a new device ID – stored data kept", self._entry_name(entry))
             self._moved_device(old, device_id)
         self._rebuild_pins()
-
-    def _moved_device(self, old: str, new: str) -> None:
-        """Hook after a device moved to a new device ID (see _readopt_removed); the
-        Schedules layer updates the schedules that name it."""
 
     @staticmethod
     def _apply_ha_battery(dev: Device, has_sensor: bool) -> None:
@@ -1039,6 +1040,9 @@ class Checks(Backups):
         # one), or that requires HTTPS for its settings, fails the check: the row shows
         # the error the log shows
         await self._read_settings(device_id, dev, extended=True, raise_auth=True)
+        # Support of device backups and default configurations (once per firmware), the status of
+        # the default configuration (at every check)
+        await self.detect_native(device_id, dev)
 
         if info["gen"] == 1 and not self.gen1_enabled:
             dev.update(

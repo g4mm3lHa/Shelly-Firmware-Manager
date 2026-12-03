@@ -5,6 +5,16 @@ a new password, import of such a file.
 The settings inside a backup leave the app only as such an encrypted file and as the
 list of differences of the restore dialog (no password fields: they are no part of a
 backup; a secret written into a script or a webhook or action URL is, see shelly_backup).
+
+The key of a device backup (native) leaves the app only in two answers, each a POST with
+the CSRF token and "Cache-Control: no-store" (as every answer): once after a run whose keys
+are not stored (/api/backups/run/keys) and on "Show key" while they are stored
+(/api/backups/{bid}/key). It is never logged; the restore takes it in its request.
+
+Default configuration of a device: set or replace it (in the background, progress in the
+state), remove it, forget the shown result. Its password reaches the app only in the
+request of the dialog (POST with the CSRF token, no answer carries it, "Cache-Control:
+no-store"); it goes to the device and, while passwords are stored, into the encrypted file.
 """
 
 
@@ -44,10 +54,12 @@ class BackupRoutes(Handlers):
         return web.json_response({"seen": True})
 
     async def backups_run(self, request: web.Request) -> web.StreamResponse:
-        """"Back up now" for several devices ({"devices": "all" or [IDs]}): runs in
-        the background, progress and result per device are part of the state."""
-        devices = (await json_body(request)).get("devices")
-        ids = translated(lambda: self.mgr.reserve_backup_run(devices))  # synchronous: a second request gets 409
+        """"Back up now" for several devices ({"devices": "all" or [IDs], "type": "app" or
+        "native"}; a device backup of one device is such a run too): runs in the
+        background, progress and result per device are part of the state."""
+        body = await json_body(request)
+        devices, kind = body.get("devices"), body.get("type", "app")
+        ids = translated(lambda: self.mgr.reserve_backup_run(devices, kind))  # synchronous: a second request gets 409
         self.background(self.mgr.run_backups(ids, user_from(request.headers)))
         return web.json_response({"started": True, "total": len(ids)})
 
@@ -55,6 +67,48 @@ class BackupRoutes(Handlers):
         """The dialog showed the result of the finished run."""
         await json_body(request)
         self.mgr.clear_backup_run()
+        return web.json_response({"ok": True})
+
+    async def backups_run_keys(self, request: web.Request) -> web.StreamResponse:
+        """The keys of the device backups of the finished run (keys not stored): handed
+        out once, then kept nowhere."""
+        await json_body(request)
+        keys = translated(self.mgr.take_run_keys)
+        return web.json_response({"keys": keys}, headers={"Cache-Control": "no-store"})
+
+    async def backup_key(self, request: web.Request) -> web.StreamResponse:
+        """"Show key" of a device backup while the keys are stored in this app."""
+        backup_id = self.backup_id_from(request)
+        await json_body(request)
+        key = translated(lambda: self.mgr.show_backup_key(backup_id, user_from(request.headers)))
+        return web.json_response({"key": key}, headers={"Cache-Control": "no-store"})
+
+    async def default_config_set(self, request: web.Request) -> web.StreamResponse:
+        """Set the current setup as the default configuration of a device or replace it
+        ({"confirm": true, "acknowledged": true, "password" unless it is stored}): runs in
+        the background (the device restarts), progress and result are part of the state."""
+        device_id = self.device_id_from(request)
+        body = await confirmed_body(request)
+        user = user_from(request.headers)
+        translated(
+            lambda: self.mgr.reserve_default_config(device_id, body.get("password"), body.get("acknowledged"), user)
+        )  # synchronous: a second request gets 409
+        self.background(self.mgr.run_default_config())
+        return web.json_response({"started": True}, headers={"Cache-Control": "no-store"})
+
+    async def default_config_remove(self, request: web.Request) -> web.StreamResponse:
+        """Remove the default configuration of a device ({"confirm": true, "password" unless
+        it is stored}; no restart). Returns its new status."""
+        device_id = self.device_id_from(request)
+        body = await confirmed_body(request)
+        user = user_from(request.headers)
+        view = await guarded(self.mgr.remove_default_config(device_id, body.get("password"), user))
+        return web.json_response({"default_config": view}, headers={"Cache-Control": "no-store"})
+
+    async def default_config_clear(self, request: web.Request) -> web.StreamResponse:
+        """The dialog showed the result of the finished default configuration."""
+        await json_body(request)
+        self.mgr.clear_default_config_job()
         return web.json_response({"ok": True})
 
     async def backup_keep(self, request: web.Request) -> web.StreamResponse:
@@ -72,20 +126,24 @@ class BackupRoutes(Handlers):
         return web.json_response({"deleted": True})
 
     async def backup_preview(self, request: web.Request) -> web.StreamResponse:
-        """Step 1 of a restore: read the device and list what restoring would change."""
+        """Step 1 of a restore: read the device and list what restoring would change
+        ({"target": device ID} – a device backup may go to another listed device of its model)."""
         backup_id = self.backup_id_from(request)
-        await json_body(request)
-        return web.json_response(await guarded(self.mgr.preview_restore(backup_id)))
+        body = await json_body(request)
+        return web.json_response(await guarded(self.mgr.preview_restore(backup_id, body.get("target"))))
 
     async def backup_restore(self, request: web.Request) -> web.StreamResponse:
         """Step 2: restore the chosen parts in the background ({"parts": [...],
-        "confirm": true, and "network_acknowledged": true for the network settings});
-        progress and result are part of the state."""
+        "confirm": true, and "network_acknowledged": true for the network settings; a
+        device backup: "erase_acknowledged": true, "key" unless it is stored and "target",
+        the device to restore to); progress and result are part of the state."""
         backup_id = self.backup_id_from(request)
         body = await confirmed_body(request)
+        user = user_from(request.headers)
         translated(
             lambda: self.mgr.reserve_restore(
-                backup_id, body.get("parts"), body.get("network_acknowledged"), user_from(request.headers)
+                backup_id, body.get("parts"), body.get("network_acknowledged"), user, body.get("key"),
+                body.get("erase_acknowledged"), body.get("target"),
             )
         )  # synchronous: a second request gets 409
         self.background(self.mgr.run_restore())
@@ -99,7 +157,7 @@ class BackupRoutes(Handlers):
 
     async def backup_download(self, request: web.Request) -> web.StreamResponse:
         """Step 1 of a download: generate the password of the file (returned once)
-        and a single-use token for the download."""
+        and a single-use token for the download (a device backup: its archive, no password)."""
         backup_id = self.backup_id_from(request)
         await json_body(request)
         return web.json_response(

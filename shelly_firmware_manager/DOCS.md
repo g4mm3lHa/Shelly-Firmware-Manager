@@ -83,7 +83,9 @@ Only original Shelly firmware is supported; see [Known limitations](#known-limit
 ## Configuration
 
 All options are in the app's **Settings** tab; the app stores them itself. Saving restarts
-the app, except when only **Base colour** changed. The **Configuration** tab of the app page in Home Assistant only points to the
+the app, except when only **Base colour**, **Store keys of device backups**, **Devices
+backed up at the same time (device backups)**, **Manage default configurations** or **Store
+passwords of default configurations** changed. The **Configuration** tab of the app page in Home Assistant only points to the
 **Settings** tab: Home Assistant shows no links there, and the one field you see has no
 effect. Its **Network** section shows the host port of the download server; you can
 change it there or with **Host port** in the **Settings** tab.
@@ -103,6 +105,10 @@ change it there or with **Host port** in the **Settings** tab.
 | Max. import size (MB) | 100 | 1–2048 | Largest file accepted by **Import store** |
 | Back up before every installation | on | on / off | Stores the settings of a device before every update and downgrade; if the backup fails, nothing is installed (see [Backups](#backups)) |
 | Keep backups per device | 10 | 1–50 | The newest backups of each device are kept, older ones are removed automatically; a backup marked “Kept” stays |
+| Store keys of device backups | off | on / off | Stores the key of every device backup (native) encrypted in this app: device backups can then run in schedules, and **Show key** shows a key again. Off: the key is shown once after the backup and stored nowhere. Switching it off deletes the stored keys and pauses the schedules of device backups (see [Device backups](#device-backups-native)) |
+| Devices backed up at the same time (device backups) | 1 | 1–5 | Device backups that run at the same time; each device restarts once. App backups are not limited by it |
+| Manage default configurations | off | on / off | Offers **Default configuration** in the Devices tab for every Shelly that can keep one (see [Default configuration](#default-configuration)). Off: a default configuration that is set is only shown. Switching it on asks for a confirmation; switching it off also switches off the next option |
+| Store passwords of default configurations | off | on / off | Only with **Manage default configurations** (greyed out otherwise): stores the password of every default configuration you set encrypted in this app; replacing and removing then need no input. Switching it off deletes the stored passwords after a confirmation |
 | Max. log size (entries) | 1000 | 100–3000 | Size limit of the activity log |
 | Log retention (days) | 90 | 1–365 | Age limit of the activity log |
 | Max. parallel installations | 5 | 1–20 | How many installations (and password changes) run at the same time; further approvals wait |
@@ -314,6 +320,10 @@ follows its input (**Restore last state**, **Match input**; Gen1 **Restore last 
 **Switch**), yellow with any other value. The lock is
 green if the device is protected and its password is stored in the app, yellow if the
 password is not stored here.
+
+On a wide screen the icon in the head of the **Action** column chooses which icons the
+column shows and in which order – also entries of the device menu such as **Check for
+updates** or **Backups**. The choice is kept per browser; phones keep the ten icons.
 
 - **Access point** (Gen2+): one form for the access point of the Shelly – on or off,
   the network name (empty = the default name, the device ID; up to 29 characters) and
@@ -672,12 +682,24 @@ the run, otherwise it is skipped and logged.
 If Home Assistant uses a Shelly as Bluetooth proxy, it turns Bluetooth on again after
 **Bluetooth off**; the dialog warns about it.
 
+A schedule with the action **Backup** has a **Backup type**: **App backup** (default) or
+**Device backup (native)**. A device backup restarts every device once per run and is
+made at every run (no "unchanged"); devices that cannot make one (Gen1, older firmware,
+battery devices) get an app backup without restart, counted apart ("3 stored (2 device
+backups, 1 app backups)") and a warning. Device backups in a schedule need **Store keys of
+device backups** (no one could see the keys of a run): without it the type is greyed out
+with a hint. Switching that setting off pauses such schedules: they are switched off and
+show "No device backup without stored keys" until you save them again. A schedule run that
+is under way then restarts no further device; a device backup it already made is not stored
+(its key could not be kept).
+
 ### Backups
 
 A backup stores the settings of one Shelly in the app: Gen2+ the configuration of all
 components, the scripts with their code, the schedules and the webhooks; Gen1 the
-settings and the actions. Passwords are never part of a backup – a Shelly does not give
-out its Wi-Fi, device or MQTT password. Scripts, webhooks and actions are saved as they
+settings and the actions. An app backup never contains passwords – a Shelly does not give
+out its Wi-Fi, device or MQTT password; a [device backup](#device-backups-native) holds the
+Wi-Fi password, encrypted with the device key, and its restore writes it back. Scripts, webhooks and actions are saved as they
 are: a token or password written into a script or a URL is part of the backup
 (encrypted). Nothing is changed on a device while it is backed up.
 
@@ -732,6 +754,61 @@ the store export (see [Moving the firmware store](#moving-the-firmware-store)).
 Stored backups are encrypted with a key of this app. Key and backups are part of every
 Home Assistant backup of this app, which Home Assistant protects with its own encryption.
 
+#### Device backups (native)
+
+Gen2+ Shellys with firmware 2.2.1 or later (Gen3, Gen4 and current Gen2; no battery
+devices) can also make a **device backup**: the Shelly writes a complete backup of itself
+– also the cloud connection, Bluetooth pairings, Matter and energy counters – while it
+restarts once, encrypted with a key only the device creates. The app always asks for an
+encrypted backup and refuses one that is not encrypted (it would hold the Wi-Fi password
+in clear). It downloads the file and stores it encrypted like the app backups, under the
+same **Keep backups per device**. The list shows it with the green tag **Device backup
+(native)** and the contents "Complete device backup".
+
+The check asks each such device once per firmware whether it can make one (the Shelly
+lists the method `Sys.CreateBackup`); the **Back up now** dialog marks devices with
+**Device backup possible** or **App backup only**. **Back up now** has a **Backup type**:
+**App backup** (default, no restart) or **Device backup (native)**; for one device that
+can make a device backup a small dialog offers both. Devices that cannot get an app backup
+instead (yellow line in the result). **Devices backed up at the same time (device
+backups)** (default 1) limits how many devices restart at the same time. While its device
+backup runs, a device counts as restarting: nothing else is sent to it. A device whose turn
+comes while other work runs on it (an installation, a check, **Reload device info**, a restart
+or a password change) is not restarted: its result says why, and nothing is stored. A Shelly reached over
+HTTPS makes its device backup over HTTPS with its trusted certificate only; while its
+certificate is not trusted or has changed, nothing is sent – no device backup, no restore
+and no app backup instead (see [Devices](#devices)).
+
+**The key:** without a key a device backup cannot be restored. With **Store keys of
+device backups** off (default) the result dialog shows the key of each device once, with a
+copy button per row and **Copy all** (one line "Device: key" each); it closes only after
+you tick **I have saved the key(s)**. The key is not stored and not written to the log. With
+the setting on, the keys are stored encrypted in this app (`backup_keys.json`); **Show
+key** in the backup's row shows a key again (logged without the key). Switching it on
+covers only new backups. Switching it off deletes every stored key at once.
+
+**Download** of a device backup saves the device's own file (`device-backup-…zip`), still
+encrypted with the device key – no password of this app. The dialog asks you to tick **I
+understand** and, while keys are stored, shows the key of the backup on request.
+
+**Restore** of a device backup first asks where to restore it (**Restore to**): the device
+of the backup is preselected while it is listed; you can also choose another listed device
+of the same model that can make device backups and is not removed from Home Assistant (so a
+device backup of a replaced or removed Shelly can go to its successor, once it is listed).
+If the preselected device cannot take it now (busy, certificate to review), the dialog says
+why and still lets you choose another one. The check list refers to the chosen device: the
+device (the one of the backup, or another device of the same model – allowed, but cloud,
+Bluetooth pairings and Matter must be set up again there), whether its firmware supports
+the restore, whether it is reachable and whether the key is stored. Only the chosen device
+itself is restored: if another Shelly answers at its address (e.g. after an address change
+in the router), nothing is restored. Without a stored key you enter it. The red box needs a
+tick: the device erases its file system, replaces all settings, scripts, schedules and the
+Wi-Fi with the backup and restarts at once. Before that, the app stores an app backup
+**Before restore** of the chosen device (no restart); then it uploads the file, checks the model the device
+reads from it, restores it and waits up to 2 minutes for the device. A device backup of
+another model is never restored. The log names the chosen device and, for another device,
+the device the backup was made on.
+
 **Comparison after an update:** once an update with a backup **Before update** is
 confirmed, the app reads the device again (about 15 seconds later, so its scripts have
 started) and compares it with that backup. While the device shows "Updated", a line
@@ -754,13 +831,67 @@ changed, add no line below the firmware and are only counted in the log. A compo
 no longer reports at all still counts as changed. On Gen1 this is a channel; an object missing
 from the settings counts as removed.
 
+#### Default configuration
+
+A Shelly with firmware 2.2.1 or later (the same devices as for device backups) can keep a
+**default configuration**: a copy of its whole current setup – settings, Wi-Fi with its
+password, scripts, schedules and actions – stored on the Shelly itself. A factory reset then
+restores that setup instead of emptying the device. Single settings cannot be chosen.
+
+The check asks each such device once per firmware whether it can keep one (the Shelly lists
+`Sys.CreateDefaultConfig`) and reads its status at every check. A Shelly with a default
+configuration shows the yellow marker **Default config** next to its status; its tooltip
+names the date. The device details show the line **Default configuration**. Both are shown
+whether or not the option is on.
+
+With **Manage default configurations** on, the marker, the row menu entry **Default
+configuration** and the selectable action icon open its dialog (only for Shellys that can
+keep one):
+
+- **Set as default** (none set yet): enter a new password twice. The first password protects
+  the default configuration; replacing and removing it later need the same password.
+- **Replace** (one is set): enter its password. The device stores the current setup instead.
+- Both need the tick **I understand that the device restarts now and that a factory reset no
+  longer empties it**. The device restarts at once (its outputs follow the power-on action);
+  the dialog shows the steps and waits up to 2 minutes until the device confirms the new
+  default configuration.
+- **Remove …** (left in the dialog) asks for the password and removes it without a restart.
+  After the next factory reset the device is empty again.
+- If the dialog is closed while the device restarts, the setting goes on; its result opens by
+  itself when it has finished.
+- Until a check has read the status of the default configuration (or after a restart that did
+  not end in time), the dialog only asks you to run **Check now** first.
+
+A default configuration also holds the Wi-Fi access data: remove it before you pass the device
+on. If the password is lost, only the device itself helps: hold its button for 30 seconds –
+this returns it to its true factory settings and removes the default configuration.
+
+While the device is installed, checked, backed up, restored or restarted, while a run of
+**Back up now** or a schedule runs, or while its certificate needs your review, the dialog is
+not available. One default configuration is set at a time.
+
+**The password:** with **Store passwords of default configurations** off (default) you enter it
+for every step; it is sent to the device only and stored nowhere. With the setting on, a
+password you enter is stored encrypted in this app after the device accepted it
+(`default_config_passwords.json`); replacing and removing then use it automatically ("Stored in
+this app · used automatically"). **Enter the password instead** below that row lets you type
+it, for example after the default configuration was set again outside this app with another
+password; the typed password is stored after success. When a check finds that the device has
+no default configuration any more, or when you remove the device from the list, its stored
+password is deleted. When the Shelly comes back to Home Assistant with a new device ID, its
+stored password moves with it. Switching the setting – or **Manage default configurations** –
+off deletes every stored password. The confirmation when you switch **Manage default
+configurations** on offers to store the passwords with a tick.
+
 ### Logs
 
 The activity log records checks, downloads, uploads, installations and downgrades,
 deleted firmware, setting and password changes on devices, store exports and imports,
 firmware files read back from the disk, devices removed from the list, held-back updates
 offered now, scheduled installations, schedule runs (with the devices left out), backups
-(stored, failed, restored, deleted, downloaded, imported, compared after an update),
+(stored, failed, restored, deleted, downloaded, imported, compared after an update, key of
+a device backup shown, stored keys deleted), default configurations (set or replaced, not
+set, removed, not removed, stored passwords of default configurations deleted),
 connection tests of the download server and
 changes of schedules and app settings – each with time, user and result (success, warning, error). A download names
 the user of the check that fetched it; scheduled checks and their downloads name
@@ -900,7 +1031,9 @@ password; an import adds the ones that are not stored yet (marked **Imported**):
   end in `-upload`), plus `manifest.json` and `SHA256SUMS.txt`. An archive that was
   unpacked and packed again is accepted as long as no file changed.
 - Stored files whose SHA-256 no longer matches are left out (warning in the log).
-  Device passwords are never exported.
+  Device passwords are never exported, nor are the stored keys of device backups and the
+  stored passwords of default configurations: an imported device backup needs the key you
+  saved yourself.
 
 On the other instance: **Import store**, choose the file and enter the export
 password. The file is checked completely – seal, every file – before anything is
@@ -956,6 +1089,30 @@ Gen2+ firmware is downloaded over HTTPS only.
 | No Shelly of Gen 2 or newer is known yet – run a check first (connection test) | Only Gen2+ Shellys can run the test. Run **Check now** first; Gen1 devices cannot test the connection |
 | Device not reachable (connection test) | The chosen test device did not answer Home Assistant. Choose another device or **Automatic** |
 | Not reachable (device details) | The device did not answer its last check. **Try again** shows whether Home Assistant still knows its address, whether the port is open and whether the device answers; check the device, its network and its address in the Shelly integration |
+| Back up now: "App backup stored (the device cannot do a device backup)" | The device does not list device backups (firmware older than 2.2.1, or a model without them); it got an app backup instead. Update the firmware and try again |
+| The device did not come back within 2 minutes (device backup) | The device restarted for its device backup and did not answer again in time; nothing was stored. Check that it is powered and in the Wi-Fi, then try again |
+| The device backup is not encrypted – it was discarded | The device delivered a backup without encryption, which would hold the Wi-Fi password in clear; the app never keeps one. Try again; if it repeats, report the firmware version |
+| No device backup without stored keys (schedule) | **Store keys of device backups** was switched off, so schedules of device backups were paused. Switch it on again, or change the schedule to **App backup**, and save the schedule |
+| No device backup without stored keys (schedule run) | **Store keys of device backups** was switched off while the schedule ran: the devices still waiting were not restarted, and a device backup made just then was not stored. Switch it on again and run the schedule again, or change it to **App backup** |
+| The device could not create the backup (…) | The Shelly refused or failed to write its device backup; nothing was stored. Check that the device has enough free space and runs current firmware, then try again |
+| The device restarted but reported no new backup – nothing was stored | The Shelly restarted, but its status did not report a new device backup. Try again; if it repeats, make an app backup and report the firmware version |
+| The key of the device backup could not be stored – the backup was discarded | The key could not be written to the app data (for example a full disk), so the backup – which could never be restored without it – was not kept. Check the free space of Home Assistant, then try again |
+| The device backup belongs to another model (…) – nothing was restored | The Shelly at the address reads the backup as made on another model. A device backup is restored only to its own model; restore an app backup instead or use the device it was made on |
+| The device reads the backup as not encrypted – nothing was restored | The Shelly did not find the encryption the app expects in the file; nothing was changed. Download the backup to keep it and report the firmware version |
+| Not enough space on the device: the setup needs …, the default configuration may take up to … (default configuration) | The current setup is larger than the space the Shelly reserves for its default configuration. Nothing was changed and the device was not restarted. Remove scripts or other parts you do not need, then try again |
+| Device reports: … (default configuration, wrong password) | The Shelly refused the password of its default configuration; nothing was changed. Enter the password chosen when it was set (with a stored password: **Enter the password instead**). If it is lost, hold the button on the device for 30 seconds (true factory settings) |
+| The device could not store the default configuration (…) | The Shelly restarted but reported an error for its default configuration. Run **Check now** and look at the line **Default configuration** in the device details, then try again |
+| The device restarted but reported no new default configuration | The Shelly restarted, but its status did not confirm a new default configuration. Run **Check now**: the device details show whether one is set and when; then try again if needed |
+| The status of the default configuration is not known yet – run “Check now” first | The app has not read the status yet, or the last restart did not end in time. Run **Check now**, then open the dialog again |
+| The device did not come back within 2 minutes (default configuration) | The device restarted to store its default configuration and did not answer again in time. Check that it is powered and in the Wi-Fi, then run **Check now**: the device details show whether it was stored |
+| Default configurations are not managed – switch on “Manage default configurations” | Switch on **Manage default configurations** in the Settings tab (card **Backups**) |
+| This device is of another model – a device backup is restored only to a device of its model | The chosen device is not of the backup's model. Choose a device of the same model under **Restore to** |
+| This device cannot restore a device backup | The chosen device has not shown for sure that it supports device backups (firmware 2.2.1 or later, checked with its current firmware). Update it if needed, run **Check now**, then try again |
+| Removed from Home Assistant – no backup is restored to it | The chosen device was removed from Home Assistant. Choose another device under **Restore to** |
+| Another device answers at the address of this device – run “Check now”, then choose the device again (Restore device backup?; at the restore: … – nothing was restored) | Another Shelly answers at the address the app knows for the chosen device (e.g. after an address change in the router). Nothing was changed on either device. Run **Check now** so the app reads the current addresses from Home Assistant, then open **Restore** again |
+| Choose the device to restore the device backup to | The device of the backup is no longer listed. Choose a listed device of the same model under **Restore to** |
+| An app backup is restored only to the device it was made on | Only device backups can go to another device. Restore the app backup on its own device |
+| Restore of a device backup: wrong key | Enter the key shown after the backup (copy it exactly). Without the right key the device cannot read the backup; nothing was changed |
 | The comparison could not be made (Comparison after update) | The device could not be read again after the update or its backup **Before update** is gone. The update itself is not affected; check the device's settings in its web interface if in doubt |
 | The comparison could not be made: The Shelly refused or blocked the sign-in during the installation – settings not read again | The app sends no further signed request after a refused sign-in. Check the device password (row menu ⋮ → **Device password**), then compare the settings in the web interface of the Shelly |
 | The Shelly downloaded the firmware but still reports … | The device did not install it – check the log in the Shelly web UI |
@@ -1157,13 +1314,25 @@ in the firmware store and **Allow downgrades** is switched on (see
   longer one.
 - Bluetooth on firmware 2.0 and later cannot be switched here, because the Shelly has no
   switch for it any more; whether it is active at the moment is not shown.
-- Backups: passwords (Wi-Fi, device, MQTT) are never part of a backup, because a Shelly
-  does not give them out – after a reset they must be entered again. Also not part: the
+- App backups: passwords (Wi-Fi, device, MQTT) are never part of an app backup, because a
+  Shelly does not give them out – after a reset they must be entered again. Also not part: the
   key-value store, virtual components, the device profile (Gen2+) and the mode (Gen1) –
   a difference there is named, not restored – and the script Home Assistant maintains for
-  its Bluetooth proxy. A backup can only be restored to the device it was made on. A
+  its Bluetooth proxy. An app backup can only be restored to the device it was made on. A
   re-created script, schedule or webhook can get another ID on the device. Gen1: actions
   are part of a backup only where the device lets them be read.
+- Device backups (native): only Gen2+ with firmware 2.2.1 or later and not on battery
+  devices; each one restarts the device. Without its key a device backup cannot be
+  restored – the app keeps the key only with **Store keys of device backups**. It can be
+  restored to the device of the backup or to another listed device of the same model that
+  can make device backups (cloud, Bluetooth pairings and Matter must be set up again there). The comparison and the
+  partial restore of app backups do not apply to it. A store export carries device backups
+  but not their stored keys (nor the stored passwords of default configurations), and the
+  device's own file from **Download** cannot be imported back into the app.
+- Default configurations: only on Shellys with firmware 2.2.1 or later that list them, one
+  device at a time, always the whole setup. A backup cannot be uploaded as default
+  configuration, and there is no schedule for it. A lost password can only be bypassed with
+  the button on the device (30 seconds, true factory settings).
 - Keep installed versions: the installed version can be stored only while Shelly still
   offers it, so a device that already has an open update has no previous version stored.
 - Offer delay: the age counts from the build date, which can lie a few days before Shelly
@@ -1299,10 +1468,15 @@ activity log, the device passwords you store, the certificate fingerprints of Sh
 reached over HTTPS (the one you trusted with the time you trusted it, and the last one
 presented with issuer and validity; in the state file), the result of the last connection test
 and the date of the last complete download from the download server (per device and overall),
-the comparison after an update (until the next check of the device), and the
-[backups](#backups) of your device settings. A backup
+the comparison after an update (until the next check of the device), the
+[backups](#backups) of your device settings and, only while **Store keys of device
+backups** is on, the keys of the device backups (`backup_keys.json`, encrypted), and, only
+while **Store passwords of default configurations** is on, the passwords of the default
+configurations you set (`default_config_passwords.json`, encrypted). A backup
 holds the configuration a Shelly reports – including Wi-Fi names, addresses of servers,
-scripts and webhook addresses, which can contain tokens – but no passwords. Nothing of it
+scripts and webhook addresses, which can contain tokens – but no passwords; a device
+backup (native) holds everything the Shelly keeps, also its Wi-Fi password, encrypted with
+the key of the device. Nothing of it
 is sent anywhere; a backup leaves the app only as a file you download or as part of a
 store export.
 
@@ -1325,7 +1499,22 @@ the app. The app does not connect there and nothing about your system is sent.
   downloaded backup and the backups in a store export are encrypted with the password
   shown at the download or export instead; that password is stored nowhere. A file is
   only opened if its seal matches. Restoring needs a confirmation, network settings a
-  second one; passwords are never read, stored or restored.
+  second one; an app backup never reads, stores or restores passwords. A device backup
+  (native) holds the Wi-Fi password, encrypted with the device key, and its restore writes
+  it back.
+- Device backups (native) are always requested encrypted; a backup the device delivers
+  unencrypted is discarded. The archive is stored inside the encrypted backup store. Its
+  key leaves the app only in two answers that are never cached: once after the backup
+  while keys are not stored, or on **Show key** while they are. It is never written to the
+  log or the state. Stored keys lie in `backup_keys.json` (file mode 0600), each sealed
+  with the key of the backup store – with the same limit as above: a copy of the whole app
+  data holds both.
+- The password of a default configuration reaches the app only in the request of its dialog
+  (with the protection against cross-site requests; the answers are never cached). It is
+  sent to the device only, never written to the log, the state or an answer. Stored
+  passwords lie in `default_config_passwords.json` (file mode 0600), each sealed with the key
+  of the backup store like the keys of device backups; they are deleted when their storage is
+  switched off.
 - The download server (port 8098) only serves files of a running installation, by
   default only to the device being updated. It has no login, because Shellys cannot
   authenticate. The one exception is the connection test you start: a test address with
