@@ -1,5 +1,14 @@
 # Changelog
 
+## 3.14.2
+
+Released 2026-12-02. Channels of multi-channel Shellys no longer show up as devices with
+an address error.
+
+Fixed
+- Devices: child devices of Home Assistant (channels of multi-channel Shellys) are no
+  longer listed as devices with an error; existing entries vanish at the next check.
+
 ## 3.14.1
 
 Released 2026-12-02. Long Gen2+ firmware versions now fit the device list, and "Test

@@ -899,6 +899,57 @@ async def test_shelly_via_shelly_gateway_is_hidden_and_cleaned(mgr):
     assert "blu" not in mgr.devices
 
 
+def _child(device_id, parent, channel=0):
+    """Child device entry of Home Assistant for one channel of a multi-channel Shelly, in
+    the form of the device registry list: parent_device_id, no via_device_id, no
+    connections and no configuration_url."""
+    return {"id": device_id, "name": f"{parent} channel {channel}", "identifiers": [["shelly", f"aabbcc-switch:{channel}"]],
+            "parent_device_id": parent, "area_id": "bath", "disabled_by": None}
+
+
+async def test_child_devices_of_a_shelly_are_hidden_and_cleaned(mgr):
+    """Child devices (channels of a multi-channel Shelly, parent_device_id) are not
+    listed; stored data and passwords of such entries are removed, the parent stays."""
+    for i in ("c0", "c1"):
+        mgr.devices[i] = {"name": i, "status": manager_core.STATUS_ERROR}
+        mgr.credentials.store(i, mgr.credentials.candidate(1, None, "secret-pw"))
+    entries = mgr._shelly_entries([_child("c0", "gw"), _child("c1", "gw", 1), _entry("gw")])
+    assert list(entries) == ["gw"]
+    assert "c0" not in mgr.devices and "c1" not in mgr.devices
+    assert not mgr.credentials.has_device_password("c0") and not mgr.credentials.has_device_password("c1")
+
+
+async def test_shelly_with_a_parent_of_another_integration_is_listed(mgr):
+    """A parent_device_id that points to no Shelly does not make a sub-device."""
+    mgr.devices["s1"] = {"name": "s1"}
+    entries = mgr._shelly_entries([_entry("hub", domain="fritz"), {**_entry("s1"), "parent_device_id": "hub"}])
+    assert list(entries) == ["s1"]
+    assert "s1" in mgr.devices
+
+
+async def test_single_check_of_a_stale_child_device_drops_it_silently(mgr, net):
+    """Check on a stored child device entry: it is dropped without contacting a device,
+    without a "removed" finding and without a log entry."""
+    net.extra_registry = [_child("c0", A)]
+    mgr.devices["c0"] = {"name": "c0", "status": manager_core.STATUS_ERROR}
+    logged = len(mgr.events.entries)
+    assert await mgr.check_device("c0") == {"status": None, "error": None}
+    assert "c0" not in mgr.devices and "c0" not in mgr.device_checks
+    assert len(mgr.events.entries) == logged
+
+
+async def test_full_check_skips_child_devices(mgr, net):
+    """Full check with child devices of a listed Shelly: they are neither checked nor
+    counted, cause no error and are no other Shelly; stale entries of them vanish."""
+    net.extra_registry = [_child("c0", A), _child("c1", A, 1)]
+    mgr.devices["c0"] = {"name": "c0", "status": manager_core.STATUS_ERROR}
+    await mgr.scan()
+    assert "c0" not in mgr.devices and "c1" not in mgr.devices
+    assert mgr.listing["listed"] == 3 and mgr.listing["missing"] == []
+    assert all(o["id"] not in ("c0", "c1") for o in mgr.others)
+    assert all(dev.get("status") != manager_core.STATUS_ERROR for dev in mgr.devices.values())
+
+
 # ---------------------------------------------------------------- Removed devices, other Shellys, battery hint of HA
 
 
@@ -1093,14 +1144,15 @@ async def test_remove_from_list_only_for_removed_devices(mgr, net):
 
 def test_other_shellys_are_listed_read_only():
     """BLU devices behind a Shelly gateway and Shellys of other integrations (by the
-    manufacturer text); channels, Shellys of the Shelly integration, disabled entries and
-    other manufacturers are left out."""
+    manufacturer text); channels, child devices, Shellys of the Shelly integration,
+    disabled entries and other manufacturers are left out."""
     gw = "g" * 32
     registry = [
         {"id": gw, "name": "Hub", "identifiers": [["shelly", "aabbcc"]], "manufacturer": "Shelly"},
         {"id": "trv", "name": "shellyblutrv-1", "name_by_user": "Bedroom thermostat", "identifiers": [["shelly", "aa:01"]],
          "connections": [["bluetooth", "aa:01"]], "via_device_id": gw, "model": "Shelly BLU TRV", "sw_version": "1.2.3"},
         {"id": "ch", "name": "Hub switch 1", "identifiers": [["shelly", "aabbcc-switch:1"]], "via_device_id": gw},
+        {"id": "cd", "name": "Hub switch 2", "identifiers": [["shelly", "aabbcc-switch:2"]], "parent_device_id": gw},
         {"id": "dw", "name": "Door", "connections": [["bluetooth", "aa:02"]], "identifiers": [["bthome", "aa:02"]],
          "manufacturer": "Shelly", "model": "SBDW-002C", "sw_version": "1.0.20"},
         {"id": "z", "name": "Hall motion", "identifiers": [["zha", "00:12"]], "manufacturer": "Shelly",
@@ -1285,11 +1337,12 @@ def test_sections_of_the_device_list():
 async def test_shellys_known_to_home_assistant_but_not_listed(mgr, net):
     """Full check: disabled Shelly main devices, discoveries not set up yet and
     ignored discoveries are named with their reason; flows of other integrations,
-    user flows and reauthentications, sub-devices and other domains are not."""
+    user flows and reauthentications, sub-devices, child devices and other domains are not."""
     net.extra_registry = [
         {"id": "d1", "name": "Garden shed plug", "identifiers": [["shelly", "d1"]], "disabled_by": "user",
          "model": "Plus Plug S", "model_id": "SNPL-00112EU"},
         {"id": "d2", "name": "Channel", "identifiers": [["shelly", "d2"]], "disabled_by": "user", "via_device_id": A},
+        {"id": "d3", "name": "Child", "identifiers": [["shelly", "d3"]], "disabled_by": "user", "parent_device_id": A},
     ]
     net.ha_entries = [
         {"domain": "shelly", "title": "shelly1-98F4AB", "source": "ignore"},
