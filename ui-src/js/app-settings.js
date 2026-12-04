@@ -31,7 +31,7 @@ export const OPTION_FIELDS = [
   ["allow_downgrade", "Allow downgrades", "bool", "Installing an older stored firmware on Gen2+ devices (device menu and Firmware tab); off by default", STORAGE],
   ["beta_firmware", "Offer beta firmware", "bool", "Also offers beta versions of the Shelly update server – Gen2+ only, Gen1 devices get no beta versions. They are marked “Beta”, listed under “Beta Updates” and installed only after your approval and an extra confirmation; the offer delay does not apply to them. Off by default", STORAGE],
   ["keep_installed", "Keep installed versions", "bool", "Also stores the firmware a device already runs while Shelly still offers it (Gen2+ only), so that a downgrade stays possible after a bad update; on by default", STORAGE],
-  ["import_max_mb", "Max. import size (MB)", "number", "Largest file accepted by “Import store” and “Import backups”; 1–2048, default 100", STORAGE],
+  ["import_max_mb", "Max. import size (MB)", "number", "Largest file accepted by “Import firmware” and “Import backups”; 1–2048, default 100", STORAGE],
   ["backup_before_install", "Back up before every installation", "bool", "Stores the settings of a device right before an update or downgrade is installed on it; on by default", "Backups"],
   ["backup_keep", "Keep backups per device", "number", "The newest backups of each device are kept, older ones are removed automatically; a backup marked “Kept” stays. 1–50, default 10", "Backups"],
   ["backup_keys_store", "Store keys of device backups", "bool", "Stores the key of every device backup (native) encrypted in this app, like the device passwords: device backups can then also run in schedules, and “Show key” shows a key again. Off: the key is shown in the result of the backup run until you confirm that you saved it, and stored nowhere. Off by default", "Backups"],
@@ -466,7 +466,7 @@ function waitForRestart(view = "settings") {
 
 // ---------------------------------------------------------------- Firmware store and backups: export / import
 // The firmware store (readable folders per generation and firmware ID) and the backups of
-// the device settings (Backups/<MAC>/<id>.sfmb, encrypted) each move to another Home
+// the device settings (Backups/<id>.sfmb, encrypted) each move to another Home
 // Assistant instance as one ZIP file with manifest.json and SHA256SUMS.txt. The app
 // generates the export password and shows it once; it seals the file (HMAC over the
 // manifest with every SHA-256): the import checks that nothing was changed. Both use the
@@ -550,13 +550,14 @@ const BACKUPS_MARK = t("Every new backup is stored encrypted with the key of thi
 // the value list of the export, the hint and the warning of import step 1, step 2
 const TRANSFERS = {
   firmware: {
-    id: "store", name: t("Firmware store"), exportLabel: t("Export store"), importLabel: t("Import store"), api: "api/firmware",
+    id: "store", name: t("Firmware store"), exportLabel: t("Export firmware"), importLabel: t("Import firmware"), api: "api/firmware",
     hint: t("Move the complete firmware store to another Home Assistant instance: export it as one ZIP file (sealed with a password) and import it there. The backups have their own export in the card “Backups”; device passwords are not exported."),
-    exportTitle: t("Export firmware store"), importTitle: t("Import firmware store"),
+    exportTitle: t("Export firmware"), importTitle: t("Import firmware"),
     exportValues: x => [[t("Files"), t("{files} ({downloads} downloaded, {uploads} uploaded, {imports} imported)",
       {files: x.files, downloads: x.downloads, uploads: x.uploads, imports: x.imports || 0})], [t("Size"), mb(x.size)]],
     exported: t("The export is being created – your browser downloads it in a moment. Damaged stored files are left out (see the log)."),
-    choose: t("Choose a file created by “Export store” of this app and enter its export password. The file is checked completely before anything is stored."),
+    choose: t(
+      "Choose a file created by “Export firmware” of this app and enter its export password. The file is checked completely before anything is stored."),
     own: IMPORT_OWN, summary: firmwareSummary,
   },
   backups: {
@@ -566,7 +567,7 @@ const TRANSFERS = {
     exportValues: x => [[t("Backups"), tn(x.backups, "{n} backup of device settings", "{n} backups of device settings") +
       (x.native_backups ? " · " + tn(x.native_backups, "1 device backup", "{n} device backups") : "")], [t("Size"), fmtSize(x.size)]],
     exported: t("The export is being created – your browser downloads it in a moment. Damaged backups are left out (see the log)."),
-    choose: t("Choose a file created by “Export backups” of this app (or an “Export store” file of an earlier version that holds backups) and enter its export password. The file is checked completely before anything is stored."),
+    choose: t("Choose a file created by “Export backups” of this app (or a firmware store export of an earlier version that holds backups) and enter its export password. The file is checked completely before anything is stored."),
     own: BACKUPS_OWN, summary: backupsSummary,
   },
 };
@@ -711,8 +712,8 @@ function backupsSummary(k, token, f, r, welcome) {
     valueList([[t("File"), f.name], [t("Exported"), r.exported ? fmt(r.exported) : "–"], [t("Size"), fmtSize(f.size)],
       [t("Backups"), t("{n} in the file · {new} new", {n: r.backups, new: n})]]),
     r.files_skipped ? el("p", tn(r.files_skipped,
-      "The file also holds 1 firmware file (export of an earlier version). It is not imported here – use “Import store” in the card “Firmware & Storage”.",
-      "The file also holds {n} firmware files (export of an earlier version). They are not imported here – use “Import store” in the card “Firmware & Storage”."), "hint") : null,
+      "The file also holds 1 firmware file (export of an earlier version). It is not imported here – use “Import firmware” in the card “Firmware & Storage”.",
+      "The file also holds {n} firmware files (export of an earlier version). They are not imported here – use “Import firmware” in the card “Firmware & Storage”."), "hint") : null,
     el("p", BACKUPS_MARK, "hint")], label, c => {
     const parts = [tn(c.backups, "{n} backup of device settings imported", "{n} backups of device settings imported")];
     if (c.same) parts.push(tn(c.same, "1 already stored", "{n} already stored"));

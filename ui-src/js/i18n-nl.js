@@ -257,9 +257,10 @@ export default {
   "Checks the address, port {port} and the answer time. No automatic new attempt.":
     "Controleert het adres, poort {port} en de antwoordtijd. Geen automatische nieuwe poging.",
   "Choose a device": "Kies een apparaat",
-  "Choose a file created by “Export backups” of this app (or an “Export store” file of an earlier version that holds backups) and enter its export password. The file is checked completely before anything is stored.":
-    "Kies een bestand dat is gemaakt met “Back-ups exporteren” van deze app (of een bestand van “Opslag exporteren” van een eerdere versie dat back-ups bevat) en voer het exportwachtwoord in. Het bestand wordt volledig gecontroleerd voordat er iets wordt opgeslagen.",
-  "Choose a file created by “Export store” of this app and enter its export password. The file is checked completely before anything is stored.": "Kies een bestand dat is gemaakt met “Opslag exporteren” van deze app en voer het exportwachtwoord in. Het bestand wordt volledig gecontroleerd voordat er iets wordt opgeslagen.",
+  "Choose a file created by “Export backups” of this app (or a firmware store export of an earlier version that holds backups) and enter its export password. The file is checked completely before anything is stored.":
+    "Kies een bestand dat is gemaakt met “Back-ups exporteren” van deze app (of een export van de firmwareopslag van een eerdere versie die back-ups bevat) en voer het exportwachtwoord in. Het bestand wordt volledig gecontroleerd voordat er iets wordt opgeslagen.",
+  "Choose a file created by “Export firmware” of this app and enter its export password. The file is checked completely before anything is stored.":
+    "Kies een bestand dat is gemaakt met “Firmware exporteren” van deze app en voer het exportwachtwoord in. Het bestand wordt volledig gecontroleerd voordat er iets wordt opgeslagen.",
   "Choose the device to restore the device backup to": "Kies het apparaat waarnaar de apparaatback-up wordt teruggezet",
   "Click to replace or remove it": "Klik om te vervangen of te verwijderen",
   "Click to review": "Klik om te beoordelen",
@@ -463,10 +464,9 @@ export default {
   "Export backups": "Back-ups exporteren",
   "Export expired – please start it again.": "Export verlopen – start hem opnieuw.",
   "Export file (.zip, max. {max} MB – see “Max. import size”)": "Exportbestand (.zip, max. {max} MB – zie “Max. importgrootte”)",
-  "Export firmware store": "Firmwareopslag exporteren",
+  "Export firmware": "Firmware exporteren",
   "Export password": "Exportwachtwoord",
   "Export password (generated, shown only now)": "Exportwachtwoord (gegenereerd, alleen nu zichtbaar)",
-  "Export store": "Opslag exporteren",
   "Exported": "Geëxporteerd",
   "Failed: {error}": "Mislukt: {error}",
   "fair": "redelijk",
@@ -590,13 +590,12 @@ export default {
   "Import 1 file": "1 bestand importeren",
   "Import backup": "Back-up importeren",
   "Import backups": "Back-ups importeren",
-  "Import firmware store": "Firmwareopslag importeren",
+  "Import firmware": "Firmware importeren",
   "Import only a store you exported yourself. The password proves that the file was not changed after the export – it does not prove who created it. A file from someone else can contain manipulated firmware.": "Importeer alleen een opslag die je zelf hebt geëxporteerd. Het wachtwoord bewijst dat het bestand na de export niet is gewijzigd – niet wie het heeft gemaakt. Een bestand van iemand anders kan gemanipuleerde firmware bevatten.",
   "Import only backups you exported yourself. The password proves that the file was not changed after the export – it does not prove who created it. A file from someone else can contain manipulated settings, scripts or webhooks.":
     "Importeer alleen back-ups die je zelf hebt geëxporteerd. Het wachtwoord bewijst dat het bestand na de export niet is gewijzigd – niet wie het heeft gemaakt. Een bestand van iemand anders kan gemanipuleerde instellingen, scripts of webhooks bevatten.",
   "Import only files you exported yourself. The password proves that a file was not changed after the export – it does not prove who created it. A file from someone else can contain manipulated firmware or settings.":
     "Importeer alleen bestanden die je zelf hebt geëxporteerd. Het wachtwoord bewijst dat een bestand na de export niet is gewijzigd – niet wie het heeft gemaakt. Een bestand van iemand anders kan gemanipuleerde firmware of instellingen bevatten.",
-  "Import store": "Opslag importeren",
   "Import {n} backups": "{n} back-ups importeren",
   "Import {n} files": "{n} bestanden importeren",
   "Imported": "Geïmporteerd",
@@ -682,8 +681,8 @@ export default {
   "Known offer installed": "Bekend aanbod geïnstalleerd",
   "LAN IP address of Home Assistant + the host port above, e.g. http://192.168.1.20:8098 (no host name; IP addresses only in private networks). Required for installations": "LAN-IP-adres van Home Assistant + de hostpoort hierboven, bijv. http://192.168.1.20:8098 (geen hostnaam; alleen IP-adressen uit privénetwerken). Vereist voor installaties",
   "Language": "Taal",
-  "Largest file accepted by “Import store” and “Import backups”; 1–2048, default 100":
-    "Grootste bestand dat “Opslag importeren” en “Back-ups importeren” accepteren; 1–2048, standaard 100",
+  "Largest file accepted by “Import firmware” and “Import backups”; 1–2048, default 100":
+    "Grootste bestand dat “Firmware importeren” en “Back-ups importeren” accepteren; 1–2048, standaard 100",
   "Last attempt": "Laatste poging",
   "Last backup": "Laatste back-up",
   "Last check": "Laatste controle",
@@ -1274,12 +1273,12 @@ export default {
   "The export is being created – your browser downloads it in a moment. Damaged stored files are left out (see the log).": "De export wordt gemaakt – je browser downloadt hem zo meteen. Beschadigde opgeslagen bestanden worden weggelaten (zie het log).",
   "The file also holds 1 backup (export of an earlier version). It is not imported here – use “Import backups” in the card “Backups”.":
     "Het bestand bevat ook 1 back-up (export van een eerdere versie). Die wordt hier niet geïmporteerd – gebruik “Back-ups importeren” in de kaart “Back-ups”.",
-  "The file also holds 1 firmware file (export of an earlier version). It is not imported here – use “Import store” in the card “Firmware & Storage”.":
-    "Het bestand bevat ook 1 firmwarebestand (export van een eerdere versie). Dat wordt hier niet geïmporteerd – gebruik “Opslag importeren” in de kaart “Firmware en opslag”.",
+  "The file also holds 1 firmware file (export of an earlier version). It is not imported here – use “Import firmware” in the card “Firmware & Storage”.":
+    "Het bestand bevat ook 1 firmwarebestand (export van een eerdere versie). Dat wordt hier niet geïmporteerd – gebruik “Firmware importeren” in de kaart “Firmware en opslag”.",
   "The file also holds {n} backups (export of an earlier version). They are not imported here – use “Import backups” in the card “Backups”.":
     "Het bestand bevat ook {n} back-ups (export van een eerdere versie). Die worden hier niet geïmporteerd – gebruik “Back-ups importeren” in de kaart “Back-ups”.",
-  "The file also holds {n} firmware files (export of an earlier version). They are not imported here – use “Import store” in the card “Firmware & Storage”.":
-    "Het bestand bevat ook {n} firmwarebestanden (export van een eerdere versie). Die worden hier niet geïmporteerd – gebruik “Opslag importeren” in de kaart “Firmware en opslag”.",
+  "The file also holds {n} firmware files (export of an earlier version). They are not imported here – use “Import firmware” in the card “Firmware & Storage”.":
+    "Het bestand bevat ook {n} firmwarebestanden (export van een eerdere versie). Die worden hier niet geïmporteerd – gebruik “Firmware importeren” in de kaart “Firmware en opslag”.",
   "The file contains no readable firmware ID or version – please enter them.": "Het bestand bevat geen leesbaar firmware-ID of leesbare versie – voer ze in.",
   "The file is larger than the maximum import size ({max} MB). Raise “Max. import size” in the settings first.": "Het bestand is groter dan de maximale importgrootte ({max} MB). Verhoog eerst “Max. importgrootte” in de instellingen.",
   "The file is not part of the firmware store; it is deleted for good.": "Het bestand maakt geen deel uit van de firmwareopslag; het wordt definitief verwijderd.",
@@ -1350,6 +1349,8 @@ export default {
   "The Shelly is restarting": "De Shelly wordt herstart",
   "The Shelly is restarting – please try again in a moment": "De Shelly wordt herstart – probeer het zo meteen opnieuw",
   "The Shelly may restart to apply the change.": "De Shelly kan herstarten om de wijziging toe te passen.",
+  "The Shelly must restart before the next update – use Restart & install":
+    "De Shelly moet vóór de volgende update herstarten – gebruik “Herstarten en installeren”",
   "The Shelly never requested the firmware – is {url} reachable from the Shelly (IP of Home Assistant, port from the Network section)?": "De Shelly heeft de firmware nooit opgevraagd – is {url} bereikbaar vanaf de Shelly (IP van Home Assistant, poort uit de sectie Netwerk)?",
   "The Shelly no longer answers over HTTPS – nothing is sent over HTTP until you decide":
     "De Shelly antwoordt niet meer via HTTPS – er wordt niets via HTTP verzonden totdat je beslist",
@@ -1410,6 +1411,10 @@ export default {
   "This device has no outputs with a power-on action.": "Dit apparaat heeft geen uitgangen met een actie bij inschakelen.",
   "This device is of another model – a device backup is restored only to a device of its model": "Dit apparaat is een ander model – een apparaatback-up wordt alleen teruggezet naar een apparaat van zijn model",
   "This file comes from an imported firmware store. The Shelly update server has not confirmed it – it is only as trustworthy as the export you imported.": "Dit bestand komt uit een geïmporteerde firmwareopslag. De Shelly-updateserver heeft het niet bevestigd – het is maar zo betrouwbaar als de geïmporteerde export.",
+  "This file holds backups only – import it with “Import backups” (Settings → Backups)":
+    "Dit bestand bevat alleen back-ups – importeer het met “Back-ups importeren” (Instellingen → Back-ups)",
+  "This file holds the firmware store only – import it with “Import firmware” (Settings → Firmware & Storage)":
+    "Dit bestand bevat alleen de firmwareopslag – importeer het met “Firmware importeren” (Instellingen → Firmware en opslag)",
   "This file is already stored as {name}.": "Dit bestand is al opgeslagen als {name}.",
   "This file was made on another device (MAC {mac}, model {model}); this device has MAC {own}. A backup can only be imported for the device it was made on.": "Dit bestand is op een ander apparaat gemaakt (MAC {mac}, model {model}); dit apparaat heeft MAC {own}. Een back-up kan alleen worden geïmporteerd voor het apparaat waarop hij is gemaakt.",
   "This host is not in your local network. The Shellys download the firmware from this URL – use the LAN IP of Home Assistant.": "Deze host staat niet in je lokale netwerk. De Shelly’s downloaden de firmware van deze URL – gebruik het LAN-IP van Home Assistant.",

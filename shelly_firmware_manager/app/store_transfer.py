@@ -7,10 +7,15 @@ any archive tool opens. It holds one of two contents (manifest "content"):
     SHA256SUMS.txt       "<sha256>  <path>" per file, for a check without this app
     Gen2+/<type>/<type>-<version>[-upload|-import].<ext>      content "firmware"
     Gen1/<type>/<type>-v<x.y.z>[-upload|-import].<ext>        content "firmware"
-    Backups/<MAC>/<id>.sfmb   backups of device settings      content "backups"
+    Backups/<id>.sfmb         backups of device settings      content "backups"
 
 An export without "content" holds both (one file per store export of 3.11.0 up to
 3.15.0-rc2); each import takes its own part of such a file and leaves the other.
+
+Neither the paths nor the manifest name a device: a backup is found by its ID, and the
+MAC address of its device is only inside the encrypted file, where the import reads it.
+Files of earlier versions keep the backups in one folder per device
+(Backups/<MAC>/<id>.sfmb); the import accepts both layouts.
 
 The seal is an HMAC-SHA256 over the canonical JSON of the manifest (everything except
 the seal itself) with a key derived from the export password (scrypt, standard
@@ -66,7 +71,7 @@ CONTENTS = (None, CONTENT_FIRMWARE, CONTENT_BACKUPS)
 
 # Refusals of a file that holds only the part of the other import, with the way to it
 FIRMWARE_ONLY = (
-    "This file holds the firmware store only – import it with “Import store” (Settings → Firmware & Storage)"
+    "This file holds the firmware store only – import it with “Import firmware” (Settings → Firmware & Storage)"
 )
 BACKUPS_ONLY = "This file holds backups only – import it with “Import backups” (Settings → Backups)"
 
@@ -84,8 +89,9 @@ MAX_ENTRIES = 5000  # upper limit for the entries of one export
 
 BACKUP_FOLDER = "Backups"  # folder of the backups of device settings inside an export
 
-# Path of a backup inside an export: Backups/<MAC>/<ID>.sfmb
-BACKUP_PATH_RE = re.compile(r"Backups/[0-9A-F]{12}/([0-9a-f]{16})\.sfmb")
+# Path of a backup inside an export: Backups/<ID>.sfmb as written, or Backups/<MAC>/<ID>.sfmb
+# (a folder per device) in the files of earlier versions; group 1 is the ID
+BACKUP_PATH_RE = re.compile(r"Backups/(?:[0-9A-F]{12}/)?([0-9a-f]{16})\.sfmb")
 
 # Upper limit for the central directory (the list of entries) of a ZIP that is opened:
 # far above an export with MAX_ENTRIES entries, far below what could exhaust memory
@@ -288,12 +294,18 @@ def build_backup_export(
 ) -> dict[str, int]:
     """Write the export of the backups of device settings to target (content
     "backups", an empty firmware list). backups: (path, content), each encrypted with
-    key already (see backup_store.BackupStore.sealed_copy). Returns {"backups", "size"}."""
+    key already (see backup_store.BackupStore.sealed_copy); the path is backup_path of
+    its ID. Returns {"backups", "size"}."""
     listed: list[dict[str, Any]] = [
         {"path": path, "sha256": hashlib.sha256(content).hexdigest(), "size": len(content)} for path, content in backups
     ]
     _write_archive(target, key, salt, app_version, CONTENT_BACKUPS, [], list(backups), listed)
     return {"backups": len(listed), "size": sum(len(content) for _path, content in backups)}
+
+
+def backup_path(backup_id: str) -> str:
+    """Path of a backup inside an export: named by its ID only, no device (BACKUP_PATH_RE)."""
+    return f"{BACKUP_FOLDER}/{backup_id}{backup_store.EXTENSION}"
 
 
 def generate_password() -> str:

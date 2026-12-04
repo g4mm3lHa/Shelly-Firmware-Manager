@@ -257,9 +257,10 @@ export default {
   "Checks the address, port {port} and the answer time. No automatic new attempt.":
     "Controlla l'indirizzo, la porta {port} e il tempo di risposta. Nessun nuovo tentativo automatico.",
   "Choose a device": "Scegli un dispositivo",
-  "Choose a file created by “Export backups” of this app (or an “Export store” file of an earlier version that holds backups) and enter its export password. The file is checked completely before anything is stored.":
-    "Scegli un file creato con «Esporta backup» di questa app (o un file di «Esporta archivio» di una versione precedente che contiene backup) e inserisci la sua password di esportazione. Il file viene controllato completamente prima che venga memorizzato qualsiasi cosa.",
-  "Choose a file created by “Export store” of this app and enter its export password. The file is checked completely before anything is stored.": "Scegli un file creato con «Esporta archivio» di questa app e inserisci la sua password di esportazione. Il file viene controllato completamente prima che venga memorizzato qualsiasi cosa.",
+  "Choose a file created by “Export backups” of this app (or a firmware store export of an earlier version that holds backups) and enter its export password. The file is checked completely before anything is stored.":
+    "Scegli un file creato con «Esporta backup» di questa app (o un’esportazione dell’archivio firmware di una versione precedente che contiene backup) e inserisci la sua password di esportazione. Il file viene controllato completamente prima che venga memorizzato qualsiasi cosa.",
+  "Choose a file created by “Export firmware” of this app and enter its export password. The file is checked completely before anything is stored.":
+    "Scegli un file creato con «Esporta firmware» di questa app e inserisci la sua password di esportazione. Il file viene controllato completamente prima che venga memorizzato qualsiasi cosa.",
   "Choose the device to restore the device backup to": "Scegli il dispositivo su cui ripristinare il backup del dispositivo",
   "Click to replace or remove it": "Fai clic per sostituirla o rimuoverla",
   "Click to review": "Fai clic per controllare",
@@ -463,10 +464,9 @@ export default {
   "Export backups": "Esporta backup",
   "Export expired – please start it again.": "Esportazione scaduta – avviala di nuovo.",
   "Export file (.zip, max. {max} MB – see “Max. import size”)": "File di esportazione (.zip, max. {max} MB – vedi «Dimensione massima di importazione»)",
-  "Export firmware store": "Esporta l'archivio firmware",
+  "Export firmware": "Esporta firmware",
   "Export password": "Password di esportazione",
   "Export password (generated, shown only now)": "Password di esportazione (generata, mostrata solo ora)",
-  "Export store": "Esporta archivio",
   "Exported": "Esportato",
   "Failed: {error}": "Non riuscito: {error}",
   "fair": "discreto",
@@ -590,13 +590,12 @@ export default {
   "Import 1 file": "Importa 1 file",
   "Import backup": "Importa backup",
   "Import backups": "Importa backup",
-  "Import firmware store": "Importa archivio firmware",
+  "Import firmware": "Importa firmware",
   "Import only a store you exported yourself. The password proves that the file was not changed after the export – it does not prove who created it. A file from someone else can contain manipulated firmware.": "Importa solo un archivio che hai esportato tu stesso. La password dimostra che il file non è stato modificato dopo l'esportazione – non chi lo ha creato. Un file di qualcun altro può contenere firmware manipolato.",
   "Import only backups you exported yourself. The password proves that the file was not changed after the export – it does not prove who created it. A file from someone else can contain manipulated settings, scripts or webhooks.":
     "Importa solo backup che hai esportato tu stesso. La password dimostra che il file non è stato modificato dopo l'esportazione – non chi lo ha creato. Un file di qualcun altro può contenere impostazioni, script o webhook manipolati.",
   "Import only files you exported yourself. The password proves that a file was not changed after the export – it does not prove who created it. A file from someone else can contain manipulated firmware or settings.":
     "Importa solo file che hai esportato tu stesso. La password dimostra che un file non è stato modificato dopo l'esportazione – non chi lo ha creato. Un file di qualcun altro può contenere firmware o impostazioni manipolati.",
-  "Import store": "Importa archivio",
   "Import {n} backups": "Importa {n} backup",
   "Import {n} files": "Importa {n} file",
   "Imported": "Importato",
@@ -682,8 +681,8 @@ export default {
   "Known offer installed": "Offerta nota installata",
   "LAN IP address of Home Assistant + the host port above, e.g. http://192.168.1.20:8098 (no host name; IP addresses only in private networks). Required for installations": "Indirizzo IP LAN di Home Assistant + la porta host qui sopra, p. es. http://192.168.1.20:8098 (nessun nome host; indirizzi IP solo di reti private). Necessario per le installazioni",
   "Language": "Lingua",
-  "Largest file accepted by “Import store” and “Import backups”; 1–2048, default 100":
-    "File più grande accettato da «Importa archivio» e «Importa backup»; 1–2048, predefinito 100",
+  "Largest file accepted by “Import firmware” and “Import backups”; 1–2048, default 100":
+    "File più grande accettato da «Importa firmware» e «Importa backup»; 1–2048, predefinito 100",
   "Last attempt": "Ultimo tentativo",
   "Last backup": "Ultimo backup",
   "Last check": "Ultimo controllo",
@@ -1276,12 +1275,12 @@ export default {
   "The export is being created – your browser downloads it in a moment. Damaged stored files are left out (see the log).": "L'esportazione è in fase di creazione – il browser la scarica tra un momento. I file memorizzati danneggiati vengono omessi (vedi il log).",
   "The file also holds 1 backup (export of an earlier version). It is not imported here – use “Import backups” in the card “Backups”.":
     "Il file contiene anche 1 backup (esportazione di una versione precedente). Non viene importato qui – usa «Importa backup» nella scheda «Backup».",
-  "The file also holds 1 firmware file (export of an earlier version). It is not imported here – use “Import store” in the card “Firmware & Storage”.":
-    "Il file contiene anche 1 file firmware (esportazione di una versione precedente). Non viene importato qui – usa «Importa archivio» nella scheda «Firmware e archiviazione».",
+  "The file also holds 1 firmware file (export of an earlier version). It is not imported here – use “Import firmware” in the card “Firmware & Storage”.":
+    "Il file contiene anche 1 file firmware (esportazione di una versione precedente). Non viene importato qui – usa «Importa firmware» nella scheda «Firmware e archiviazione».",
   "The file also holds {n} backups (export of an earlier version). They are not imported here – use “Import backups” in the card “Backups”.":
     "Il file contiene anche {n} backup (esportazione di una versione precedente). Non vengono importati qui – usa «Importa backup» nella scheda «Backup».",
-  "The file also holds {n} firmware files (export of an earlier version). They are not imported here – use “Import store” in the card “Firmware & Storage”.":
-    "Il file contiene anche {n} file firmware (esportazione di una versione precedente). Non vengono importati qui – usa «Importa archivio» nella scheda «Firmware e archiviazione».",
+  "The file also holds {n} firmware files (export of an earlier version). They are not imported here – use “Import firmware” in the card “Firmware & Storage”.":
+    "Il file contiene anche {n} file firmware (esportazione di una versione precedente). Non vengono importati qui – usa «Importa firmware» nella scheda «Firmware e archiviazione».",
   "The file contains no readable firmware ID or version – please enter them.": "Il file non contiene un ID firmware o una versione leggibili – inseriscili.",
   "The file is larger than the maximum import size ({max} MB). Raise “Max. import size” in the settings first.": "Il file è più grande della dimensione massima di importazione ({max} MB). Aumenta prima «Dimensione massima di importazione» nelle impostazioni.",
   "The file is not part of the firmware store; it is deleted for good.": "Il file non fa parte dell'archivio firmware; viene eliminato definitivamente.",
@@ -1352,6 +1351,8 @@ export default {
   "The Shelly is restarting": "Lo Shelly si sta riavviando",
   "The Shelly is restarting – please try again in a moment": "Lo Shelly si sta riavviando – riprova tra un momento",
   "The Shelly may restart to apply the change.": "Lo Shelly può riavviarsi per applicare la modifica.",
+  "The Shelly must restart before the next update – use Restart & install":
+    "Lo Shelly deve riavviarsi prima del prossimo aggiornamento – usa «Riavvia e installa»",
   "The Shelly never requested the firmware – is {url} reachable from the Shelly (IP of Home Assistant, port from the Network section)?": "Lo Shelly non ha mai richiesto il firmware – {url} è raggiungibile dallo Shelly (IP di Home Assistant, porta dalla sezione Rete)?",
   "The Shelly no longer answers over HTTPS – nothing is sent over HTTP until you decide":
     "Lo Shelly non risponde più tramite HTTPS – non viene inviato nulla tramite HTTP finché non decidi",
@@ -1412,6 +1413,10 @@ export default {
   "This device has no outputs with a power-on action.": "Questo dispositivo non ha uscite con un'azione all'accensione.",
   "This device is of another model – a device backup is restored only to a device of its model": "Questo dispositivo è di un altro modello – un backup del dispositivo viene ripristinato solo su un dispositivo del suo modello",
   "This file comes from an imported firmware store. The Shelly update server has not confirmed it – it is only as trustworthy as the export you imported.": "Questo file proviene da un archivio firmware importato. Il server di aggiornamento Shelly non lo ha confermato – è affidabile solo quanto l'esportazione importata.",
+  "This file holds backups only – import it with “Import backups” (Settings → Backups)":
+    "Questo file contiene solo backup – importalo con «Importa backup» (Impostazioni → Backup)",
+  "This file holds the firmware store only – import it with “Import firmware” (Settings → Firmware & Storage)":
+    "Questo file contiene solo l’archivio firmware – importalo con «Importa firmware» (Impostazioni → Firmware e archiviazione)",
   "This file is already stored as {name}.": "Questo file è già memorizzato come {name}.",
   "This file was made on another device (MAC {mac}, model {model}); this device has MAC {own}. A backup can only be imported for the device it was made on.": "Questo file è stato creato su un altro dispositivo (MAC {mac}, modello {model}); questo dispositivo ha il MAC {own}. Un backup può essere importato solo per il dispositivo su cui è stato creato.",
   "This host is not in your local network. The Shellys download the firmware from this URL – use the LAN IP of Home Assistant.": "Questo host non è nella tua rete locale. Gli Shelly scaricano il firmware da questo URL – usa l'IP LAN di Home Assistant.",

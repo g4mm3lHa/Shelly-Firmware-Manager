@@ -236,6 +236,7 @@ def _sent_texts() -> list[str]:
     import manager_store
     import shelly
     import shelly_backup
+    import store_transfer
 
     texts = [
         *manager_checks.OFFER_MESSAGES.values(),
@@ -250,6 +251,11 @@ def _sent_texts() -> list[str]:
         shelly.CERT_UNTRUSTED,
         shelly.CERT_CHANGED,
         manager_installs.SIGNIN_REFUSED_COMPARISON,
+        # The update command refused until the Shelly restarts (Restart & install)
+        manager_installs.RESTART_BEFORE_UPDATE,
+        # Imports: refusal of a file that holds only the part of the other import
+        store_transfer.FIRMWARE_ONLY,
+        store_transfer.BACKUPS_ONLY,
         # Certificates of devices reached over HTTPS: refusals of the dialogs and reasons of "Trust all"
         manager_checks.CERT_NOT_HTTPS,
         manager_checks.CERT_READ_FAILED.format(error="X"),

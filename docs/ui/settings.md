@@ -95,8 +95,9 @@ as the UI change). Read when you change the Settings tab, the firmware store or 
 
 ## Firmware store and device passwords (approved 2026-11-19, 3.4.0)
 - **Entry points (8a B, 7a B; places changed in 3.5.0):** Settings tab: block
-  "Firmware store" in the card "Firmware & Storage" (buttons "Export store" /
-  "Import store" with export/import icons before the text) and card "Device Passwords"
+  "Firmware store" in the card "Firmware & Storage" (buttons "Export firmware" /
+  "Import firmware" with export/import icons before the text; their dialogs carry the same
+  titles, approved 2026-12-04) and card "Device Passwords"
   (button "Device passwords" with lock icon; buttons without "…" since 2026-11-22). Block
   "Backup store" in the card "Backups" after "Keep backups per device" (buttons "Export
   backups" / "Import backups" with the same icons; BEFUNDE-rc2 A1).
@@ -126,19 +127,19 @@ as the UI change). Read when you change the Settings tab, the firmware store or 
   names the backups in a hint (use "Import backups") and the result counts them as left out;
   a file holding backups only is refused in step 1 (BEFUNDE-rc2 A1).
 - **Backup import (BEFUNDE-rc2 A1, steps of 8c A):** "Import backups": step 1 file + password
-  + "Check file" (hint: a file of "Export backups", or an "Export store" file of an earlier
+  + "Check file" (hint: a file of "Export backups", or a firmware store export of an earlier
   version that holds backups; maximum import size; yellow box "Import only backups you
   exported yourself …"), sent in parts like the store import. Step 2: success icon, value list
   (file, exported, size, "n in the file · m new"), a hint when a combined file also holds
-  firmware (not imported here – use "Import store"), the hint about the marks ("Imported",
+  firmware (not imported here – use "Import firmware"), the hint about the marks ("Imported",
   "Kept" kept), the trust tick, button "Import n backups" ("Finish import" without new
   ones). Result: "n backups of device settings imported", already stored, damaged ones left
   out (yellow), firmware files left out. A file holding the firmware store only is refused in
   step 1.
 - **First start (8d both; both imports: BEFUNDE-rc2 A1 / Q5b):** dialog "Welcome – import a
-  firmware store or backups?" (Skip / Import backups / blue Import store; no check runs before
+  firmware store or backups?" (Skip / Import backups / blue Import firmware; no check runs before
   one is chosen) once per browser; then the yellow notice bar with the same buttons (Import
-  store, Import backups, Skip) until answered (it takes precedence over the download base URL
+  firmware, Import backups, Skip) until answered (it takes precedence over the download base URL
   notice). An import started from either keeps the question open: Cancel of its step 1 or 2
   returns to the welcome dialog (from the notice bar: closes), its result comes back into the
   welcome dialog (success or warning line), which then offers the other import and "Close"

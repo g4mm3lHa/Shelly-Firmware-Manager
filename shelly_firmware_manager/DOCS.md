@@ -46,7 +46,7 @@ Assistant). Version history: `CHANGELOG.md` (Changelog tab).
 2. Open the app. On a fresh installation it asks once whether to import a firmware
    store or backups from another Home Assistant instance (see
    [Moving the firmware store](#moving-the-firmware-store) and
-   [Moving the backups](#moving-the-backups)): **Import store**, **Import backups** or
+   [Moving the backups](#moving-the-backups)): **Import firmware**, **Import backups** or
    **Skip** (choose it if this is your first instance). No check runs before you import or
    skip; a notice above the tabs and a Home Assistant notification remind you. After one
    import the dialog offers the other one; checks start when you **Close** it. Updates of
@@ -105,7 +105,7 @@ change it there or with **Host port** in the **Settings** tab.
 | Allow downgrades | off | on / off | Installing an older stored firmware on Gen2+ devices (see [Downgrade](#downgrade-gen2)). Stays off until you switch it on, also after an update of the app |
 | Offer beta firmware | off | on / off | Gen2+: also offers the beta versions of the Shelly update server; each needs an extra confirmation (see [Beta firmware](#beta-firmware)) |
 | Keep installed versions | on | on / off | Gen2+: also stores the firmware a device already runs while Shelly still offers it, so a downgrade stays possible after a bad update (see [Keep installed versions](#keep-installed-versions)) |
-| Max. import size (MB) | 100 | 1–2048 | Largest file accepted by **Import store** and **Import backups** |
+| Max. import size (MB) | 100 | 1–2048 | Largest file accepted by **Import firmware** and **Import backups** |
 | Back up before every installation | on | on / off | Stores the settings of a device before every update and downgrade; if the backup fails, nothing is installed (see [Backups](#backups)) |
 | Keep backups per device | 10 | 1–50 | The newest backups of each device are kept, older ones are removed automatically; a backup marked “Kept” stays |
 | Store keys of device backups | off | on / off | Stores the key of every device backup (native) encrypted in this app: device backups can then run in schedules, and **Show key** shows a key again. Off: the key is shown in the result of the backup run and stored nowhere. Switching it off deletes the stored keys and pauses the schedules of device backups (see [Device backups](#device-backups-native)) |
@@ -1051,7 +1051,7 @@ unprotected through your network.
 ## Moving the firmware store
 
 To move to another Home Assistant instance (or keep a copy), export the whole firmware
-store in the Settings tab → **Firmware & Storage** → **Export store**. The export holds
+store in the Settings tab → **Firmware & Storage** → **Export firmware**. The export holds
 the firmware only; the [backups](#backups) of your device settings have their own export
 (see [Moving the backups](#moving-the-backups)):
 
@@ -1068,7 +1068,7 @@ the firmware only; the [backups](#backups) of your device settings have their ow
 - Stored files whose SHA-256 no longer matches are left out (warning in the log).
   Device passwords are never exported.
 
-On the other instance: **Import store**, choose the file and enter the export
+On the other instance: **Import firmware**, choose the file and enter the export
 password. The file is checked completely – seal, every file – before anything is
 stored; then the result shows how many files are new, already stored or in conflict
 (each group can be expanded; conflicts are expanded). Tick "I created this export
@@ -1086,16 +1086,16 @@ myself or I trust its source" – only then **Import** stores the new files:
 - A changelog that came with an import is replaced by the one from the Shelly
   documentation once Shelly confirms the file.
 - Conflict (same firmware ID and version, different file): the stored file is kept.
-- A file of **Export store** from an older version also holds backups. This import takes
-  only the firmware; the check and the result name the backups it leaves out – import
-  them with **Import backups**. A file of **Export backups** is refused (no firmware).
+- A file of **Export store** (now **Export firmware**) of an older version also holds backups.
+  This import takes only the firmware; the check and the result name the backups it leaves
+  out – import them with **Import backups**. A file of **Export backups** is refused (no firmware).
 
 The largest accepted file is set by **Max. import size (MB)**. Large files are sent in
 parts of 8 MB (Home Assistant refuses single requests above 16 MB); the dialog shows
 the progress. The import also needs
 about twice the file size of free disk space. Not possible during a check. The import is
 logged with user and counts. Uninstalling the app in Home Assistant removes its private
-storage including the firmware store and the backups – export both first (**Export store**
+storage including the firmware store and the backups – export both first (**Export firmware**
 and **Export backups**) if you want to keep them.
 
 ### Moving the backups
@@ -1107,8 +1107,11 @@ their marks. It works like the export of the firmware store, with its own passwo
 - The app generates an **export password** for this export and shows it once. **Export**
   is enabled after "I have saved the password"; the browser downloads one ZIP file.
 - The password seals the file like a store export, and each backup in it
-  (`Backups/<MAC>/<id>.sfmb`) is encrypted with it. Without the password the file cannot
+  (`Backups/<id>.sfmb`) is encrypted with it. Without the password the file cannot
   be imported. Backups that cannot be read are left out (warning in the log).
+- File names and the file list name no device: the MAC address of a backup is only inside
+  its encrypted file. Files of older versions, with a folder per device
+  (`Backups/<MAC>/<id>.sfmb`), are imported as well.
 - Device passwords are never exported, nor are the stored keys of device backups and the
   stored passwords of default configurations: an imported device backup needs the key you
   saved yourself.
@@ -1127,9 +1130,9 @@ export myself or I trust its source" – only then **Import** stores the new bac
   are, and nothing is changed on the devices.
 - A backup that cannot be read (e.g. its time lies in the future) is left out; the result
   counts it and the app log names it.
-- A file of **Export store** from an older version holds firmware and backups. This import
-  takes only the backups and names the firmware files it leaves out. A file of the current
-  **Export store** is refused (no backups).
+- A file of **Export store** (now **Export firmware**) of an older version holds firmware and
+  backups. This import takes only the backups and names the firmware files it leaves out. A
+  file of the current **Export firmware** is refused (no backups).
 
 The largest accepted file is set by **Max. import size (MB)**, since an older combined file
 can be large. The file is sent in parts of 8 MB and needs about its size of free disk space.
@@ -1206,6 +1209,7 @@ Gen2+ firmware is downloaded over HTTPS only.
 | Connection to the Shelly lost before the update command – no answer in n attempts within n s. Nothing was installed. | The Shelly did not answer the check right before the update command, usually because of weak Wi-Fi. Improve the reception (access point, antenna position) and try the installation again |
 | Connection to the Shelly lost before the update command – nothing was installed | The Shelly asked for its password, or briefly blocked sign-ins, over the WebSocket. The connection then ended before the app could send the update command again. Nothing reached the device as a command. Try the installation again |
 | The Shelly restarted unexpectedly before the update command (running for n s). Nothing was installed. | The Shelly restarted on its own while the app was waiting for it (power supply, firmware fault, Wi-Fi loss). Check the device and try the installation again |
+| The Shelly must restart before the next update – use Restart & install | The Shelly refused the update command of an installation because it has not yet committed its running firmware (device answer "Not committed", code -109), for example right after a downgrade; a restart commits it. Nothing was installed. Click **Install** again: the Install dialog offers **Restart the device first** (ticked) and **Restart & install**. A downgrade refused this way shows the device's answer instead (**Device reports: Not committed (code -109)**): restart the Shelly (**Restart**) and start the downgrade again |
 | The password contains a character the Shelly cannot use: … (access point form) | Use only letters without umlauts or accents, digits and common symbols (printable ASCII) |
 | The device did not answer within 2 minutes after its restart – nothing was installed | **Restart the device first** restarted the Shelly, but it did not come back in time. Check that it is online, then try the installation again |
 | No update is held back for this device | **Offer update now** found no held version any more (e.g. the device was checked meanwhile). Reload the page |
@@ -1288,8 +1292,8 @@ Gen2+ firmware is downloaded over HTTPS only.
 | A backup run is in progress / A backup is being restored | Wait for the end (bar in the **Backups** tab), then try again |
 | No backups stored – nothing to export (Export backups) | The app holds no backup of device settings yet. Make one with **Back up now** first |
 | n damaged backup(s) left out (see the log) (Import backups) | These backups of the file could not be read with the export password, are damaged (e.g. a time in the future, content nested too deeply, or two files of the same backup with different content) or could not be written (e.g. disk full); the app log names each one. The other backups were imported. A backup export leaves out stored backups it cannot read in the same way (log entry) |
-| This file holds the firmware store only – import it with “Import store” (Settings → Firmware & Storage) | The file comes from **Export store**, which holds no backups (or from a store export of an older version that held no backups). Import it in the card **Firmware & Storage**, and use a file of **Export backups** here |
-| This file holds backups only – import it with “Import backups” (Settings → Backups) | The file comes from **Export backups** (or from a store export of an older version with an empty firmware store). Import it in the card **Backups**, and use a file of **Export store** here |
+| This file holds the firmware store only – import it with “Import firmware” (Settings → Firmware & Storage) | The file comes from **Export firmware**, which holds no backups (or from a store export of an older version that held no backups). Import it in the card **Firmware & Storage**, and use a file of **Export backups** here |
+| This file holds backups only – import it with “Import backups” (Settings → Backups) | The file comes from **Export backups** (or from a store export of an older version with an empty firmware store). Import it in the card **Backups**, and use a file of **Export firmware** here |
 | The file holds no backups – nothing to import / The file holds no firmware – nothing to import | The file lists neither firmware nor backups. Nothing was stored |
 | Storage error: The state file was unreadable – the backup of the previous save was loaded | The app's state file was damaged (e.g. by a power failure) and the copy of the save before was used. Check the devices again; the message disappears with the next restart |
 | Storage error: The settings file was unreadable (kept as settings.damaged) – the defaults apply | The app's settings file was damaged and was set aside; the app runs with the default settings. Check every setting in the **Settings** tab and save; the message disappears with the next restart |
@@ -1656,9 +1660,9 @@ server interfaces are not officially guaranteed.
 
 What changes when you update from an older version:
 
-- **From 3.14.2 or older:** **Export store** holds the firmware only; the backups move with
+- **From 3.14.2 or older:** **Export firmware** holds the firmware only; the backups move with
   **Export backups** in the card **Backups** (see [Moving the backups](#moving-the-backups)).
-  An export file of an older version holds both: **Import store** takes its firmware,
+  An export file of an older version holds both: **Import firmware** takes its firmware,
   **Import backups** its backups, so import it twice to move both.
 - **From 3.13.3 or older:** a Shelly that only accepts HTTPS showed an error. The first
   check after the update switches it to HTTPS; then trust its certificate once (see

@@ -63,6 +63,8 @@ to a device by its MAC address. A device backup (`kind` `native`) has the payloa
 device's ZIP}` (encrypted by the device with its key; an archive whose entries are not all marked encrypted is
 never stored, offered or restored), `digest` = SHA-256 of the ZIP, `parts` `{settings: true}`; its key is never
 in it. A backup export (manifest `content` `backups`, empty firmware list `entries`) carries the backups as
-`Backups/<MAC>/<id>.sfmb`, encrypted with the key of the export password (manifest list `backups`); a store
+`Backups/<id>.sfmb` (no MAC address in paths or manifest; it is only in the encrypted file, where the import
+reads it; files of earlier versions with `Backups/<MAC>/<id>.sfmb` are accepted too), encrypted with the key of
+the export password (manifest list `backups`, entries `path`, `sha256`, `size`); a store
 export (`content` `firmware`) carries none. A store export of 3.11.0 up to 3.15.0-rc2 has no `content` and holds
 both: the store import takes its firmware, the backup import its backups.

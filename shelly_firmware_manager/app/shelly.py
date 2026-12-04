@@ -251,6 +251,17 @@ class DeviceError(ShellyError):
         self.detail = detail
 
 
+class RejectedError(ShellyError):
+    """The device answered with an HTTP error status and no RPC error object (text "Shelly
+    rejected the request (HTTP <status>)"); status is that HTTP status for the callers that
+    tell refusals apart by it (e.g. 413: the request body is too large for the device)."""
+
+    def __init__(self, status: int) -> None:
+        """Error with its text and the HTTP status of the answer."""
+        super().__init__(f"Shelly rejected the request (HTTP {status})")
+        self.status = status
+
+
 class OtaError(ShellyError):
     """The device reported a failed update (Gen2+ event ota_error)."""
 
@@ -583,12 +594,13 @@ async def _device_json(
     auth: DeviceAuth | None = None,
     params: Query | None = None,
 ) -> dict[str, Any]:
-    """GET on the device; HTTP errors and invalid JSON become a ShellyError."""
+    """GET on the device; HTTP errors become a RejectedError (404: UnsupportedError), invalid
+    JSON a ShellyError."""
     status, data = await _call(session, origin, path, auth, params=params)
     if status == 404:
         raise UnsupportedError(f"Not supported by this device ({clip(path, 40)})")
     if status >= 400:
-        raise ShellyError(f"Shelly rejected the request (HTTP {status})")
+        raise RejectedError(status)
     if not isinstance(data, dict):
         raise ShellyError("Invalid response from the device")
     return data
@@ -601,7 +613,8 @@ async def _rpc(
     params: dict[str, Any] | None = None,
     auth: DeviceAuth | None = None,
 ) -> dict[str, Any]:
-    """Gen2+ JSON-RPC call; device errors become a DeviceError (a ShellyError) with the device's message and code."""
+    """Gen2+ JSON-RPC call; device errors become a DeviceError (a ShellyError) with the device's message and code,
+    an HTTP error status without one a RejectedError."""
     body = {"id": 1, "method": method, "params": params or {}}
     status, result = await _call(session, origin, "/rpc", auth, body=body)
     if isinstance(result, dict) and result.get("error"):  # also sent with HTTP errors
@@ -613,7 +626,7 @@ async def _rpc(
         number = code if isinstance(code, int) and not isinstance(code, bool) else None
         raise DeviceError(f"Device reports: {device_error(error)}", number, detail)
     if status >= 400:
-        raise ShellyError(f"Shelly rejected the request (HTTP {status})")
+        raise RejectedError(status)
     if not isinstance(result, dict):
         raise ShellyError("Invalid response from the device")
     answer = result.get("result")
@@ -798,7 +811,8 @@ class OtaChannel:
     async def update(self, firmware_url: str) -> Literal[True] | None:
         """Send Shelly.Update. True if the device accepted it, None if no answer
         arrived in time (the update may still run – never send it twice).
-        Raises AuthError/ShellyError if the device refused it.
+        Raises AuthError/ShellyError if the device refused it (another refusal than a
+        sign-in: DeviceError with the device's code, as over HTTP).
 
         The same sign-in rules as for HTTP (_call), with RPC error codes: code 401 to
         the unsigned frame is answered once with a signed frame, code 401 to the signed
@@ -842,7 +856,9 @@ class OtaChannel:
                 retry["auth"] = self.auth.ws_auth(challenge)
                 signed = True
             elif error:
-                raise ShellyError(f"Device reports: {device_error(error)}")
+                # The same refusal as over HTTP (_rpc): its code tells the callers the cases apart
+                number = code if isinstance(code, int) and not isinstance(code, bool) else None
+                raise DeviceError(f"Device reports: {device_error(error)}", number, plain(details.get("message"), 160))
             else:
                 return True
             try:

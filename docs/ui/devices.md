@@ -267,7 +267,12 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   of "Details for a bug ticket" names the connection test only, also after a complete
   download (approved 2026-12-02; its last log lines show the installation).
   After a failed installation: section "Last attempt" with the reason, pre-ticked
-  "Restart the device first" and the button "Restart & install".
+  "Restart the device first" and the button "Restart & install". An update command of an
+  installation the Shelly refuses with code -109 and the message "Not committed" (e.g.
+  right after a downgrade; not for a downgrade, which keeps the device's answer) is such a
+  failed installation with the reason "The Shelly must restart before the next update – use
+  Restart & install": the next dialog offers Restart & install at once, without a second
+  plain attempt (approved 2026-12-04).
 - **Backups (3.11.0, mockups `3.11.0-backups`, approved 2026-11-22):** row menu group 3:
   "Backups" last, after "Device password" (F15). Device details: section "Backups" (Last
   backup, Stored, small button "Show backups"). Dialog "Backups" of a device: name, model,

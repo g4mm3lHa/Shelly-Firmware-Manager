@@ -58,6 +58,7 @@ from shelly import (
     CertificateUntrustedError,
     DeviceAuth,
     DeviceError,
+    RejectedError,
     ShellyError,
     UnsupportedError,
     clip,
@@ -1021,7 +1022,13 @@ NATIVE_METHOD = "Sys.CreateBackup"  # listed by Shelly.ListMethods on a device t
 
 NATIVE_BLOCK = 8192  # bytes per Sys.DownloadBackup request
 
-NATIVE_UPLOAD_BLOCK = 6144  # bytes per Sys.UploadBackup request (8 KiB as base64)
+NATIVE_UPLOAD_BLOCK = 6144  # bytes per Sys.UploadBackup request at first (8 KiB as base64)
+
+# Smallest block of an upload: a device that refuses a request as too large (HTTP 413)
+# gets the whole backup again from offset 0 in blocks of half the size, down to this one
+NATIVE_UPLOAD_MIN = 768
+
+HTTP_TOO_LARGE = 413  # HTTP status of a request body larger than the device accepts
 
 NATIVE_MAX = 2 * 1024 * 1024  # bytes; largest device backup accepted (a device reports about 40 KB)
 
@@ -1300,17 +1307,26 @@ async def native_download(target: Target) -> bytes:
     return bytes(blob)
 
 
-async def native_upload(target: Target, blob: bytes) -> dict[str, Any]:
+async def native_upload(target: Target, blob: bytes) -> tuple[dict[str, Any], int]:
     """Upload a device backup in blocks (Sys.UploadBackup; offset 0 starts anew) and return
     the manifest the device reads from it: {"model", "app_name", "fw_ver", "device_name",
-    "encrypt", "created_at"} (texts clipped; missing fields None)."""
-    answer: dict[str, Any] = {}
-    for offset in range(0, len(blob), NATIVE_UPLOAD_BLOCK):
-        part = blob[offset : offset + NATIVE_UPLOAD_BLOCK]
-        final = offset + len(part) >= len(blob)
-        answer = await target.rpc(
-            "Sys.UploadBackup", {"offset": offset, "data": base64.b64encode(part).decode(), "final": final}
-        )
+    "encrypt", "created_at"} (texts clipped; missing fields None), with the block size used.
+    Blocks start at NATIVE_UPLOAD_BLOCK bytes; a device that refuses a request as too large
+    (HTTP 413) gets the whole backup again from offset 0 in blocks of half the size, down to
+    NATIVE_UPLOAD_MIN; a refusal at that size is raised like any other."""
+    block = NATIVE_UPLOAD_BLOCK
+    while True:
+        try:
+            answer = await _upload_blocks(target, blob, block)
+            break
+        except RejectedError as err:
+            if err.status != HTTP_TOO_LARGE or block // 2 < NATIVE_UPLOAD_MIN:
+                raise
+            log.info(
+                "%s: device backup upload in blocks of %d bytes refused as too large, again in blocks of %d bytes",
+                clip(target.origin, 80), block, block // 2,
+            )  # fmt: skip
+            block //= 2
     found = answer.get("manifest")
     manifest: dict[str, Any] = found if isinstance(found, dict) else {}
     # Device texts: cleaned like plain, they reach log lines and the activity log
@@ -1321,7 +1337,20 @@ async def native_upload(target: Target, blob: bytes) -> dict[str, Any]:
     view["created_at"] = created if isinstance(created, int) and not isinstance(created, bool) else None
     if view["encrypt"] is False:
         raise ShellyError("The device reads the backup as not encrypted – nothing was restored")
-    return view
+    return view, block
+
+
+async def _upload_blocks(target: Target, blob: bytes, block: int) -> dict[str, Any]:
+    """Send the whole backup from offset 0 in blocks of block bytes (the last one with
+    final true) and return the device's answer to the last request."""
+    answer: dict[str, Any] = {}
+    for offset in range(0, len(blob), block):
+        part = blob[offset : offset + block]
+        final = offset + len(part) >= len(blob)
+        answer = await target.rpc(
+            "Sys.UploadBackup", {"offset": offset, "data": base64.b64encode(part).decode(), "final": final}
+        )
+    return answer
 
 
 async def native_restore(target: Target, key: str | None, step: Callable[[str], None]) -> tuple[str, bool]:

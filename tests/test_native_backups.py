@@ -7,6 +7,7 @@ restore, download, schedules and the API.
 No connection is opened: the Shellys are in-memory fakes (FakeShelly with native True)."""
 
 import asyncio
+import base64
 import json
 from types import SimpleNamespace
 
@@ -20,6 +21,8 @@ import pytest
 import shelly
 import shelly_backup
 import shelly_net
+from aiohttp import web
+from aiohttp.test_utils import TestServer
 from backup_store import BackupError
 from conftest import A, B, C
 from fake_shelly import NATIVE_KEY, FakeShelly, native_zip
@@ -610,6 +613,59 @@ async def test_restore_with_a_wrong_key_or_another_model(net, shellys):
     mgr.reserve_restore(entry["id"], None, None, "alice", key=NATIVE_KEY, erase_acknowledged=True)
     await mgr.run_restore()
     assert "another model" in mgr.restore_job["error"]
+
+
+@pytest.mark.parametrize(("limit", "used"), [(3000, 1536), (1000, None)])
+async def test_restore_with_upload_blocks_the_device_refuses_as_too_large(net, shellys, monkeypatch, caplog, limit, used):
+    """A device with a request body limit (e.g. a Plug S Gen3) refuses an upload block as too
+    large with HTTP 413: the upload starts anew in blocks of half the size until they fit,
+    the restore goes on and its log line names the block size. A limit below the smallest
+    block stops the restore with the refusal of the device, nothing is restored. The upload
+    reaches the fake over the real transport: a local server with the body limit passes
+    every block that fits to the fake."""
+    larger = fake_shelly.native_zip  # a device backup of several blocks of every size
+
+    def backup(**options):
+        return larger(files=tuple(f"data/part{number}.bin" for number in range(24)), **options)
+
+    monkeypatch.setattr(fake_shelly, "native_zip", backup)
+    mgr = await native_manager(net, shellys)
+    entry, _keys = await make_native(mgr)
+    device = fake(shellys, net, A)
+    assert len(device.backup) > 6144
+    blocks = []
+
+    async def answer(request):
+        body = await request.json()
+        blocks.append(len(base64.b64decode(body["params"]["data"])))
+        if request.content_length > limit:
+            return web.Response(status=413, text="Payload Too Large")
+        return web.json_response({"id": body["id"], "result": await device.rpc(body["method"], body["params"])})
+
+    app = web.Application()
+    app.router.add_post("/rpc", answer)
+    over_http = shelly.device_rpc
+
+    async def rpc(session, origin, method, params=None, auth=None):
+        if method != "Sys.UploadBackup":
+            return await over_http(session, origin, method, params, auth)
+        return await shelly._rpc(client, str(server.make_url("")).rstrip("/"), method, params)
+
+    monkeypatch.setattr(shelly, "device_rpc", rpc)
+    caplog.set_level("INFO", logger="sfm")
+    async with TestServer(app, host="127.0.0.1") as server, aiohttp.ClientSession() as client:
+        mgr.reserve_restore(entry["id"], None, None, "alice", key=NATIVE_KEY, erase_acknowledged=True)
+        await mgr.run_restore()
+    job = mgr.restore_job
+    if used is None:
+        assert "Shelly rejected the request (HTTP 413)" in job["error"] and not device.restored
+        assert blocks == [6144, 3072, 1536, 768]
+        return
+    assert job["error"] is None and job["result"]["confirmed"] is True
+    assert device.restored == [NATIVE_KEY] and bytes(device.upload) == device.backup
+    assert blocks[:2] == [6144, 3072] and set(blocks[2:]) <= {used, len(device.backup) % used}
+    lines = [record.getMessage() for record in caplog.records]
+    assert any("restore of the device backup" in line and "uploaded in blocks of 1536 bytes" in line for line in lines)
 
 
 async def test_restore_of_a_device_backup_has_three_outcomes(net, shellys, monkeypatch):
