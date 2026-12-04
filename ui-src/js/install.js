@@ -83,7 +83,8 @@ const buildAge = day => `${day} · ${daysAgo(day)}`;
 // The device did not answer or reported no usable value (shown as "unknown")
 const UNKNOWN_SIGNAL = "unknown";
 async function readSignals(devs) {
-  return Promise.all(devs.map(d => api(`${devUrl(d)}/signal`).then(r => r.rssi ?? null).catch(() => UNKNOWN_SIGNAL)));
+  // POST with the CSRF token: reading the signal contacts the Shelly
+  return Promise.all(devs.map(d => api(`${devUrl(d)}/signal`, {}).then(r => r.rssi ?? null).catch(() => UNKNOWN_SIGNAL)));
 }
 /** Line "Backup" of the check list (option "Back up before every installation"): the
  *  settings are backed up right before the installation; nothing is installed if that

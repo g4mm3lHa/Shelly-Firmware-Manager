@@ -54,11 +54,11 @@ async def _cloud_get(
     limit: int,
     too_large: str,
     headers: dict[str, str] | None = None,
-) -> tuple[bytes, str | None]:
+) -> bytes:
     """Body of a GET on the manufacturer's server: HTTPS only, redirects only within
     shelly.cloud (every hop checked again), certificate pinning, size limit.
     headers are sent with every hop (all within shelly.cloud).
-    Returns (body bytes, charset or None)."""
+    Returns the body bytes."""
     for _ in range(4):
         check_download_url(url, https_only=True)
         async with _CloudRequest(session, url, pins, CLOUD_TIMEOUT, headers) as resp:
@@ -66,7 +66,7 @@ async def _cloud_get(
                 url = urljoin(url, resp.headers.get("Location", ""))
                 continue
             resp.raise_for_status()
-            return await read_limited(resp, limit, too_large), resp.charset
+            return await read_limited(resp, limit, too_large)
     raise ShellyError("Too many redirects from the manufacturer's server")
 
 
@@ -74,7 +74,7 @@ async def _cloud_json(
     session: aiohttp.ClientSession, url: str, pins: CertificatePins | None, headers: dict[str, str] | None = None
 ) -> Any:
     """JSON from the manufacturer's server (see _cloud_get)."""
-    raw, _ = await _cloud_get(
+    raw = await _cloud_get(
         session, url, pins, MAX_CLOUD_JSON, "Response from the manufacturer's server too large", headers
     )
     try:
@@ -118,10 +118,12 @@ async def fetch_cloud_text(
     session: aiohttp.ClientSession, url: str, pins: CertificatePins | None, limit: int
 ) -> str:
     """Text page (e.g. changelog) from a shelly.cloud server (see _cloud_get).
-    Sends no device data."""
+    Sends no device data. The page is always read as UTF-8 (a character set the server
+    names is ignored: some decoders take time that grows with the square of the size),
+    decoded in a worker thread so the event loop never waits for it."""
     too_large = f"Page larger than {limit // 1024 // 1024} MB: {clip(url)}"
-    raw, charset = await _cloud_get(session, url, pins, limit, too_large)
-    return raw.decode(charset or "utf-8", "replace")
+    raw = await _cloud_get(session, url, pins, limit, too_large)
+    return await asyncio.to_thread(raw.decode, "utf-8", "replace")
 
 
 async def fetch_offer(

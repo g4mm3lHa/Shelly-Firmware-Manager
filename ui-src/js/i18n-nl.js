@@ -51,6 +51,7 @@ export default {
   "A factory reset restores that setup instead of emptying the device.": "Een fabrieksreset herstelt die inrichting in plaats van het apparaat leeg te maken.",
   "A firewall or a separate network (VLAN, guest Wi-Fi) lies between the Shelly and Home Assistant.": "Een firewall of een apart netwerk (VLAN, gastwifi) ligt tussen de Shelly en Home Assistant.",
   "A password action is running on this Shelly – please try again afterwards": "Er loopt een wachtwoordactie op deze Shelly – probeer het daarna opnieuw",
+  "A script on the device is larger than a backup holds ({size} KB)": "Een script op het apparaat is groter dan een back-up bevat ({size} KB)",
   "A Shelly fetches a test address from the download server of this app. This shows before the first installation whether the address, the port and the firewall are right. Nothing is changed or installed on the device.": "Een Shelly haalt een testadres op van de downloadserver van deze app. Zo blijkt vóór de eerste installatie of adres, poort en firewall kloppen. Op het apparaat wordt niets gewijzigd of geïnstalleerd.",
   "A Shelly fetches a test address. This shows before the first installation whether the address, the port and the firewall are right.": "Een Shelly haalt een testadres op. Zo blijkt vóór de eerste installatie of adres, poort en firewall kloppen.",
   "A Shelly loaded from the server on {date}.": "Een Shelly heeft op {date} van de server geladen.",
@@ -111,6 +112,8 @@ export default {
   "Another device answers at the address of this device – run “Check now”, then choose the device again": "Op het adres van dit apparaat antwoordt een ander apparaat – voer “Nu controleren” uit en kies het apparaat daarna opnieuw",
   "Another device of the same model": "Een ander apparaat van hetzelfde model",
   "Another model": "Een ander model",
+  "Another Shelly answers at this address": "Op dit adres antwoordt een andere Shelly",
+  "Another Shelly answers at this address – no backup was stored": "Op dit adres antwoordt een andere Shelly – er is geen back-up opgeslagen",
   "Another Shelly loaded from the server on {date}.": "Een andere Shelly heeft op {date} van de server geladen.",
   "Another web server answered at {url} (HTTP {status}) – check the IP address and the port": "Op {url} antwoordde een andere webserver (HTTP {status}) – controleer het IP-adres en de poort",
   "answers · {s} s": "antwoordt · {s} s",
@@ -175,6 +178,8 @@ export default {
   "Backup imported": "Back-up geïmporteerd",
   "Backup of {name} stored ({details}).": "Back-up van {name} opgeslagen ({details}).",
   "Backup of {time}": "Back-up van {time}",
+  "Backup run finished: {done} of {total} devices – the keys of the device backups are not saved yet.":
+    "Back-uprun voltooid: {done} van {total} apparaten – de sleutels van de apparaatback-ups zijn nog niet bewaard.",
   "Backup run finished: {done} of {total} devices.": "Back-uprun voltooid: {done} van {total} apparaten.",
   "Backup store": "Back-upopslag",
   "Backup type": "Back-uptype",
@@ -782,6 +787,8 @@ export default {
   "No firmware stored.": "Geen firmware opgeslagen.",
   "No Gen2+ device is known yet – run a check first.": "Er is nog geen Gen2+-apparaat bekend – voer eerst een controle uit.",
   "No key is stored for this backup": "Voor deze back-up is geen sleutel opgeslagen",
+  "No keys are waiting – they were already confirmed as saved, or the app was restarted":
+    "Er wachten geen sleutels – ze zijn al als bewaard bevestigd, of de app is opnieuw gestart",
   "No keys of device backups are stored in this app.": "Er zijn geen sleutels van apparaatback-ups opgeslagen in deze app.",
   "No listed device of this model can restore device backups.": "Geen vermeld apparaat van dit model kan apparaatback-ups terugzetten.",
   "No log entries yet.": "Nog geen logregels.",
@@ -790,6 +797,7 @@ export default {
   "No older version is stored": "Geen oudere versie opgeslagen",
   "No password entered.": "Geen wachtwoord ingevoerd.",
   "No progress for {seconds} s – longer than expected (usually under {usual} s)": "Al {seconds} s geen voortgang – langer dan verwacht (meestal minder dan {usual} s)",
+  "No restart of the device was detected.": "Er is geen herstart van het apparaat gedetecteerd.",
   "No scheduled installation – choose “Install at” in the installation dialog.": "Geen geplande installatie – kies “Installeren om” in het installatiedialoogvenster.",
   "No schedules yet – “Add schedule” restarts Shellys, switches their cloud or Bluetooth or backs up their settings at fixed times.": "Nog geen schema’s – “Schema toevoegen” herstart Shelly’s, schakelt hun cloud of Bluetooth in of uit of maakt op vaste tijden een back-up van hun instellingen.",
   "No schedules yet – “Add schedule” restarts Shellys, switches their cloud or Bluetooth or backs up their settings at fixed times. Updates are scheduled in the installation dialog (“Install at”).": "Nog geen schema’s – “Schema toevoegen” herstart Shelly’s, schakelt hun cloud of Bluetooth in of uit of maakt op vaste tijden een back-up van hun instellingen. Updates plan je in het installatiedialoogvenster (“Installeren om”).",
@@ -1094,6 +1102,7 @@ export default {
   "Shelly server": "Shelly-server",
   "Shelly server …": "Shelly-server …",
   "Shelly update server": "Shelly-updateserver",
+  "Shelly update server: {error}": "Shelly-updateserver: {error}",
   "Shelly's firmware list could not be loaded.": "De firmwarelijst van Shelly kon niet worden geladen.",
   "Shellys not listed": "Niet vermelde Shelly’s",
   "Shellys of other integrations (Bluetooth, Zigbee, Matter) are shown under “Other Shellys”.": "Shelly’s van andere integraties (Bluetooth, Zigbee, Matter) staan onder “Overige Shelly’s”.",
@@ -1153,7 +1162,8 @@ export default {
   "Stored password deleted from this app.": "Opgeslagen wachtwoord uit deze app verwijderd.",
   "Stored · {details}": "Opgeslagen · {details}",
   "Stored · {details} – actions not readable on this device (Gen 1)": "Opgeslagen · {details} – acties op dit apparaat niet uitleesbaar (Gen 1)",
-  "Stores the key of every device backup (native) encrypted in this app, like the device passwords: device backups can then also run in schedules, and “Show key” shows a key again. Off: the key is shown once after the backup and stored nowhere. Off by default": "Slaat de sleutel van elke apparaatback-up (native) versleuteld op in deze app, net als de apparaatwachtwoorden: apparaatback-ups kunnen dan ook in schema’s lopen, en “Sleutel tonen” toont een sleutel opnieuw. Uit: de sleutel wordt na de back-up één keer getoond en nergens opgeslagen. Standaard uit",
+  "Stores the key of every device backup (native) encrypted in this app, like the device passwords: device backups can then also run in schedules, and “Show key” shows a key again. Off: the key is shown in the result of the backup run until you confirm that you saved it, and stored nowhere. Off by default":
+    "Slaat de sleutel van elke apparaatback-up (native) versleuteld op in deze app, net als de apparaatwachtwoorden: apparaatback-ups kunnen dan ook in schema’s lopen, en “Sleutel tonen” toont een sleutel opnieuw. Uit: de sleutel wordt in het resultaat van de back-uprun getoond tot je bevestigt dat je hem hebt bewaard, en nergens opgeslagen. Standaard uit",
   "Stores the password of every default configuration set in this app encrypted, like the device passwords: replacing and removing then need no input. Needs “Manage default configurations”. Off by default":
     "Slaat het wachtwoord van elke in deze app ingestelde standaardconfiguratie versleuteld op, net als de apparaatwachtwoorden: vervangen en verwijderen hebben dan geen invoer nodig. Vereist “Standaardconfiguraties beheren”. Standaard uit",
   "Stores the settings of a device right before an update or downgrade is installed on it; on by default": "Slaat de instellingen van een apparaat op vlak voordat er een update of downgrade op wordt geïnstalleerd; standaard aan",
@@ -1189,8 +1199,12 @@ export default {
   "The app restarts the Shelly, waits until it answers again and then starts the installation.": "De app herstart de Shelly, wacht tot hij weer antwoordt en start dan de installatie.",
   "The app restarts to apply the settings; this page reconnects automatically.": "De app herstart om de instellingen toe te passen; deze pagina verbindt automatisch opnieuw.",
   "The app restarts with port {port}. Before that it checks that no other program on the Home Assistant host uses this port. If the app does not come back, reset the port in the Configuration tab of the app (Network).": "De app herstart met poort {port}. Eerst controleert ze dat geen ander programma op de Home Assistant-host deze poort gebruikt. Komt de app niet terug, zet de poort dan terug op het tabblad “Configuratie” van de app (Netwerk).",
+  "The app stopped during the restore – check the device": "De app stopte tijdens het terugzetten – controleer het apparaat",
   "The app then accepts only this certificate for this device. Anyone able to answer in your network while you confirm could present a different one: compare the fingerprint in your browser (padlock, certificate details of the device page) if you want to be sure.":
     "De app accepteert dan alleen nog dit certificaat voor dit apparaat. Wie in je netwerk kan antwoorden terwijl je bevestigt, kan een ander tonen: vergelijk de vingerafdruk in je browser (hangslot, certificaatgegevens van de apparaatpagina) als je zeker wilt zijn.",
+  "The backup cannot be compared: its content is nested too deeply": "De back-up kan niet worden vergeleken: de inhoud is te diep genest",
+  "The backup file does not match its entry in the list – nothing was restored":
+    "Het back-upbestand komt niet overeen met zijn vermelding in de lijst – er is niets teruggezet",
   "The backup names another Wi-Fi (SSID): “{backup}” instead of “{device}”. The Wi-Fi password is not part of the backup and stays as it is on the device – it can only connect to “{backup}” with the password it has stored now. If that does not fit, the device becomes unreachable.": "De back-up noemt een ander wifi-netwerk (SSID): “{backup}” in plaats van “{device}”. Het wifi-wachtwoord maakt geen deel uit van de back-up en blijft zoals het op het apparaat staat – het kan alleen met het nu opgeslagen wachtwoord verbinding maken met “{backup}”. Als dat niet past, wordt het apparaat onbereikbaar.",
   "The backup of {name} from {time} ({reason}, {size}) is deleted. It cannot be brought back.": "De back-up van {name} van {time} ({reason}, {size}) wordt verwijderd. Dit kan niet ongedaan worden gemaakt.",
   "The backup was made with {version}, the device runs {now}. Settings this firmware does not know are skipped and named in the result.": "De back-up is gemaakt met {version}, het apparaat draait {now}. Instellingen die deze firmware niet kent, worden overgeslagen en in het resultaat genoemd.",
@@ -1212,12 +1226,16 @@ export default {
   "The default configuration was not set.": "De standaardconfiguratie is niet ingesteld.",
   "The default configurations stay on the Shellys and are still shown. The stored passwords of all default configurations will be deleted when you save the settings.":
     "De standaardconfiguraties blijven op de Shellys en worden nog steeds getoond. De opgeslagen wachtwoorden van alle standaardconfiguraties worden verwijderd wanneer je de instellingen opslaat.",
+  "The device backup belongs to another model ({model}) – nothing was restored":
+    "De apparaatback-up hoort bij een ander model ({model}) – er is niets teruggezet",
   "The device could not fetch {url} (Shelly code {codes})": "Het apparaat kon {url} niet ophalen (Shelly-code {codes})",
   "The device could not store the default configuration ({error})": "Het apparaat kon de standaardconfiguratie niet opslaan ({error})",
   "The device creates a complete backup itself (also cloud connection, Bluetooth pairings, Matter, energy counters). The device restarts once – relays and automations are interrupted for a moment. Needs firmware 2.2.0 or later (Gen 3, Gen 4 and current Gen 2).": "Het apparaat maakt zelf een volledige back-up (ook cloudverbinding, Bluetooth-koppelingen, Matter, energietellers). Het apparaat herstart één keer – relais en automatiseringen worden kort onderbroken. Vereist firmware 2.2.0 of nieuwer (Gen 3, Gen 4 en actuele Gen 2).",
+  "The device delivered its backup in too many parts – nothing was stored": "Het apparaat leverde zijn back-up in te veel delen – er is niets opgeslagen",
   "The device did not answer again after the restart.": "Het apparaat antwoordde na de herstart niet meer.",
   "The device did not answer within 2 minutes after its restart – nothing was installed": "Het apparaat heeft binnen 2 minuten na de herstart niet geantwoord – er is niets geïnstalleerd",
   "The device did not answer. Home Assistant may still show it as available.": "Het apparaat antwoordde niet. Home Assistant kan het toch als beschikbaar tonen.",
+  "The device did not finish within 10 minutes – nothing was stored": "Het apparaat was niet binnen 10 minuten klaar – er is niets opgeslagen",
   "The device does not list device backups (firmware older than 2.2.0, or a model without them).":
     "Het apparaat meldt geen apparaatback-ups (firmware ouder dan 2.2.0, of een model zonder).",
   "The device fetches the test address …": "Het apparaat haalt het testadres op …",
@@ -1228,6 +1246,9 @@ export default {
   "The device is in another network (VLAN, guest Wi-Fi) than Home Assistant.": "Het apparaat zit in een ander netwerk (VLAN, gastwifi) dan Home Assistant.",
   "The device is no longer in the device registry of Home Assistant": "Het apparaat staat niet meer in het apparatenregister van Home Assistant",
   "The device is no longer listed.": "Het apparaat wordt niet meer vermeld.",
+  "The device lists more hooks than a backup holds (at most {limit})": "Het apparaat noemt meer webhooks dan een back-up bevat (hoogstens {limit})",
+  "The device lists more jobs than a backup holds (at most {limit})": "Het apparaat noemt meer geplande taken dan een back-up bevat (hoogstens {limit})",
+  "The device lists more scripts than a backup holds (at most {limit})": "Het apparaat noemt meer scripts dan een back-up bevat (hoogstens {limit})",
   "The device of this backup is no longer listed – it can only be downloaded or deleted": "Het apparaat van deze back-up wordt niet meer vermeld – de back-up kan alleen worden gedownload of verwijderd",
   "The device reported no usable Wi-Fi signal": "Het apparaat meldde geen bruikbaar wifisignaal",
   "The device reports: {error}": "Het apparaat meldt: {error}",
@@ -1267,18 +1288,26 @@ export default {
   "The installed version of every device is stored.": "De geïnstalleerde versie van elk apparaat wordt bewaard.",
   "The IP address is not the LAN address of Home Assistant.": "Het IP-adres is niet het LAN-adres van Home Assistant.",
   "The key is not written to the log.": "De sleutel wordt niet in het logboek geschreven.",
-  "The key is shown once after the backup and not stored. Without it the backup cannot be restored – keep it safe.": "De sleutel wordt na de back-up één keer getoond en niet opgeslagen. Zonder sleutel kan de back-up niet worden teruggezet – bewaar hem goed.",
+  "The key is shown after the backup until you confirm that you saved it, and it is not stored. Without it the backup cannot be restored – keep it safe.":
+    "De sleutel wordt na de back-up getoond tot je bevestigt dat je hem hebt bewaard, en niet opgeslagen. Zonder sleutel kan de back-up niet worden teruggezet – bewaar hem goed.",
   "The key is stored encrypted in this app; “Show key” in the Backups tab shows it again.": "De sleutel wordt versleuteld in deze app opgeslagen; “Sleutel tonen” op het tabblad Back-ups toont hem opnieuw.",
   "The key of the device backup is stored encrypted in this app; “Show key” in the Backups tab shows it.": "De sleutel van de apparaatback-up is versleuteld in deze app opgeslagen; “Sleutel tonen” op het tabblad Back-ups toont hem.",
   "The key was shown after the backup. It is not stored in this app.": "De sleutel werd na de back-up getoond. Hij is niet in deze app opgeslagen.",
-  "The keys of earlier device backups were shown once and are not stored; only new backups are covered.": "De sleutels van eerdere apparaatback-ups werden één keer getoond en zijn niet opgeslagen; het geldt alleen voor nieuwe back-ups.",
+  "The keys of earlier device backups were shown in the result of their run and are not stored; only new backups are covered.":
+    "De sleutels van eerdere apparaatback-ups werden getoond in het resultaat van hun run en zijn niet opgeslagen; het geldt alleen voor nieuwe back-ups.",
+  "The keys of the device backups could not be fetched: {error}": "De sleutels van de apparaatback-ups konden niet worden opgehaald: {error}",
+  "The keys of the last device backups are not saved yet – open the result of the run (Backups tab) and save them":
+    "De sleutels van de laatste apparaatback-ups zijn nog niet bewaard – open het resultaat van de run (tabblad Back-ups) en bewaar ze",
   "The keys of the {n} device backups are stored encrypted in this app; “Show key” in the Backups tab shows them.": "De sleutels van de {n} apparaatback-ups zijn versleuteld in deze app opgeslagen; “Sleutel tonen” op het tabblad Back-ups toont ze.",
-  "The keys of these device backups were shown once already and are not available any more.": "De sleutels van deze apparaatback-ups zijn al één keer getoond en niet meer beschikbaar.",
+  "The keys stay in this app until you confirm that you saved them – try again now or later from the Backups tab.":
+    "De sleutels blijven in deze app tot je bevestigt dat je ze hebt bewaard – probeer het nu opnieuw of later via het tabblad Back-ups.",
   "The language applies at once and only in this browser – no “Save settings” needed. The base colour is saved with “Save settings” for all browsers. The activity log, texts the Shelly itself sends and the documentation stay English.": "De taal geldt direct en alleen in deze browser – “Instellingen opslaan” is niet nodig. De basiskleur wordt met “Instellingen opslaan” voor alle browsers opgeslagen. Het activiteitenlog, teksten die de Shelly zelf stuurt en de documentatie blijven Engels.",
   "The last attempt failed ({time}): {error}": "De laatste poging is mislukt ({time}): {error}",
   "The last backup ({time}) stays.": "De laatste back-up ({time}) blijft behouden.",
   "The last connection test failed. If the connection fails, the installation stops.": "De laatste verbindingstest is mislukt. Als de verbinding mislukt, stopt de installatie.",
   "The log entry is deleted for good – regardless of the filter. One entry stays that names who cleared the log.": "De logregel wordt definitief verwijderd – ongeacht het filter. Eén regel blijft staan waarin staat wie het log heeft gewist.",
+  "The model of the device backup or of the device is not known – nothing was restored":
+    "Het model van de apparaatback-up of van het apparaat is niet bekend – er is niets teruggezet",
   "The new password could not be confirmed – the previously stored password was kept": "Het nieuwe wachtwoord kon niet worden bevestigd – het eerder opgeslagen wachtwoord is behouden",
   "The new password could not be confirmed – the previously stored password was kept ({error})": "Het nieuwe wachtwoord kon niet worden bevestigd – het eerder opgeslagen wachtwoord is behouden ({error})",
   "The newest backups of each device are kept, older ones are removed automatically; a backup marked “Kept” stays. 1–50, default 10": "De nieuwste back-ups van elk apparaat blijven bewaard, oudere worden automatisch verwijderd; een back-up gemarkeerd als “Bewaard” blijft staan. 1–50, standaard 10",
@@ -1297,9 +1326,11 @@ export default {
   "The passwords do not match.": "De wachtwoorden komen niet overeen.",
   "The protection could not be read ({error}): only the password stored in this app can be deleted.": "De beveiliging kon niet worden uitgelezen ({error}): alleen het in deze app opgeslagen wachtwoord kan worden verwijderd.",
   "The request reached the download server from {ips}, not from the device address {ip} – switch off the option “Serve downloads only to known Shellys” or check the network (NAT)": "Het verzoek bereikte de downloadserver vanaf {ips}, niet vanaf het apparaatadres {ip} – schakel de optie “Downloads alleen aan bekende Shelly’s leveren” uit of controleer het netwerk (NAT)",
+  "The restore command did not reach the device.": "De herstelopdracht heeft het apparaat niet bereikt.",
   "The restore ended without a result.": "Het terugzetten eindigde zonder resultaat.",
   "The router blocks pings (ICMP) or isolates Wi-Fi clients: since firmware 1.7.1 a Shelly pings its gateway and drops off Wi-Fi when it gets no answer.":
     "De router blokkeert pings (ICMP) of isoleert wifi-clients: sinds firmware 1.7.1 pingt een Shelly zijn gateway en verbreekt de wifi-verbinding als er geen antwoord komt.",
+  "The scripts on the device are larger than a backup holds ({size} KB)": "De scripts op het apparaat zijn groter dan een back-up bevat ({size} KB)",
   "The settings are not saved yet.": "De instellingen zijn nog niet opgeslagen.",
   "The settings of every device are backed up right before its installation.": "De instellingen van elk apparaat worden vlak vóór de installatie geback-upt.",
   "The settings of the device are backed up right before the installation.": "De instellingen van het apparaat worden vlak vóór de installatie geback-upt.",
@@ -1360,7 +1391,8 @@ export default {
   "The update stopped at {progress} %: no progress from the Shelly for {seconds} s": "De update is gestopt bij {progress} %: al {seconds} s geen voortgang van de Shelly",
   "The update stopped: no progress from the Shelly for {seconds} s": "De update is gestopt: al {seconds} s geen voortgang van de Shelly",
   "The user name must have 1–50 characters: letters, digits and symbols without spaces or colons": "De gebruikersnaam moet 1–50 tekens hebben: letters, cijfers en symbolen zonder spaties of dubbele punten",
-  "These keys are shown only now and not stored anywhere. Without its key a device backup cannot be restored.": "Deze sleutels worden alleen nu getoond en nergens opgeslagen. Zonder sleutel kan een apparaatback-up niet worden teruggezet.",
+  "These keys stay in this app only until you confirm below that you saved them – they are not stored anywhere and are lost when the app restarts. Without its key a device backup cannot be restored.":
+    "Deze sleutels blijven alleen in deze app tot je hieronder bevestigt dat je ze hebt bewaard – ze worden nergens opgeslagen en zijn weg na een herstart van de app. Zonder sleutel kan een apparaatback-up niet worden teruggezet.",
   "This app does not store it; storing can be turned on in Settings (“Store passwords of default configurations”).":
     "Deze app slaat het niet op; opslaan kan worden ingeschakeld in Instellingen (“Wachtwoorden van standaardconfiguraties opslaan”).",
   "This backup is in the list already – there is nothing to import.": "Deze back-up staat al in de lijst – er valt niets te importeren.",
@@ -1382,7 +1414,8 @@ export default {
   "This file was made on another device (MAC {mac}, model {model}); this device has MAC {own}. A backup can only be imported for the device it was made on.": "Dit bestand is op een ander apparaat gemaakt (MAC {mac}, model {model}); dit apparaat heeft MAC {own}. Een back-up kan alleen worden geïmporteerd voor het apparaat waarop hij is gemaakt.",
   "This host is not in your local network. The Shellys download the firmware from this URL – use the LAN IP of Home Assistant.": "Deze host staat niet in je lokale netwerk. De Shelly’s downloaden de firmware van deze URL – gebruik het LAN-IP van Home Assistant.",
   "This is the device's own backup file, encrypted with the device key – not with a password of this app.": "Dit is het eigen back-upbestand van het apparaat, versleuteld met de apparaatsleutel – niet met een wachtwoord van deze app.",
-  "This key is shown only now and not stored anywhere. Without it the device backup cannot be restored.": "Deze sleutel wordt alleen nu getoond en nergens opgeslagen. Zonder sleutel kan de apparaatback-up niet worden teruggezet.",
+  "This key stays in this app only until you confirm below that you saved it – it is not stored anywhere and is lost when the app restarts. Without it the device backup cannot be restored.":
+    "Deze sleutel blijft alleen in deze app tot je hieronder bevestigt dat je hem hebt bewaard – hij wordt nergens opgeslagen en is weg na een herstart van de app. Zonder sleutel kan de apparaatback-up niet worden teruggezet.",
   "This model": "Dit model",
   "This Shelly cannot keep a default configuration": "Deze Shelly kan geen standaardconfiguratie bewaren",
   "This Shelly loaded from the server on {date}.": "Deze Shelly heeft op {date} van de server geladen.",
@@ -1533,7 +1566,11 @@ export default {
   "{name}: default configuration replaced. A factory reset restores today's setup.":
     "{name}: standaardconfiguratie vervangen. Een fabrieksreset herstelt de inrichting van vandaag.",
   "{name}: device backup": "{name}: apparaatback-up",
+  "{name}: device backup of {time} not restored – the restore command did not reach the device.":
+    "{name}: apparaatback-up van {time} niet hersteld – de herstelopdracht heeft het apparaat niet bereikt.",
   "{name}: device backup of {time} restored.": "{name}: apparaatback-up van {time} teruggezet.",
+  "{name}: device backup of {time} sent, but no restart of the device was detected – check the device.":
+    "{name}: apparaatback-up van {time} verzonden, maar er is geen herstart van het apparaat gedetecteerd – controleer het apparaat.",
   "{name}: device backup of {time} written, but the device did not answer again.": "{name}: apparaatback-up van {time} geschreven, maar het apparaat antwoordde niet meer.",
   "{name}: device info reloaded": "{name}: apparaatinfo opnieuw geladen",
   "{name}: removed from the list": "{name}: uit de lijst verwijderd",

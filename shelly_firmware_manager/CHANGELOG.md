@@ -5,6 +5,65 @@
 Release candidate. Shellys with firmware 2.2.0 or newer make complete device backups and
 keep a default configuration; the Action column shows the icons you choose.
 
+Changes in rc4
+
+Changed
+- Keys of device backups (not stored) stay in memory until you tick "I have saved the
+  key(s)"; "Show result" or "Back up now" shows them again, an app restart drops them.
+- While such keys wait, the bar of the Backups tab says so and no new backup run starts;
+  a failed key fetch shows an error with "Try again" and keeps the keys.
+- Restore of a device backup ends as restored, not confirmed (no restart seen) or not
+  restored (the restore command did not reach the device).
+- Errors of the Shelly update server and storage errors (e.g. a full disk) show as
+  "Shelly update server: …" instead of "not reachable" or "asleep".
+- Download server: a firmware file is served only while its device installs it (also
+  while a two-step update waits); a provided update (Ready) is no longer served.
+- A scheduled installation lapses when the certificate of the Shelly needs your review;
+  "Install now" is refused then as well.
+- A check that finds another Shelly at the address keeps the scheduled installation; it
+  runs if a later check reaches the device in time, else it lapses at its time.
+- Backup runs: each device has 10 minutes; an app backup reads at most 50 scripts
+  (256 KB each, 2 MB in all), 200 schedules and 200 webhooks.
+- Requests that are not valid HTTP (port 8098 or the app page) log one warning per
+  address and 10 minutes instead of an error with traceback each time.
+
+Fixed
+- Installations over the device WebSocket no longer hang: connecting, the answer to the
+  update command and every wait for an update event have a time limit.
+- A restore of a device backup counts as restored when the device restarts before it
+  answers the restore command; a restore cut off by an app restart is logged.
+- Damaged files in `/data` (state, activity log, passwords, keys, settings, caches,
+  backup list) no longer stop the app or the page; the state falls back to `state.bak`.
+- A changelog version with thousands of digits no longer makes every check fail;
+  changelog pages are always read as UTF-8.
+- Retention never removes the backup that was just stored.
+- The keys dialog opens again when the browser closes it by itself (Escape pressed again
+  and again, the back gesture).
+- Import of backups: a damaged deflate stream gives a clear error, two files with the
+  same backup ID count as damaged and a backup nested too deeply is skipped.
+
+Security
+- Check, Reload Device Info, the password dialog and backups refuse a Shelly at the
+  address that reports another MAC or generation; no password is sent, data is kept.
+- The MAC address of Home Assistant's device registry is compared first, so a wrong or
+  missing stored MAC no longer lets another Shelly take over the entry.
+- An installation counts as confirmed only when the target version comes from the same
+  MAC address and generation.
+- A removed device whose old address is answered by another Shelly counts as not
+  reachable; its stored password is not used.
+- Stored device addresses other than `http(s)://<private IP>` are dropped at the start;
+  a stored download base URL must pass the full save rule, else installs stay disabled.
+- A device backup is restored only when the manifest of its archive names the model and
+  app of the device and the file holds the backup its list entry names.
+- Import refuses ZIP64 archives, also behind a long comment; a device backup download
+  takes at most 2048 requests.
+- Names, model, MAC, OTA error texts and backup labels lose line breaks and bidi control
+  characters before they reach the app log and the activity log.
+- Closed dialogs keep no one-time passwords, keys or typed passwords in the page; a HEAD
+  request no longer uses up a one-time export or download token.
+- Download server: idle connections close after 30 s. The Wi-Fi signal of the
+  installation dialog is read with a POST that carries the CSRF token.
+
 Changes in rc3
 
 Added

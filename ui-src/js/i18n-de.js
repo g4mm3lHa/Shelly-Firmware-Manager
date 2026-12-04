@@ -51,6 +51,7 @@ export default {
   "A factory reset restores that setup instead of emptying the device.": "Ein Werksreset stellt diese Einrichtung wieder her, statt das Gerät zu leeren.",
   "A firewall or a separate network (VLAN, guest Wi-Fi) lies between the Shelly and Home Assistant.": "Eine Firewall oder ein getrenntes Netz (VLAN, Gast-WLAN) liegt zwischen Shelly und Home Assistant.",
   "A password action is running on this Shelly – please try again afterwards": "Auf diesem Shelly läuft eine Passwort-Aktion – bitte versuche es danach erneut",
+  "A script on the device is larger than a backup holds ({size} KB)": "Ein Skript auf dem Gerät ist größer, als ein Backup aufnimmt ({size} KB)",
   "A Shelly fetches a test address from the download server of this app. This shows before the first installation whether the address, the port and the firewall are right. Nothing is changed or installed on the device.": "Ein Shelly ruft eine Testadresse auf dem Download-Server dieser App ab. So zeigt sich vor der ersten Installation, ob Adresse, Port und Firewall stimmen. Am Gerät wird nichts geändert und nichts installiert.",
   "A Shelly fetches a test address. This shows before the first installation whether the address, the port and the firewall are right.": "Ein Shelly ruft eine Testadresse ab. So zeigt sich vor der ersten Installation, ob Adresse, Port und Firewall stimmen.",
   "A Shelly loaded from the server on {date}.": "Ein Shelly hat am {date} vom Server geladen.",
@@ -111,6 +112,8 @@ export default {
   "Another device answers at the address of this device – run “Check now”, then choose the device again": "Unter der Adresse dieses Geräts antwortet ein anderes Gerät – führe „Jetzt prüfen“ aus und wähle das Gerät dann erneut",
   "Another device of the same model": "Ein anderes Gerät desselben Modells",
   "Another model": "Ein anderes Modell",
+  "Another Shelly answers at this address": "Unter dieser Adresse antwortet ein anderer Shelly",
+  "Another Shelly answers at this address – no backup was stored": "Unter dieser Adresse antwortet ein anderer Shelly – kein Backup wurde gespeichert",
   "Another Shelly loaded from the server on {date}.": "Ein anderer Shelly hat am {date} vom Server geladen.",
   "Another web server answered at {url} (HTTP {status}) – check the IP address and the port": "Unter {url} hat ein anderer Webserver geantwortet (HTTP {status}) – prüfe die IP-Adresse und den Port",
   "answers · {s} s": "antwortet · {s} s",
@@ -175,6 +178,8 @@ export default {
   "Backup imported": "Backup importiert",
   "Backup of {name} stored ({details}).": "Backup von {name} gespeichert ({details}).",
   "Backup of {time}": "Backup vom {time}",
+  "Backup run finished: {done} of {total} devices – the keys of the device backups are not saved yet.":
+    "Backup-Lauf beendet: {done} von {total} Geräten – die Schlüssel der Geräte-Backups sind noch nicht gesichert.",
   "Backup run finished: {done} of {total} devices.": "Backup-Lauf beendet: {done} von {total} Geräten.",
   "Backup store": "Backup-Ablage",
   "Backup type": "Backup-Typ",
@@ -783,6 +788,8 @@ export default {
   "No firmware stored.": "Keine Firmware gespeichert.",
   "No Gen2+ device is known yet – run a check first.": "Noch kein Gen2+-Gerät bekannt – starte zuerst eine Prüfung.",
   "No key is stored for this backup": "Für dieses Backup ist kein Schlüssel gespeichert",
+  "No keys are waiting – they were already confirmed as saved, or the app was restarted":
+    "Es warten keine Schlüssel – sie wurden bereits als gesichert bestätigt, oder die App wurde neu gestartet",
   "No keys of device backups are stored in this app.": "In dieser App sind keine Schlüssel von Geräte-Backups gespeichert.",
   "No listed device of this model can restore device backups.": "Kein gelistetes Gerät dieses Modells kann Geräte-Backups wiederherstellen.",
   "No log entries yet.": "Noch keine Log-Einträge.",
@@ -791,6 +798,7 @@ export default {
   "No older version is stored": "Keine ältere Version gespeichert",
   "No password entered.": "Kein Passwort eingegeben.",
   "No progress for {seconds} s – longer than expected (usually under {usual} s)": "Seit {seconds} s kein Fortschritt – länger als erwartet (meist unter {usual} s)",
+  "No restart of the device was detected.": "Es wurde kein Neustart des Geräts erkannt.",
   "No scheduled installation – choose “Install at” in the installation dialog.": "Keine geplante Installation – wähle „Installieren am“ im Installationsdialog.",
   "No schedules yet – “Add schedule” restarts Shellys, switches their cloud or Bluetooth or backs up their settings at fixed times.": "Noch keine Zeitpläne – „Zeitplan hinzufügen“ startet Shellys neu, schaltet ihre Cloud oder ihr Bluetooth oder sichert ihre Einstellungen zu festen Zeiten.",
   "No schedules yet – “Add schedule” restarts Shellys, switches their cloud or Bluetooth or backs up their settings at fixed times. Updates are scheduled in the installation dialog (“Install at”).": "Noch keine Zeitpläne – „Zeitplan hinzufügen“ startet Shellys neu, schaltet ihre Cloud oder ihr Bluetooth oder sichert ihre Einstellungen zu festen Zeiten. Updates werden im Installationsdialog eingeplant („Installieren am“).",
@@ -1095,6 +1103,7 @@ export default {
   "Shelly server": "Shelly-Server",
   "Shelly server …": "Shelly-Server …",
   "Shelly update server": "Shelly-Update-Server",
+  "Shelly update server: {error}": "Shelly-Update-Server: {error}",
   "Shelly's firmware list could not be loaded.": "Die Firmware-Liste von Shelly konnte nicht geladen werden.",
   "Shellys not listed": "Nicht aufgeführte Shellys",
   "Shellys of other integrations (Bluetooth, Zigbee, Matter) are shown under “Other Shellys”.": "Shellys anderer Integrationen (Bluetooth, Zigbee, Matter) stehen unter „Andere Shellys“.",
@@ -1154,7 +1163,8 @@ export default {
   "Stored password deleted from this app.": "Gespeichertes Passwort aus dieser App gelöscht.",
   "Stored · {details}": "Gespeichert · {details}",
   "Stored · {details} – actions not readable on this device (Gen 1)": "Gespeichert · {details} – Aktionen auf diesem Gerät nicht lesbar (Gen 1)",
-  "Stores the key of every device backup (native) encrypted in this app, like the device passwords: device backups can then also run in schedules, and “Show key” shows a key again. Off: the key is shown once after the backup and stored nowhere. Off by default": "Speichert den Schlüssel jedes Geräte-Backups (nativ) verschlüsselt in dieser App, wie die Gerätepasswörter: Geräte-Backups können dann auch in Zeitplänen laufen, und „Schlüssel anzeigen“ zeigt einen Schlüssel erneut. Aus: Der Schlüssel wird nach dem Backup einmal angezeigt und nirgends gespeichert. Standardmäßig aus",
+  "Stores the key of every device backup (native) encrypted in this app, like the device passwords: device backups can then also run in schedules, and “Show key” shows a key again. Off: the key is shown in the result of the backup run until you confirm that you saved it, and stored nowhere. Off by default":
+    "Speichert den Schlüssel jedes Geräte-Backups (nativ) verschlüsselt in dieser App, wie die Gerätepasswörter: Geräte-Backups können dann auch in Zeitplänen laufen, und „Schlüssel anzeigen“ zeigt einen Schlüssel erneut. Aus: Der Schlüssel wird im Ergebnis des Backup-Laufs angezeigt, bis du bestätigst, dass du ihn gesichert hast, und nirgends gespeichert. Standardmäßig aus",
   "Stores the password of every default configuration set in this app encrypted, like the device passwords: replacing and removing then need no input. Needs “Manage default configurations”. Off by default":
     "Speichert das Passwort jeder in dieser App gesetzten Standardkonfiguration verschlüsselt, wie die Gerätepasswörter: Ersetzen und Entfernen brauchen dann keine Eingabe. Braucht „Standardkonfigurationen verwalten“. Standardmäßig aus",
   "Stores the settings of a device right before an update or downgrade is installed on it; on by default": "Speichert die Einstellungen eines Geräts, direkt bevor ein Update oder Downgrade darauf installiert wird; standardmäßig an",
@@ -1190,8 +1200,12 @@ export default {
   "The app restarts the Shelly, waits until it answers again and then starts the installation.": "Die App startet den Shelly neu, wartet, bis er wieder antwortet, und startet dann die Installation.",
   "The app restarts to apply the settings; this page reconnects automatically.": "Die App startet neu, um die Einstellungen zu übernehmen; diese Seite verbindet sich automatisch wieder.",
   "The app restarts with port {port}. Before that it checks that no other program on the Home Assistant host uses this port. If the app does not come back, reset the port in the Configuration tab of the app (Network).": "Die App startet mit Port {port} neu. Vorher prüft sie, dass kein anderes Programm auf dem Home-Assistant-Host diesen Port nutzt. Kommt die App nicht zurück, stelle den Port im Tab „Konfiguration“ der App (Netzwerk) zurück.",
+  "The app stopped during the restore – check the device": "Die App wurde während der Wiederherstellung beendet – prüfe das Gerät",
   "The app then accepts only this certificate for this device. Anyone able to answer in your network while you confirm could present a different one: compare the fingerprint in your browser (padlock, certificate details of the device page) if you want to be sure.":
     "Die App akzeptiert für dieses Gerät dann nur noch dieses Zertifikat. Wer in deinem Netzwerk antworten kann, während du bestätigst, könnte ein anderes vorzeigen: Vergleiche den Fingerabdruck in deinem Browser (Schloss, Zertifikatsdetails der Geräteseite), wenn du sichergehen willst.",
+  "The backup cannot be compared: its content is nested too deeply": "Das Backup kann nicht verglichen werden: sein Inhalt ist zu tief verschachtelt",
+  "The backup file does not match its entry in the list – nothing was restored":
+    "Die Backup-Datei passt nicht zu ihrem Eintrag in der Liste – nichts wurde wiederhergestellt",
   "The backup names another Wi-Fi (SSID): “{backup}” instead of “{device}”. The Wi-Fi password is not part of the backup and stays as it is on the device – it can only connect to “{backup}” with the password it has stored now. If that does not fit, the device becomes unreachable.": "Das Backup nennt ein anderes WLAN (SSID): „{backup}“ statt „{device}“. Das WLAN-Passwort ist nicht im Backup und bleibt auf dem Gerät, wie es ist – mit „{backup}“ kann es sich nur mit dem Passwort verbinden, das es jetzt gespeichert hat. Passt das nicht, ist das Gerät nicht mehr erreichbar.",
   "The backup of {name} from {time} ({reason}, {size}) is deleted. It cannot be brought back.": "Das Backup von {name} vom {time} ({reason}, {size}) wird gelöscht. Es lässt sich nicht zurückholen.",
   "The backup was made with {version}, the device runs {now}. Settings this firmware does not know are skipped and named in the result.": "Das Backup stammt von {version}, auf dem Gerät läuft {now}. Einstellungen, die diese Firmware nicht kennt, werden übersprungen und im Ergebnis genannt.",
@@ -1212,12 +1226,16 @@ export default {
   "The default configuration was not set.": "Die Standardkonfiguration wurde nicht gesetzt.",
   "The default configurations stay on the Shellys and are still shown. The stored passwords of all default configurations will be deleted when you save the settings.":
     "Die Standardkonfigurationen bleiben auf den Shellys und werden weiter angezeigt. Die gespeicherten Passwörter aller Standardkonfigurationen werden beim Speichern der Einstellungen gelöscht.",
+  "The device backup belongs to another model ({model}) – nothing was restored":
+    "Das Geräte-Backup gehört zu einem anderen Modell ({model}) – nichts wurde wiederhergestellt",
   "The device could not fetch {url} (Shelly code {codes})": "Das Gerät konnte {url} nicht abrufen (Shelly-Code {codes})",
   "The device could not store the default configuration ({error})": "Das Gerät konnte die Standardkonfiguration nicht speichern ({error})",
   "The device creates a complete backup itself (also cloud connection, Bluetooth pairings, Matter, energy counters). The device restarts once – relays and automations are interrupted for a moment. Needs firmware 2.2.0 or later (Gen 3, Gen 4 and current Gen 2).": "Das Gerät erstellt selbst ein vollständiges Backup (auch Cloud-Verbindung, Bluetooth-Kopplungen, Matter, Energiezähler). Das Gerät startet einmal neu – Relais und Automationen werden kurz unterbrochen. Braucht Firmware 2.2.0 oder neuer (Gen 3, Gen 4 und aktuelle Gen 2).",
+  "The device delivered its backup in too many parts – nothing was stored": "Das Gerät lieferte sein Backup in zu vielen Teilen – nichts wurde gespeichert",
   "The device did not answer again after the restart.": "Das Gerät hat nach dem Neustart nicht wieder geantwortet.",
   "The device did not answer within 2 minutes after its restart – nothing was installed": "Das Gerät hat innerhalb von 2 Minuten nach seinem Neustart nicht geantwortet – nichts wurde installiert",
   "The device did not answer. Home Assistant may still show it as available.": "Das Gerät hat nicht geantwortet. In Home Assistant kann es trotzdem als verfügbar gelten.",
+  "The device did not finish within 10 minutes – nothing was stored": "Das Gerät wurde nicht innerhalb von 10 Minuten fertig – nichts wurde gespeichert",
   "The device does not list device backups (firmware older than 2.2.0, or a model without them).":
     "Das Gerät meldet keine Geräte-Backups (Firmware älter als 2.2.0 oder ein Modell ohne sie).",
   "The device fetches the test address …": "Das Gerät ruft die Testadresse ab …",
@@ -1228,6 +1246,10 @@ export default {
   "The device is in another network (VLAN, guest Wi-Fi) than Home Assistant.": "Das Gerät hängt in einem anderen Netz (VLAN, Gast-WLAN) als Home Assistant.",
   "The device is no longer in the device registry of Home Assistant": "Das Gerät ist nicht mehr in der Geräteliste von Home Assistant",
   "The device is no longer listed.": "Das Gerät ist nicht mehr aufgeführt.",
+  "The device lists more hooks than a backup holds (at most {limit})": "Das Gerät listet mehr Webhooks auf, als ein Backup aufnimmt (höchstens {limit})",
+  "The device lists more jobs than a backup holds (at most {limit})":
+    "Das Gerät listet mehr Zeitplan-Aufträge auf, als ein Backup aufnimmt (höchstens {limit})",
+  "The device lists more scripts than a backup holds (at most {limit})": "Das Gerät listet mehr Skripte auf, als ein Backup aufnimmt (höchstens {limit})",
   "The device of this backup is no longer listed – it can only be downloaded or deleted": "Das Gerät dieses Backups ist nicht mehr aufgeführt – es lässt sich nur herunterladen oder löschen",
   "The device reported no usable Wi-Fi signal": "Das Gerät hat kein verwertbares WLAN-Signal gemeldet",
   "The device reports: {error}": "Das Gerät meldet: {error}",
@@ -1267,18 +1289,26 @@ export default {
   "The installed version of every device is stored.": "Die installierte Version jedes Geräts ist gespeichert.",
   "The IP address is not the LAN address of Home Assistant.": "Die IP-Adresse ist nicht die von Home Assistant im LAN.",
   "The key is not written to the log.": "Der Schlüssel wird nicht ins Protokoll geschrieben.",
-  "The key is shown once after the backup and not stored. Without it the backup cannot be restored – keep it safe.": "Der Schlüssel wird nach dem Backup einmal angezeigt und nicht gespeichert. Ohne ihn lässt sich das Backup nicht wiederherstellen – bewahre ihn sicher auf.",
+  "The key is shown after the backup until you confirm that you saved it, and it is not stored. Without it the backup cannot be restored – keep it safe.":
+    "Der Schlüssel wird nach dem Backup angezeigt, bis du bestätigst, dass du ihn gesichert hast, und nicht gespeichert. Ohne ihn lässt sich das Backup nicht wiederherstellen – bewahre ihn sicher auf.",
   "The key is stored encrypted in this app; “Show key” in the Backups tab shows it again.": "Der Schlüssel wird verschlüsselt in dieser App gespeichert; „Schlüssel anzeigen“ im Tab Backups zeigt ihn erneut.",
   "The key of the device backup is stored encrypted in this app; “Show key” in the Backups tab shows it.": "Der Schlüssel des Geräte-Backups ist verschlüsselt in dieser App gespeichert; „Schlüssel anzeigen“ im Tab Backups zeigt ihn.",
   "The key was shown after the backup. It is not stored in this app.": "Der Schlüssel wurde nach dem Backup angezeigt. Er ist nicht in dieser App gespeichert.",
-  "The keys of earlier device backups were shown once and are not stored; only new backups are covered.": "Die Schlüssel früherer Geräte-Backups wurden einmal angezeigt und sind nicht gespeichert; es gilt nur für neue Backups.",
+  "The keys of earlier device backups were shown in the result of their run and are not stored; only new backups are covered.":
+    "Die Schlüssel früherer Geräte-Backups wurden im Ergebnis ihres Laufs angezeigt und sind nicht gespeichert; es gilt nur für neue Backups.",
+  "The keys of the device backups could not be fetched: {error}": "Die Schlüssel der Geräte-Backups konnten nicht abgerufen werden: {error}",
+  "The keys of the last device backups are not saved yet – open the result of the run (Backups tab) and save them":
+    "Die Schlüssel der letzten Geräte-Backups sind noch nicht gesichert – öffne das Ergebnis des Laufs (Tab Backups) und sichere sie",
   "The keys of the {n} device backups are stored encrypted in this app; “Show key” in the Backups tab shows them.": "Die Schlüssel der {n} Geräte-Backups sind verschlüsselt in dieser App gespeichert; „Schlüssel anzeigen“ im Tab Backups zeigt sie.",
-  "The keys of these device backups were shown once already and are not available any more.": "Die Schlüssel dieser Geräte-Backups wurden bereits einmal angezeigt und sind nicht mehr verfügbar.",
+  "The keys stay in this app until you confirm that you saved them – try again now or later from the Backups tab.":
+    "Die Schlüssel bleiben in dieser App, bis du bestätigst, dass du sie gesichert hast – versuche es jetzt oder später im Tab Backups erneut.",
   "The language applies at once and only in this browser – no “Save settings” needed. The base colour is saved with “Save settings” for all browsers. The activity log, texts the Shelly itself sends and the documentation stay English.": "Die Sprache gilt sofort und nur in diesem Browser – kein „Einstellungen speichern“ nötig. Die Grundfarbe wird mit „Einstellungen speichern“ für alle Browser gespeichert. Das Aktivitätslog, Texte des Shellys selbst und die Dokumentation bleiben englisch.",
   "The last attempt failed ({time}): {error}": "Der letzte Versuch ist fehlgeschlagen ({time}): {error}",
   "The last backup ({time}) stays.": "Das letzte Backup ({time}) bleibt.",
   "The last connection test failed. If the connection fails, the installation stops.": "Der letzte Verbindungstest ist fehlgeschlagen. Schlägt die Verbindung fehl, bricht die Installation ab.",
   "The log entry is deleted for good – regardless of the filter. One entry stays that names who cleared the log.": "Der Log-Eintrag wird endgültig gelöscht – unabhängig vom Filter. Ein Eintrag bleibt, der nennt, wer das Log geleert hat.",
+  "The model of the device backup or of the device is not known – nothing was restored":
+    "Das Modell des Geräte-Backups oder des Geräts ist nicht bekannt – nichts wurde wiederhergestellt",
   "The new password could not be confirmed – the previously stored password was kept": "Das neue Passwort konnte nicht bestätigt werden – das bisher gespeicherte Passwort wurde behalten",
   "The new password could not be confirmed – the previously stored password was kept ({error})": "Das neue Passwort konnte nicht bestätigt werden – das bisher gespeicherte Passwort wurde behalten ({error})",
   "The newest backups of each device are kept, older ones are removed automatically; a backup marked “Kept” stays. 1–50, default 10": "Die neuesten Backups jedes Geräts bleiben erhalten, ältere werden automatisch entfernt; ein als „Behalten“ markiertes Backup bleibt. 1–50, Standard 10",
@@ -1298,9 +1328,11 @@ export default {
   "The passwords do not match.": "Die Passwörter stimmen nicht überein.",
   "The protection could not be read ({error}): only the password stored in this app can be deleted.": "Der Schutz konnte nicht gelesen werden ({error}): Nur das in dieser App gespeicherte Passwort kann gelöscht werden.",
   "The request reached the download server from {ips}, not from the device address {ip} – switch off the option “Serve downloads only to known Shellys” or check the network (NAT)": "Die Anfrage kam beim Download-Server von {ips} an, nicht von der Geräteadresse {ip} – schalte die Option „Downloads nur an bekannte Shellys ausliefern“ aus oder prüfe das Netzwerk (NAT)",
+  "The restore command did not reach the device.": "Der Befehl zum Wiederherstellen hat das Gerät nicht erreicht.",
   "The restore ended without a result.": "Die Wiederherstellung endete ohne Ergebnis.",
   "The router blocks pings (ICMP) or isolates Wi-Fi clients: since firmware 1.7.1 a Shelly pings its gateway and drops off Wi-Fi when it gets no answer.":
     "Der Router blockiert Pings (ICMP) oder isoliert WLAN-Clients: Seit Firmware 1.7.1 pingt ein Shelly sein Gateway und trennt sich vom WLAN, wenn keine Antwort kommt.",
+  "The scripts on the device are larger than a backup holds ({size} KB)": "Die Skripte auf dem Gerät sind größer, als ein Backup aufnimmt ({size} KB)",
   "The settings are not saved yet.": "Die Einstellungen sind noch nicht gespeichert.",
   "The settings of every device are backed up right before its installation.": "Die Einstellungen jedes Geräts werden direkt vor seiner Installation gesichert.",
   "The settings of the device are backed up right before the installation.": "Die Einstellungen des Geräts werden direkt vor der Installation gesichert.",
@@ -1361,7 +1393,8 @@ export default {
   "The update stopped at {progress} %: no progress from the Shelly for {seconds} s": "Das Update ist bei {progress} % stehen geblieben: seit {seconds} s kein Fortschritt vom Shelly",
   "The update stopped: no progress from the Shelly for {seconds} s": "Das Update ist stehen geblieben: seit {seconds} s kein Fortschritt vom Shelly",
   "The user name must have 1–50 characters: letters, digits and symbols without spaces or colons": "Der Benutzername muss 1–50 Zeichen haben: Buchstaben, Ziffern und Symbole ohne Leerzeichen oder Doppelpunkte",
-  "These keys are shown only now and not stored anywhere. Without its key a device backup cannot be restored.": "Diese Schlüssel werden nur jetzt angezeigt und nirgends gespeichert. Ohne seinen Schlüssel lässt sich ein Geräte-Backup nicht wiederherstellen.",
+  "These keys stay in this app only until you confirm below that you saved them – they are not stored anywhere and are lost when the app restarts. Without its key a device backup cannot be restored.":
+    "Diese Schlüssel bleiben nur in dieser App, bis du unten bestätigst, dass du sie gesichert hast – sie werden nirgends gespeichert und sind nach einem Neustart der App weg. Ohne seinen Schlüssel lässt sich ein Geräte-Backup nicht wiederherstellen.",
   "This app does not store it; storing can be turned on in Settings (“Store passwords of default configurations”).":
     "Diese App speichert es nicht; das Speichern kann in den Einstellungen eingeschaltet werden („Passwörter von Standardkonfigurationen speichern“).",
   "This backup is in the list already – there is nothing to import.": "Dieses Backup steht schon in der Liste – es gibt nichts zu importieren.",
@@ -1383,7 +1416,8 @@ export default {
   "This file was made on another device (MAC {mac}, model {model}); this device has MAC {own}. A backup can only be imported for the device it was made on.": "Diese Datei stammt von einem anderen Gerät (MAC {mac}, Modell {model}); dieses Gerät hat die MAC {own}. Ein Backup lässt sich nur für das Gerät importieren, von dem es stammt.",
   "This host is not in your local network. The Shellys download the firmware from this URL – use the LAN IP of Home Assistant.": "Dieser Host liegt nicht in deinem lokalen Netzwerk. Die Shellys laden die Firmware von dieser URL – nutze die LAN-IP von Home Assistant.",
   "This is the device's own backup file, encrypted with the device key – not with a password of this app.": "Das ist die eigene Backup-Datei des Geräts, verschlüsselt mit dem Geräteschlüssel – nicht mit einem Passwort dieser App.",
-  "This key is shown only now and not stored anywhere. Without it the device backup cannot be restored.": "Dieser Schlüssel wird nur jetzt angezeigt und nirgends gespeichert. Ohne ihn lässt sich das Geräte-Backup nicht wiederherstellen.",
+  "This key stays in this app only until you confirm below that you saved it – it is not stored anywhere and is lost when the app restarts. Without it the device backup cannot be restored.":
+    "Dieser Schlüssel bleibt nur in dieser App, bis du unten bestätigst, dass du ihn gesichert hast – er wird nirgends gespeichert und ist nach einem Neustart der App weg. Ohne ihn lässt sich das Geräte-Backup nicht wiederherstellen.",
   "This model": "Dieses Modell",
   "This Shelly cannot keep a default configuration": "Dieser Shelly kann keine Standardkonfiguration aufbewahren",
   "This Shelly loaded from the server on {date}.": "Dieser Shelly hat am {date} vom Server geladen.",
@@ -1534,7 +1568,11 @@ export default {
   "{name}: default configuration replaced. A factory reset restores today's setup.":
     "{name}: Standardkonfiguration ersetzt. Ein Werksreset stellt die heutige Einrichtung wieder her.",
   "{name}: device backup": "{name}: Geräte-Backup",
+  "{name}: device backup of {time} not restored – the restore command did not reach the device.":
+    "{name}: Geräte-Backup vom {time} nicht wiederhergestellt – der Befehl zum Wiederherstellen hat das Gerät nicht erreicht.",
   "{name}: device backup of {time} restored.": "{name}: Geräte-Backup vom {time} wiederhergestellt.",
+  "{name}: device backup of {time} sent, but no restart of the device was detected – check the device.":
+    "{name}: Geräte-Backup vom {time} gesendet, aber es wurde kein Neustart des Geräts erkannt – prüfe das Gerät.",
   "{name}: device backup of {time} written, but the device did not answer again.": "{name}: Geräte-Backup vom {time} geschrieben, aber das Gerät hat nicht wieder geantwortet.",
   "{name}: device info reloaded": "{name}: Geräteinfo neu geladen",
   "{name}: removed from the list": "{name}: aus der Liste entfernt",

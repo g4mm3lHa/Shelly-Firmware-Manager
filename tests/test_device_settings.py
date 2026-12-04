@@ -407,15 +407,16 @@ def fake_set_auth(box, realm, new_auth):
 @pytest.fixture
 async def device(mgr, net, monkeypatch):
     """Checked Gen2 device A with a fake protection state on the device: device_id is the
-    ID its /shelly answer reports, auth_domain the realm its password is bound to (None
-    while unprotected), realms the realms Shelly.SetAuth received."""
+    ID its /shelly answer reports, mac its MAC address, auth_domain the realm its password
+    is bound to (None while unprotected), gen the generation it reports (None: not
+    reported), realms the realms Shelly.SetAuth received."""
     await mgr.scan()
     box = {"protected": False, "ha1": None, "fail_write": None, "apply": True, "writes": 0,
-           "device_id": mgr.devices[A]["shelly_id"], "auth_domain": None, "realms": []}
+           "device_id": mgr.devices[A]["shelly_id"], "mac": mgr.devices[A]["mac"], "auth_domain": None, "realms": []}
 
     async def status(_session, _origin):
         domain = box["auth_domain"] if box["protected"] else None
-        return shelly.Protection(box["protected"], box["device_id"], domain)
+        return shelly.Protection(box["protected"], box["device_id"], domain, gen=box.get("gen"), mac=box["mac"])
 
     async def protect(_session, gen, _origin, realm, new_auth, auth=None):
         box["writes"] += 1
@@ -645,18 +646,80 @@ async def test_store_falls_back_to_device_id(mgr, device):
 
 
 async def test_live_id_of_another_device_is_kept_out(mgr, device):
-    """A live ID with another MAC suffix (another Shelly at the address) never replaces
-    the known ID: Shelly.SetAuth gets the known one and "store" tests against it."""
-    sid = mgr.devices[A]["shelly_id"]
+    """Another Shelly at the address (its /shelly answer reports another MAC address) is
+    refused before anything is sent: no Shelly.SetAuth, no signed test of the password,
+    nothing stored, the known ID, MAC address and generation kept, the refusal logged. A
+    live ID with another MAC suffix from the known MAC address still never replaces the
+    known ID: Shelly.SetAuth gets the known one."""
+    sid, mac = mgr.devices[A]["shelly_id"], mgr.devices[A]["mac"]
     other = "shellyplus1-ffffffffffff"
-    device["device_id"] = other
+    device.update(device_id=other, mac="FFFFFFFFFFFF")
+    with pytest.raises(shelly.OtherDeviceError, match="^Another Shelly answers at this address$"):
+        await mgr.set_device_password(A, "enable", "pw-1", confirm=True, acknowledged=True)
+    assert device["writes"] == 0 and not mgr.credentials.has_device_password(A)
+    device.update(protected=True, auth_domain=other, ha1=shelly.gen2_ha1(other, "pw-1"), signed=0)
+    with pytest.raises(shelly.OtherDeviceError, match="^Another Shelly answers at this address$"):
+        await mgr.set_device_password(A, "store", "pw-1", confirm=True)
+    assert device["signed"] == 0 and not mgr.credentials.has_device_password(A)
+    assert (mgr.devices[A]["shelly_id"], mgr.devices[A]["mac"], mgr.devices[A]["gen"]) == (sid, mac, 2)
+    assert mgr.events.entries[-1]["error"] == "Another Shelly answers at this address"
+    device.update(mac=mac, protected=False, auth_domain=None)
     await mgr.set_device_password(A, "enable", "pw-1", confirm=True, acknowledged=True)
     assert device["realms"] == [sid] and mgr.devices[A]["shelly_id"] == sid
     assert mgr.credentials.entries[A]["realm"] == sid
-    device.update(auth_domain=other, ha1=shelly.gen2_ha1(other, "pw-1"), signed=0)
-    with pytest.raises(shelly.AuthError, match="^The Shelly rejected the password$"):
+
+
+async def test_password_dialog_refuses_another_generation(mgr, device, monkeypatch):
+    """A Gen1 answer with the known MAC address at the address of a Gen2 device is another
+    Shelly: the protection read and "store" and "enable" are refused before anything is sent
+    (no password test, no Shelly.SetAuth, no signed request or Basic header), nothing is
+    stored and the known generation, ID and MAC address stay."""
+    dev = mgr.devices[A]
+    before = (dev["gen"], dev["shelly_id"], dev["mac"])
+    tested = []
+
+    async def auth_works(_dev, auth):
+        tested.append(auth)
+        return True
+
+    monkeypatch.setattr(mgr, "_auth_works", auth_works)
+    device.update(gen=1, device_id=None)
+    with pytest.raises(shelly.OtherDeviceError, match="^Another Shelly answers at this address$"):
+        await mgr.read_protection(A)
+    device["protected"] = True
+    for mode in ("store", "enable"):
+        with pytest.raises(shelly.OtherDeviceError, match="^Another Shelly answers at this address$"):
+            await mgr.set_device_password(A, mode, "pw-1", confirm=True, acknowledged=True)
+    assert not tested and device["writes"] == 0 and device.get("signed", 0) == 0
+    assert not mgr.credentials.has_device_password(A)
+    assert (dev["gen"], dev["shelly_id"], dev["mac"]) == before
+
+
+async def test_password_dialog_compares_with_the_registry_mac(mgr, net, device, monkeypatch):
+    """The MAC address of the device registry noted by the check decides, not a stored one
+    that differs from it: with a wrong stored MAC address (the one of the Shelly that answers)
+    the check refuses, and so do the protection read and "store" – the typed password is
+    never tested against that Shelly and nothing is stored."""
+    dev = mgr.devices[A]
+    known = dev["mac"]
+    tested = []
+
+    async def auth_works(_dev, auth):
+        tested.append(auth)
+        return True
+
+    monkeypatch.setattr(mgr, "_auth_works", auth_works)
+    dev["mac"] = "FFFFFFFFFFFF"
+    net.other_device[A] = {"mac": "FFFFFFFFFFFF"}
+    await mgr.check_device(A)
+    assert dev["message"] == shelly.ANOTHER_SHELLY and dev["ha_mac"] == known
+    device.update(mac="FFFFFFFFFFFF", protected=True)
+    with pytest.raises(shelly.OtherDeviceError, match="^Another Shelly answers at this address$"):
+        await mgr.read_protection(A)
+    with pytest.raises(shelly.OtherDeviceError, match="^Another Shelly answers at this address$"):
         await mgr.set_device_password(A, "store", "pw-1", confirm=True)
-    assert mgr.devices[A]["shelly_id"] == sid and device["signed"] == 0
+    assert not tested and device.get("signed", 0) == 0 and not mgr.credentials.has_device_password(A)
+    assert "ha_mac" not in next(d for d in mgr.public_state()["devices"] if d["id"] == A)
 
 
 @pytest.mark.parametrize("domain", [
@@ -702,14 +765,15 @@ async def several(mgr, net, monkeypatch):
     await mgr.scan()
     boxes = {
         f"http://{d[1]}": {"protected": False, "ha1": None, "fail": None, "auth_domain": None,
-                           "device_id": mgr.devices[i]["shelly_id"]}
+                           "device_id": mgr.devices[i]["shelly_id"], "mac": mgr.devices[i]["mac"]}
         for i, d in net.devices.items()
     }
     running = {"now": 0, "max": 0}
 
     async def status(_session, origin):
         box = boxes[origin]
-        return shelly.Protection(box["protected"], box["device_id"], box["auth_domain"] if box["protected"] else None)
+        domain = box["auth_domain"] if box["protected"] else None
+        return shelly.Protection(box["protected"], box["device_id"], domain, mac=box["mac"])
 
     async def protect(_session, gen, origin, realm, new_auth, auth=None):
         running["now"] += 1

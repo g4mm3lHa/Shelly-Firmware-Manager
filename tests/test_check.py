@@ -8,6 +8,9 @@ All HA/Shelly/vendor traffic is mocked (conftest.FakeNet) or goes to local test 
 import asyncio
 import json
 import logging
+import time
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import data_paths
 import device_tls
@@ -1415,3 +1418,148 @@ async def test_waiting_for_the_update_server_is_shown(mgr, net, monkeypatch):
     await mgr.scan()
     assert any("server" in activity.values() for activity in seen)
     assert mgr.activity == {}
+
+
+# ------------------------------------------------- Another Shelly at the address of a known device
+
+
+def identity(dev):
+    """The identity fields of a device entry a check could change."""
+    return {k: dev.get(k) for k in ("mac", "type", "model", "gen", "shelly_id", "version", "file", "sha256", "planned")}
+
+
+@pytest.mark.parametrize("other", [
+    {"mac": "FFFFFFFFFFFF"},              # another MAC address
+    {"mac": ""},                          # no MAC address at all: not the known device either
+    {"mac": "AABBCC00000A", "gen": 1},    # the known MAC address, but another generation
+])
+async def test_check_refuses_another_shelly_at_the_address(mgr, net, other):
+    """A check whose device answers with another MAC address than the registry entry (or
+    another generation than the stored one) ends with the error "Another Shelly answers at
+    this address": the stored credentials are never looked up (nothing signed is sent), no
+    settings are read, and the entry keeps MAC, type, generation, ID, provided file and plan;
+    the error is logged as an error, never as "not reachable" or asleep."""
+    await mgr.scan()
+    dev = mgr.devices[A]
+    at = datetime.fromtimestamp(time.time() + 7200, ZoneInfo("Europe/Berlin")).strftime("%Y-%m-%dT%H:%M")
+    mgr.plan_install(A, dev["sha256"], at, "alice")
+    dev["battery"] = True  # a battery device: still an error, not asleep
+    before = identity(dev)
+    net.other_device[A] = other
+    net.auth_lookups.clear()
+    settings = len(net.settings_calls)
+    result = await mgr.check_device(A)
+    assert result["status"] == manager_core.STATUS_ERROR and dev["message"] == shelly.ANOTHER_SHELLY
+    assert dev["error_level"] == "error" and not dev["unreachable"]
+    assert identity(dev) == before and not net.auth_lookups and len(net.settings_calls) == settings
+    net.other_device.clear()
+    await mgr.check_device(A)
+    assert dev["status"] == manager_core.STATUS_READY and net.auth_lookups and dev.get("planned")
+
+
+async def test_registry_mac_decides_and_without_known_mac_the_answer_is_taken(mgr, net):
+    """The MAC address of the registry entry is the known one: a stored MAC address that
+    differs from it is corrected by a check whose device reports the registry's. Without any
+    known MAC address (neither registry nor stored) the check takes the answer as before."""
+    await mgr.scan()
+    dev = mgr.devices[A]
+    dev["mac"] = "FFFFFFFFFFFF"
+    await mgr.check_device(A)
+    assert dev["status"] == manager_core.STATUS_READY and dev["mac"] == "AABBCC00000A"
+    dev.pop("mac")
+    net.other_device[A] = {"mac": "FFFFFFFFFFFF"}
+    assert await mgr._check_entry(A, "Kitchen", "http://192.168.1.10/", {}, mac=None)
+    assert dev["mac"] == "FFFFFFFFFFFF"
+
+
+async def test_reload_refuses_another_shelly_at_the_address(mgr, net):
+    """Reload Device Info at an address where another Shelly answers (another MAC address
+    or generation): refused with the error text before any credentials are looked up; the
+    entry stays as it is."""
+    await mgr.scan()
+    dev = mgr.devices[A]
+    before = identity(dev)
+    for other in ({"mac": "FFFFFFFFFFFF"}, {"mac": "AABBCC00000A", "gen": 1}):
+        net.other_device[A] = other
+        net.auth_lookups.clear()
+        with pytest.raises(shelly.OtherDeviceError, match="^Another Shelly answers at this address$"):
+            await mgr.reload_device(A)
+        assert identity(dev) == before and not net.auth_lookups and "info_refreshed" not in dev
+    net.other_device.clear()
+    await mgr.reload_device(A)
+    assert "info_refreshed" in dev
+
+
+async def test_reload_compares_with_the_registry_mac(mgr, net, monkeypatch):
+    """Reload Device Info compares with the MAC address of the device registry noted at the
+    last check, also when no MAC address is stored: another Shelly is refused and its MAC
+    address, type and ID are never taken over. The same device has the MAC address of its
+    /shelly answer stored at once, also when a later request of the reload fails."""
+    await mgr.scan()
+    dev = mgr.devices[A]
+    assert dev["ha_mac"] == "AABBCC00000A"
+    before = identity(dev)
+    dev.pop("mac")
+    net.other_device[A] = {"mac": "FFFFFFFFFFFF"}
+    with pytest.raises(shelly.OtherDeviceError, match="^Another Shelly answers at this address$"):
+        await mgr.reload_device(A)
+    assert "mac" not in dev and "info_refreshed" not in dev
+    assert identity(dev) == {**before, "mac": None}
+    net.other_device.clear()
+    original = shelly.device_info
+
+    async def device_info(session, origin, auth_for=None, on_identity=None):
+        """The /shelly answer arrives, the request after it fails."""
+
+        def stop(gen, sid, mac):
+            on_identity(gen, sid, mac)
+            raise ShellyError("Incomplete device information from the Shelly")
+
+        return await original(session, origin, auth_for, stop)
+
+    monkeypatch.setattr(shelly, "device_info", device_info)
+    with pytest.raises(ShellyError):
+        await mgr.reload_device(A)
+    assert dev["mac"] == "AABBCC00000A"
+
+
+async def test_removed_device_answered_by_another_shelly_is_not_reachable(mgr, net):
+    """A removed device whose last address is answered by another Shelly: not counted as
+    reachable, its stored credentials are never looked up, nothing is checked."""
+    await mgr.scan()
+    net.removed.add(A)
+    net.other_device[A] = {"mac": "FFFFFFFFFFFF"}
+    net.auth_lookups.clear()
+    await mgr.check_device(A)
+    dev = mgr.devices[A]
+    assert dev["removed"] and dev["removed_reachable"] is False and not net.auth_lookups
+    assert dev["mac"] == "AABBCC00000A"
+
+
+@pytest.mark.parametrize("error", [TimeoutError(), OSError(28, "No space left on device")])
+async def test_update_server_errors_are_not_device_errors(mgr, net, monkeypatch, error):
+    """An error of the Shelly update server or of storing its file (e.g. a full disk) is
+    shown as "Shelly update server: …" – never as "not reachable" or, for a battery device,
+    asleep – also when the download fails."""
+    net.battery.add(A)
+    net.offer_error = error
+    await mgr.scan()
+    dev = mgr.devices[A]
+    assert dev["status"] == manager_core.STATUS_ERROR and dev["message"].startswith("Shelly update server: ")
+    assert not dev["unreachable"]
+    net.offer_error = None
+    net.offer_version = "1.6.0"  # a version not downloaded yet
+
+    async def download_firmware(*_args, **_kwargs):
+        raise error
+
+    monkeypatch.setattr(shelly_cloud, "download_firmware", download_firmware)
+    await mgr.check_device(A)
+    assert dev["status"] == manager_core.STATUS_ERROR and dev["message"].startswith("Shelly update server: ")
+    assert not dev["unreachable"]
+
+
+def test_registry_names_reach_the_log_without_line_breaks():
+    """Names of registry entries reach log lines: line breaks and bidi controls are removed."""
+    entry = {"name_by_user": "Kitchen\nFAKE LINE‮"}
+    assert manager_checks.Checks._entry_name(entry) == "KitchenFAKE LINE"

@@ -461,6 +461,13 @@ async def test_state_shows_the_downgrade_marker(mgr, net):
     assert next(d for d in mgr.public_state()["devices"] if d["id"] == B)["downgrade"] is True
 
 
+async def test_one_time_downloads_answer_get_only(client):
+    """Web, downloads with a one-time token (firmware store export, backup export, backup
+    file): a HEAD is refused (405) and never reaches the handler that uses the token up."""
+    for path in ("/api/firmware/export/", "/api/backups/store/export/", "/api/backups/download/"):
+        assert (await client.head(path + "0" * 32)).status == 405, path
+
+
 async def test_http_store_export_and_import(client, mgr, net):
     """Export (password once, single-use download), import in three steps; the
     password never appears in the state or the log."""
@@ -471,6 +478,7 @@ async def test_http_store_export_and_import(client, mgr, net):
     prepared = await r.json()
     assert prepared["files"] == 1 and len(prepared["password"]) == 24
     assert (await client.get("/api/firmware/export/zz")).status == 404
+    assert (await client.head(f"/api/firmware/export/{prepared['token']}")).status == 405  # token kept
     r = await client.get(f"/api/firmware/export/{prepared['token']}")
     assert r.status == 200 and r.headers["Content-Type"] == "application/zip"
     assert "attachment" in r.headers["Content-Disposition"]
@@ -624,22 +632,28 @@ async def test_http_offer_now_lifts_the_hold_and_checks_the_device(client, mgr, 
 
 
 async def test_http_wifi_signal_and_restart_flag(client, mgr, net, monkeypatch):
-    """Wi-Fi signal read now; the install request passes "restart" – only after a failed
-    installation – and refuses other values than true/false."""
+    """Wi-Fi signal read now (a POST with the CSRF token: it contacts the Shelly); the
+    install request passes "restart" – only after a failed installation – and refuses
+    other values than true/false."""
     await mgr.scan()
+    asked = []
 
     async def signal(*_args, **_kwargs):
+        asked.append(True)
         return -71
 
     monkeypatch.setattr(shelly, "wifi_signal", signal)
-    r = await client.get(f"/api/devices/{A}/signal")
+    assert (await client.get(f"/api/devices/{A}/signal")).status == 405
+    assert (await client.post(f"/api/devices/{A}/signal", json={})).status == 403  # no CSRF token
+    assert not asked  # nothing was sent to the Shelly
+    r = await client.post(f"/api/devices/{A}/signal", json={}, headers=hdr(client))
     assert r.status == 200 and await r.json() == {"rssi": -71}
 
     async def unreadable(*_args, **_kwargs):
         raise shelly.ShellyError("The device reported no usable Wi-Fi signal")
 
     monkeypatch.setattr(shelly, "wifi_signal", unreadable)  # the dialog shows "unknown"
-    r = await client.get(f"/api/devices/{A}/signal")
+    r = await client.post(f"/api/devices/{A}/signal", json={}, headers=hdr(client))
     assert r.status == 409
     started = []
 

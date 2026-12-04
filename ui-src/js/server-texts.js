@@ -29,6 +29,7 @@ const SERVER_TEXTS = [
   "{error}. Stored version {version} (imported file, not confirmed by Shelly) is ready and can be installed manually – at your own risk: without the answer of the Shelly update server it cannot be verified whether an intermediate version is required first.",
   "{error}. Stored version {version} (imported file, not confirmed by Shelly) is ready and can be installed manually – at your own risk.",
   "Unexpected error ({error}) – see the app log",
+  "Shelly update server: {error}",
   "The device is no longer in the device registry of Home Assistant",
   "Approval does not match the provided update (anymore)",
   "Not before the first-start question is answered",
@@ -39,7 +40,9 @@ const SERVER_TEXTS = [
   "Enter the key of the device backup",
   "Erasing the device is not confirmed",
   "No key is stored for this backup",
+  "No keys are waiting – they were already confirmed as saved, or the app was restarted",
   "Device backups in a schedule need the setting “Store keys of device backups” (Settings → Backups)",
+  "The keys of the last device backups are not saved yet – open the result of the run (Backups tab) and save them",
   // Target device of a restore
   "Choose the device to restore the device backup to",
   "An app backup is restored only to the device it was made on",
@@ -47,6 +50,21 @@ const SERVER_TEXTS = [
   "This device is of another model – a device backup is restored only to a device of its model",
   "This device cannot restore a device backup",
   "Another device answers at the address of this device – run “Check now”, then choose the device again",
+  // Comparison of a restore
+  "The backup cannot be compared: its content is nested too deeply",
+  // Refusals and ends of a restore
+  "The backup file does not match its entry in the list – nothing was restored",
+  "The model of the device backup or of the device is not known – nothing was restored",
+  "The device backup belongs to another model ({model}) – nothing was restored",
+  "The app stopped during the restore – check the device",
+  // Limits of reading a device for a backup
+  "The device did not finish within 10 minutes – nothing was stored",
+  "The device lists more scripts than a backup holds (at most {limit})",
+  "The device lists more jobs than a backup holds (at most {limit})",
+  "The device lists more hooks than a backup holds (at most {limit})",
+  "A script on the device is larger than a backup holds ({size} KB)",
+  "The scripts on the device are larger than a backup holds ({size} KB)",
+  "The device delivered its backup in too many parts – nothing was stored",
   // Default configurations
   "Default configurations are not managed – switch on “Manage default configurations” (Settings → Backups)",
   "This Shelly cannot keep a default configuration",
@@ -191,6 +209,8 @@ const SERVER_TEXTS = [
   "Device reports: {error}",
   "Not supported by this device ({method})",
   "Incomplete device information from the Shelly",
+  "Another Shelly answers at this address",
+  "Another Shelly answers at this address – no backup was stored",
   "No device information (HTTP {status})",
   "Invalid device address",
   "Device ID unknown – run a check first",

@@ -6,14 +6,19 @@ import json
 import os
 from datetime import UTC, datetime
 
+import app_options
+import backup_store
+import changelog
 import data_paths
 import device_tls
 import events
 import manager
 import manager_core
 import pytest
+import timetable
+from backup_store import BackupStore
 from conftest import OPTIONS, A, B, C
-from credentials import Credentials
+from credentials import BackupKeys, Credentials
 from events import EventLog
 from helpers import chunks, firmware_zip, stage_upload
 
@@ -261,7 +266,11 @@ async def test_every_save_keeps_the_previous_state_as_backup(mgr, net):
     assert not data_paths.STATE_FILE.with_suffix(".tmp").exists()
 
 
-@pytest.mark.parametrize("damage", ["{ truncated", "", "[]", '{"devices": [], "firmware": {}}', '{"firmware": {"x": 1}}'])
+DEEP = "[" * 100_000 + "]" * 100_000  # JSON nested far deeper than the parser can follow
+
+
+@pytest.mark.parametrize("damage", ["{ truncated", "", "[]", '{"devices": [], "firmware": {}}', '{"firmware": {"x": 1}}',
+                                    DEEP])
 async def test_damaged_state_loads_the_backup_and_keeps_the_store(mgr, net, damage):
     """An unreadable state file – also one whose device list or store registry is
     not usable – is set aside; the backup is loaded and the firmware files stay."""
@@ -413,6 +422,23 @@ async def test_certificate_data_is_checked_at_the_start_and_fills_the_pins(net, 
     assert "tls" not in json.dumps(m.public_state()["devices"][0]["cert"])  # the view, never the raw fields
 
 
+async def test_stored_address_outside_the_local_network_is_dropped(net, caplog):
+    """A stored device address (origin) that is not an IP address inside the private
+    networks is dropped at the start with a warning – a full check never contacts it; the
+    next check takes the address of the device registry again."""
+    devices = {
+        A: {"name": "K", "origin": "http://192.168.1.10"},
+        B: {"name": "H", "origin": "http://203.0.113.5:80"},
+        C: {"name": "G\nfake", "origin": "http://shelly.example"},
+    }
+    data_paths.STATE_FILE.write_text(json.dumps({"devices": devices}))
+    with caplog.at_level("WARNING", logger="sfm.manager"):
+        m = manager.Manager(dict(OPTIONS), session=None, token="t")
+    assert m.devices[A]["origin"] == "http://192.168.1.10" and "origin" not in m.devices[B]
+    assert "origin" not in m.devices[C]
+    assert sum("stored address outside the local network" in r.getMessage() for r in caplog.records) == 2
+
+
 async def test_https_off_and_download_records_are_checked_at_the_start(net, caplog):
     """A damaged marker of HTTPS switched off (https_off) or recorded complete download
     (served_ok, last_download) is dropped at the start; valid ones are kept."""
@@ -549,3 +575,69 @@ async def test_merged_second_entry_hands_over_its_pin_and_forget_drops_it(mgr, n
     assert kept["removed"] and device_tls.pin_for("https://192.168.1.12:443") is not None
     mgr.forget_device(C, confirm=True, user="u")
     assert device_tls.pin_for("https://192.168.1.12:443") is None
+
+
+async def test_times_of_the_state_file_must_be_finite_and_in_range(mgr, net):
+    """State file: a time that is NaN, infinite or far beyond any date (1e300, a number with
+    30 digits) never breaks /api/state – last check, scheduled installation, recorded
+    download and schedule times are dropped at the start; other numbers that are not finite
+    are read as null, so the answer stays valid JSON."""
+    await mgr.scan()
+    mgr.save()
+    state = json.loads(data_paths.STATE_FILE.read_text())
+    state["last_scan"] = float("nan")
+    state["devices"][A]["planned"] = {"at": 1e300, "sha256": "a" * 64}
+    state["devices"][B]["planned"] = {"at": 1_900_000_000, "on": 1e300, "sha256": "a" * 64}
+    state["devices"][C]["served_ok"] = {"at": 10**30, "url": OPTIONS["download_base_url"]}
+    state["devices"][A]["rssi"] = float("-inf")
+    state["last_download"] = {"at": 10**30, "url": OPTIONS["download_base_url"], "device": "Hall"}
+    schedule = {**timetable.validate({"name": "Night restart", "action": "restart", "time": "03:00", "pause": 0,
+                                      "repeat": {"kind": "daily"}, "devices": "all"}, None),
+                "id": "a" * 12, "anchor": None, "next": 1_900_000_000, "last": None}
+    state["schedules"] = [schedule, {**schedule, "id": "b" * 12, "next": 1e300}]
+    data_paths.STATE_FILE.write_text(json.dumps(state))  # NaN and Infinity as Python writes them
+    m = manager.Manager(dict(OPTIONS), session=None, token="t")
+    view = m.public_state()
+    json.dumps(view, allow_nan=False)  # valid JSON for the browser
+    assert view["last_scan"] is None and m.devices[A]["rssi"] is None
+    assert "planned" not in m.devices[A] and "planned" not in m.devices[B]
+    assert m.last_download is None and "served_ok" not in m.devices[C]
+    assert [item["id"] for item in m.schedules] == ["a" * 12]  # the damaged one is dropped with a warning
+
+
+@pytest.mark.parametrize("ts", ["1e300", "NaN", "Infinity", "100000000000000000000000000000"])
+def test_log_entry_with_an_unusable_time_is_dropped(tmp_path, ts):
+    """Activity log: an entry whose time is not finite or beyond any date is dropped (the
+    mark of the newest entry and the Logs tab never see it); a line nested too deeply too."""
+    path = tmp_path / "events.json"
+    now = int(datetime.now(UTC).timestamp())
+    path.write_text(f'{{"ts": {now}, "kind": "check", "ok": true}}\n{{"ts": {ts}, "kind": "upload"}}\n{DEEP}\n')
+    log = EventLog(path, 90, 1000)
+    assert [e["kind"] for e in log.entries] == ["check"]
+    assert log.latest() == now * 1000 + 1
+
+
+def test_files_nested_too_deeply_do_not_stop_the_start(tmp_path, net):
+    """Credentials, keys of device backups, changelog cache, settings file and the list of the
+    backups nested too deeply count as unreadable files (as if damaged) instead of stopping
+    the app; the list of the backups is then built again from the backup files."""
+    path = tmp_path / "deep.json"
+    path.write_text(DEEP)
+    assert Credentials(path).entries == {}
+    assert BackupKeys(path, lambda: None).entries == {}
+    assert changelog.Changelogs(path).data == {}
+    data_paths.SETTINGS_FILE.write_text(DEEP)
+    assert app_options.read_settings() == (None, app_options.SETTINGS_DAMAGED)
+    assert data_paths.SETTINGS_FILE.with_suffix(".damaged").read_text() == DEEP
+    folder = tmp_path / "backups"
+    store = BackupStore(folder)
+    store.add({"id": "0" * 16, "mac": "AABBCC00000A", "gen": 2, "at": 1_700_000_000, "reason": "manual"}, {"config": {}})
+    (folder / backup_store.INDEX).write_text(DEEP)
+    assert [e["id"] for e in BackupStore(folder).entries] == ["0" * 16]
+
+
+def test_changelog_fetch_time_beyond_any_date_is_not_recent(tmp_path):
+    """Changelog cache: a fetch time beyond any date never counts as "fetched recently"."""
+    path = tmp_path / "changelog.json"
+    path.write_text(json.dumps({"2": {"fetched": 10**30, "versions": {}}}))
+    assert not changelog.Changelogs(path)._recently_fetched(2, int(datetime.now(UTC).timestamp()))

@@ -1,13 +1,16 @@
 """Feature suite backups: Backups tab, the "Backups" dialog of a device, restore
 (differences, network tick, progress, result), download and import of one backup,
-"Back up now", the entry points in the other tabs, the unread mark of the Logs tab, the
-page behind an open dialog, the keyboard focus (redraw, row menu, dialog, sorting), the
+"Back up now", the keys of a run of device backups (failed fetch, Try again, none waiting, the dialog held
+until the tick), the three outcomes of a restored device backup, the entry points in the
+other tabs, the unread mark of the Logs tab, the page behind an open dialog, the keyboard focus (redraw, row menu, dialog, sorting), the
 contrast of coloured text and the six tabs in both languages (demo "features" on 8808,
 used by this suite only: its cases store, delete and restore backups)."""
 
 import json
 import re
 from types import SimpleNamespace
+
+from playwright.sync_api import Error as PlaywrightError
 
 from features.base import BACKUPS, FULL, OVERFLOW_JS, check, dialog, menu_items, open_page, refresh_state, wait_until
 
@@ -347,6 +350,143 @@ def _back_up_now(c):
     check(f"{case}: Back up now – no bar left after the result was closed", f.locator(".notice.bk-job").count() == 0)
 
 
+# A finished run of one device backup whose key is not stored (state faked, see _run_keys)
+KITCHEN = f"{0:032x}"  # Kitchen light of the demo
+RUN_JOB = {"finished": True, "kind": "native", "total": 1, "done": 1, "keys": 1, "keys_stored": False, "device": "Kitchen light",
+           "fallbacks": {}, "steps": {}, "results": [{"device": "Kitchen light", "result": "stored", "kind": "native", "size": 4096}]}
+RUN_KEY = "demo-key-0123456789"  # the key the faked run/keys answers with
+NO_KEYS_WAITING = "No keys are waiting – they were already confirmed as saved, or the app was restarted"  # 409 of run/keys
+# The end of the text of each outcome of a restored device backup (restoreResult)
+OUTCOMES = {"confirmed": "device backup of {time} restored.",
+            "unconfirmed": "sent, but no restart of the device was detected – check the device.",
+            "not_sent": "not restored – the restore command did not reach the device."}
+DIALOG_OPEN_JS = "() => document.getElementById('dlg').open"
+# The values of the read-only key fields of the open dialog (not part of its text)
+KEY_FIELDS_JS = "() => [...document.querySelectorAll('#dlg-body input')].map(i => i.value)"
+DIALOG_EMPTY_JS = "() => !document.getElementById('dlg-body').childNodes.length && !document.getElementById('dlg-btns').childNodes.length"
+
+
+def _fake_state(page, fake):
+    """Answer /api/state with the demo's state plus the values of fake (changed by the caller).
+    A request the page gave up meanwhile (a newer one replaced it) is left as it is."""
+
+    def state(route):
+        headers = {k: v for k, v in route.request.headers.items() if k.lower() != "if-none-match"}
+        s = route.fetch(headers=headers).json()
+        s.update(fake)
+        try:
+            route.fulfill(json=s)
+        except PlaywrightError as err:
+            if "already handled" not in str(err):
+                raise
+
+    page.route("**/api/state", state)
+
+
+def _run_keys(c):
+    """Keys of a run of device backups (state and answers faked): a failed fetch shows the red
+    message with "Try again" and sends no run/clear; the keys dialog stays open after Escape
+    pressed five times without the tick; the tick and Close send run/clear with keys_saved and
+    the closed dialog keeps nothing of its content; no keys waiting (409) shows the message
+    with "Close" only, which sends no run/clear."""
+    case, f, page = c.case, c.f, c.page
+    fake, fetched, cleared = {"backup_job": dict(RUN_JOB), "restore": None}, [], []
+
+    def keys(route):
+        fetched.append(1)
+        if len(fetched) == 1:
+            route.fulfill(status=503, body="Connection to the app lost")
+        else:
+            route.fulfill(json={"keys": [{"id": KITCHEN, "device": "Kitchen light", "key": RUN_KEY}]},
+                          headers={"Cache-Control": "no-store"})
+
+    def clear(route):
+        cleared.append(route.request.post_data_json)
+        fake["backup_job"] = None
+        route.fulfill(json={"ok": True})
+
+    _fake_state(page, fake)
+    page.route("**/api/backups/run/keys", keys)
+    page.route("**/api/backups/run/clear", clear)
+    _open_tab(c)
+    refresh_state(page, f)
+    f.locator(".notice.bk-job", has_text="the keys of the device backups are not saved yet").locator("button").click()
+    wait_until(lambda: "could not be fetched" in dialog(f)["body"])
+    d = dialog(f)
+    check(f"{case}: keys – failed fetch: red message, Close and Try again",
+          "The keys of the device backups could not be fetched: Connection to the app lost" in d["body"]
+          and f.locator("#dlg-body .msg-error").count() == 1 and [b[0] for b in d["buttons"]] == ["Close", "Try again"],
+          f"{d['buttons']} {d['body'][:200]}")
+    check(f"{case}: keys – no run/clear after the failed fetch", not cleared, str(cleared))
+    f.locator("#dlg-btns button", has_text="Try again").click()
+    shown = wait_until(lambda: RUN_KEY in f.evaluate(KEY_FIELDS_JS))
+    check(f"{case}: keys – shown after Try again", shown, dialog(f)["body"][:200])
+    for _ in range(5):
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(100)
+    check(f"{case}: keys – dialog open after Escape pressed five times without the tick",
+          f.evaluate(DIALOG_OPEN_JS) and RUN_KEY in f.evaluate(KEY_FIELDS_JS) and not cleared, str(cleared))
+    f.locator("#dlg .bk-sure input").check()
+    f.locator("#dlg-btns button", has_text="Close").click()
+    closed = wait_until(lambda: not f.evaluate(DIALOG_OPEN_JS))
+    check(f"{case}: keys – the tick and Close send run/clear with keys_saved", closed and cleared == [{"keys_saved": True}],
+          str(cleared))
+    check(f"{case}: keys – the closed dialog is emptied", f.evaluate(DIALOG_EMPTY_JS))
+    # No keys waiting any more (confirmed in another tab, or the app restarted): nothing to try again;
+    # first the reload after the close is answered (the bar of the run is gone)
+    bar = f.locator(".notice.bk-job", has_text="the keys of the device backups are not saved yet")
+    check(f"{case}: keys – the bar of the run is gone after the close", wait_until(lambda: not bar.count()))
+    page.unroute("**/api/backups/run/keys")
+    page.route("**/api/backups/run/keys", lambda route: route.fulfill(status=409, body=NO_KEYS_WAITING))
+    fake["backup_job"], cleared[:] = dict(RUN_JOB), []
+    refresh_state(page, f)
+    bar.locator("button").click()
+    wait_until(lambda: NO_KEYS_WAITING in dialog(f)["body"])
+    d = dialog(f)
+    check(f"{case}: keys – none waiting (409): the message and Close only, no Try again",
+          NO_KEYS_WAITING in d["body"] and "try again" not in d["body"].lower() and [b[0] for b in d["buttons"]] == ["Close"],
+          f"{d['buttons']} {d['body'][:200]}")
+    f.locator("#dlg-btns button", has_text="Close").click()
+    closed = wait_until(lambda: not f.evaluate(DIALOG_OPEN_JS))
+    check(f"{case}: keys – none waiting: Close sends no run/clear", closed and not cleared, str(cleared))
+    page.unroute("**/api/backups/run/keys")
+    page.unroute("**/api/backups/run/clear")
+    page.unroute("**/api/state")
+    refresh_state(page, f)
+
+
+def _restore_outcomes(c):
+    """Result of a restored device backup (state faked): its own text per outcome – restart
+    seen, sent without a restart seen, command not sent."""
+    case, f, page = c.case, c.f, c.page
+    fake = {"backup_job": None}
+
+    def clear(route):
+        fake["restore"] = None
+        route.fulfill(json={"ok": True})
+
+    _fake_state(page, fake)
+    page.route("**/api/backups/restore/clear", clear)
+    _open_tab(c)
+    ends = {outcome: text.split("{time} ")[-1] for outcome, text in OUTCOMES.items()}
+    for outcome, end in ends.items():
+        fake["restore"] = {"finished": True, "kind": "native", "name": "Kitchen light", "device": KITCHEN, "backup_at": 1_700_000_000,
+                           "steps": [], "step": None, "error": None, "safety": None,
+                           "result": {"native": True, "outcome": outcome, "confirmed": outcome == "confirmed",
+                                      "same_device": True, "lost": None}}
+        refresh_state(page, f)
+        f.locator(".notice.bk-job", has_text="restoring the backup has finished").locator("button").click()
+        shown = wait_until(lambda: "Kitchen light: device backup of" in dialog(f)["body"])
+        body = dialog(f)["body"]
+        others = [text for key, text in ends.items() if key != outcome]
+        check(f"{case}: restore result – {outcome}", shown and end in body and not any(text in body for text in others), body[:240])
+        f.locator("#dlg-btns button", has_text="Close").click()
+        wait_until(lambda: not f.evaluate(DIALOG_OPEN_JS))
+    page.unroute("**/api/backups/restore/clear")
+    page.unroute("**/api/state")
+    refresh_state(page, f)
+
+
 def _logs(c):
     """Logs tab: the red dot only for unread error entries, unread entries highlighted while
     the tab is open for the first time, filter "Backups"."""
@@ -550,8 +690,9 @@ def backups(browser, out):
              if FULL else ((360, "light", True), (1440, "light", False)))
     for number, (width, scheme, embedded) in enumerate(cases):
         case = f"backups-{width}-{scheme}{'-embedded' if embedded else ''}"
-        # a file with a wrong password is refused on purpose (400)
-        ctx, page, f, errors = open_page(browser, BACKUPS, width, scheme, embedded, ignore=("/api/backups/import/check",))
+        # a file with a wrong password is refused on purpose (400), so is the first fetch of the keys of a run (503, _run_keys)
+        ctx, page, f, errors = open_page(browser, BACKUPS, width, scheme, embedded,
+                                         ignore=("/api/backups/import/check", "/api/backups/run/keys"))
         c = SimpleNamespace(case=case, f=f, page=page, out=out, width=width, embedded=embedded)
         _tab(c)
         _entry_points(c)
@@ -566,6 +707,8 @@ def backups(browser, out):
             _restore(c)
             _download_import(c)
             _back_up_now(c)
+            _run_keys(c)
+            _restore_outcomes(c)
             _logs(c)
         check(f"{case}: no console errors", not errors, "; ".join(errors[:3]))
         ctx.close()

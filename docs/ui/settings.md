@@ -200,7 +200,8 @@ as the UI change). Read when you change the Settings tab, the firmware store or 
   errors (spaces, non-ASCII, bad host name) get no hint, the server names them on save. A stored address with a non-private IP
   shows the notice above the tabs (message of the server, only "Open settings") and
   installations stay disabled. A stored address with odd
-  characters or a bad host name shows the same notice with the message "Installations are
+  characters, a bad host name, another scheme, an invalid port, a user name or password, a
+  query or a fragment shows the same notice with the message "Installations are
   disabled: the download base URL is not a valid address (http(s)://host:port, letters,
   digits, dots and hyphens in the host). Correct it in the Settings tab." (approved).
 - **Suggested download base URL (2026-11-21):** an empty download base URL field is filled with

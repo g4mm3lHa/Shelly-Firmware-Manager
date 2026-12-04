@@ -35,7 +35,7 @@ from datetime import date, datetime, timedelta, tzinfo
 from typing import Any
 
 from schedule import instant
-from shelly import plain
+from shelly import plain, usable_time
 
 # Actions of a schedule -> label in the log and in notifications
 ACTIONS = {
@@ -200,8 +200,8 @@ def chosen_devices(devices: object, areas: dict[str, str | None]) -> list[str]:
 
 
 def _epoch(value: object) -> bool:
-    """True for a number usable as epoch (not a bool)."""
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    """True for a number usable as epoch (not a bool; finite and in range, see usable_time)."""
+    return usable_time(value)
 
 
 def check_stored(item: object) -> dict[str, Any]:
@@ -233,8 +233,12 @@ def check_stored(item: object) -> dict[str, Any]:
 
 def check_plan(plan: object) -> bool:
     """True for a usable scheduled installation read from state.json ("planned" of a
-    device: time "at" as epoch, SHA-256 as text)."""
-    return isinstance(plan, dict) and _epoch(plan.get("at")) and isinstance(plan.get("sha256"), str)
+    device: time "at" as epoch, SHA-256 as text, time "on" it was planned as epoch or
+    missing)."""
+    return (
+        isinstance(plan, dict) and _epoch(plan.get("at")) and isinstance(plan.get("sha256"), str)
+        and (plan.get("on") is None or _epoch(plan.get("on")))
+    )
 
 
 def new_id(taken: set[str]) -> str:

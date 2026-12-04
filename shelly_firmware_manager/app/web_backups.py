@@ -10,8 +10,9 @@ list of differences of the restore dialog (no password fields: they are no part 
 backup; a secret written into a script or a webhook or action URL is, see shelly_backup).
 
 The key of a device backup (native) leaves the app only in three answers, each a POST with
-the CSRF token and "Cache-Control: no-store" (as every answer): once after a run whose keys
-are not stored (/api/backups/run/keys), on "Show key" while they are stored
+the CSRF token and "Cache-Control: no-store" (as every answer): after a run whose keys are
+not stored (/api/backups/run/keys; again on request until the result dialog confirms them as
+saved with /api/backups/run/clear), on "Show key" while they are stored
 (/api/backups/{bid}/key) and on "Show stored keys" of the backup export (/api/backups/keys,
 every stored key). The key is never logged; the restore takes it in its request. A backup export never carries a key.
 
@@ -85,14 +86,15 @@ class BackupRoutes(Handlers):
         return web.json_response({"started": True, "total": len(ids)})
 
     async def backups_run_clear(self, request: web.Request) -> web.StreamResponse:
-        """The dialog showed the result of the finished run."""
-        await json_body(request)
-        self.mgr.clear_backup_run()
+        """The dialog showed the result of the finished run ({"keys_saved": true} once the
+        keys of its device backups were confirmed as saved; without it waiting keys stay: 409)."""
+        body = await json_body(request)
+        translated(lambda: self.mgr.clear_backup_run(body.get("keys_saved")))
         return web.json_response({"ok": True})
 
     async def backups_run_keys(self, request: web.Request) -> web.StreamResponse:
-        """The keys of the device backups of the finished run (keys not stored): handed
-        out once, then kept nowhere."""
+        """The keys of the device backups of the finished run (keys not stored): in memory
+        until the result dialog confirms them as saved, fetched again on request."""
         await json_body(request)
         keys = translated(self.mgr.take_run_keys)
         return web.json_response({"keys": keys}, headers={"Cache-Control": "no-store"})

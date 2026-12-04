@@ -159,6 +159,9 @@ def test_meta_is_reduced_to_known_fields():
     for bad in ({"mac": "nope"}, {"at": "now"}, {"gen": 0}):
         with pytest.raises(BackupError):
             backup_store.clean_meta({**META, **bad})
+    # Labels reach log lines and the activity log: no line breaks or bidi controls
+    labels = backup_store.clean_meta({**META, "device": "Kitchen\nFAKE", "model": "M\u202eX", "note": "a\r\nb"})
+    assert (labels["device"], labels["model"], labels["note"]) == ("KitchenFAKE", "MX", "ab")
 
 
 def test_imported_meta_gets_its_digest_from_the_content():
@@ -475,6 +478,29 @@ async def test_read_leaves_out_secrets_and_the_ha_script(one):
     assert data["scripts"][0]["code"] == SCRIPT and data["scripts"][0]["running"] is True
     assert len(data["schedules"]) == 1 and len(data["webhooks"]) == 1
     assert shelly_backup.summary(2, data) == {"settings": True, "scripts": 1, "schedules": 1, "webhooks": 1}
+
+
+async def test_read_refuses_more_than_a_backup_holds(one, monkeypatch):
+    """Backups, reading: a script larger than MAX_SCRIPT (also in its last part), more
+    scripts, schedules or webhooks than allowed and too much code in all are refused."""
+    size = len(SCRIPT.encode())
+    one.chunk = 4096  # the whole script in one (last) part
+    monkeypatch.setattr(shelly_backup, "MAX_SCRIPT", size - 1)
+    with pytest.raises(ShellyError, match="A script on the device is larger"):
+        await shelly_backup.read(target_of(one))
+    monkeypatch.setattr(shelly_backup, "MAX_SCRIPT", size)
+    one.chunk = 16
+    monkeypatch.setattr(shelly_backup, "MAX_CODE", size - 1)
+    with pytest.raises(ShellyError, match="The scripts on the device are larger"):
+        await shelly_backup.read(target_of(one))
+    monkeypatch.setattr(shelly_backup, "MAX_CODE", size)
+    for name, key in (("MAX_SCRIPTS", "scripts"), ("MAX_SCHEDULES", "jobs"), ("MAX_WEBHOOKS", "hooks")):
+        limit = getattr(shelly_backup, name)
+        monkeypatch.setattr(shelly_backup, name, 0)
+        with pytest.raises(ShellyError, match=f"The device lists more {key} than a backup holds"):
+            await shelly_backup.read(target_of(one))
+        monkeypatch.setattr(shelly_backup, name, limit)
+    assert (await shelly_backup.read(target_of(one)))["scripts"][0]["code"] == SCRIPT
 
 
 async def test_digest_ignores_what_changes_by_itself(one):
@@ -803,6 +829,22 @@ async def test_backup_now_stores_logs_and_applies_the_retention(net, shellys):
     assert next(d for d in view["devices"] if d["id"] == B)["none"] == {"reason": None}
 
 
+async def test_retention_never_removes_the_backup_just_stored(net, shellys, monkeypatch):
+    """Retention with the clock behind the stored backups: the new backup is not the newest
+    by its time, but it stays listed and readable (it still counts; nothing is removed now)."""
+    mgr = manager_with(net, shellys, backup_keep=2)
+    await mgr.scan()
+    for _ in range(2):
+        await mgr.backup_now(A, "alice")
+    behind = time.time() - 86400
+    monkeypatch.setattr(manager_backups.time, "time", lambda: behind)
+    late = await mgr.backup_now(A, "alice")
+    listed = [e["id"] for e in mgr.backups.of("AABBCC00000A")]
+    assert late["id"] in listed and len(listed) == 3
+    assert mgr.backups.load(late["id"])[0]["id"] == late["id"]
+    assert backup_events(mgr, "pruned") == []
+
+
 async def test_failed_backups_name_the_reason(backed, net, shellys):
     """Not reachable, asleep (battery device), a missing password and a sign-in block are
     told apart; a removed device is not backed up; nothing is stored."""
@@ -938,6 +980,28 @@ async def test_backup_run_names_sleeping_devices_and_an_interruption(backed, net
     last = backup_events(mgr, "run")[-1]
     assert last["interrupted"] is True and last["severity"] == "warning" and mgr.backup_job["finished"]
     assert last["result"] == "0 stored · interrupted – the app stopped" and "findings" not in last
+
+
+async def test_backup_run_stops_a_device_that_takes_too_long(backed, net, shellys, monkeypatch):
+    """Backup runs: a device that does not finish within DEVICE_RUN_S ends "not stored"
+    with the reason and is noted as failed; the other devices of the run are stored."""
+    mgr = backed
+    slow = fake(shellys, net, B)
+    answer = slow.rpc
+
+    async def hanging(method, params=None):
+        if method == "Script.GetCode":
+            await asyncio.sleep(30)
+        return await answer(method, params)
+
+    slow.rpc = hanging
+    monkeypatch.setattr(manager_backups, "DEVICE_RUN_S", 0.2)
+    await mgr.run_backups(mgr.reserve_backup_run([A, B]), "alice")
+    results = {r["id"]: r for r in mgr.backup_job["results"]}
+    assert results[A]["result"] == "stored" and results[B]["result"] == "refused"
+    assert results[B]["detail"] == manager_backups.DEVICE_RUN_SLOW and results[B]["severity"] == "error"
+    assert mgr.devices[B]["backup_failed"]["message"] == manager_backups.DEVICE_RUN_SLOW
+    assert not mgr.backups.of("AABBCC00000B") and mgr.backup_job["finished"]
 
 
 # ---------------------------------------------------------------- Manager: installation and schedules
@@ -1100,7 +1164,7 @@ async def test_restore_only_to_the_device_of_the_backup(backed, net, shellys, mo
         "device_model": "SNSW-001X16EU",
     }
     assert "parts" not in preview
-    with pytest.raises(ShellyError, match="Another device answers at the address – no backup was stored"):
+    with pytest.raises(ShellyError, match=manager_backups.OTHER_SHELLY_NOT_STORED):
         await mgr.backup_now(A, "alice")
     assert [e["id"] for e in mgr.backups.entries] == [backup["id"]]
     mgr.reserve_restore(backup["id"], ["settings"], False, "alice")
@@ -1122,6 +1186,63 @@ async def test_restore_only_to_the_device_of_the_backup(backed, net, shellys, mo
         await mgr.preview_restore(backup["id"])
     orphan = mgr.backups_view()["devices"][-1]
     assert orphan["id"] is None and orphan["name"] == "Kitchen" and len(orphan["backups"]) == 1
+
+
+async def test_restore_checks_the_sealed_file_not_only_its_list_entry(backed, net, shellys):
+    """Restore: the file of a backup must hold the backup its list entry names (sealed ID,
+    device, model, kind); a file of another backup is refused before anything is written."""
+    mgr = backed
+    device = fake(shellys, net, A)
+    first = await mgr.backup_now(A, "alice")
+    second = await mgr.backup_now(A, "alice")
+    folder = net.data / "backups"
+    one_file, other_file = folder / f"{first['id']}.sfmb", folder / f"{second['id']}.sfmb"
+    content = other_file.read_bytes()
+    one_file.write_bytes(content)
+    calls = len(device.calls)
+    mgr.reserve_restore(first["id"], ["settings"], False, "alice")
+    await mgr.run_restore()
+    assert mgr.restore_job["error"] == manager_backups.SEALED_MISMATCH
+    assert not [c for c in device.calls[calls:] if c.endswith(("SetConfig", "PutCode", "Create", "Delete"))]
+    assert len(mgr.backups.of("AABBCC00000A")) == 2 and backup_events(mgr, "restore_failed")
+
+
+async def test_preview_of_a_backup_nested_too_deeply(backed, monkeypatch):
+    """Restore preview: content nested too deeply to be compared is a refusal, not an error
+    of the server."""
+    mgr = backed
+    backup = await mgr.backup_now(A, "alice")
+
+    def deep(*_args):
+        raise RecursionError
+
+    monkeypatch.setattr(shelly_backup, "compare", deep)
+    with pytest.raises(ShellyError, match="nested too deeply"):
+        await mgr.preview_restore(backup["id"])
+
+
+async def test_restore_stopped_by_the_app_is_logged(backed, monkeypatch):
+    """Restore: the app stops while a backup is restored – the restore ends with an error and
+    a log entry, the device is released."""
+    mgr = backed
+    backup = await mgr.backup_now(A, "alice")
+
+    async def endless(*_args, **_kwargs):
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(shelly_backup, "restore", endless)
+    mgr.reserve_restore(backup["id"], ["settings"], False, "alice")
+    task = asyncio.create_task(mgr.run_restore())
+    for _ in range(100):
+        await asyncio.sleep(0.01)
+        if mgr.restore_job["safety"]:
+            break
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert mgr.restore_job["error"] == manager_backups.RESTORE_STOPPED and mgr.restore_job["finished"]
+    failed = backup_events(mgr, "restore_failed")[-1]
+    assert failed["error"] == manager_backups.RESTORE_STOPPED and not mgr.restoring
 
 
 async def test_restore_of_the_oldest_backup_keeps_it(net, shellys):
@@ -1564,6 +1685,54 @@ async def test_backup_import_counts_files_that_cannot_be_written(backed, net, sh
     assert counts == {"backups": 1, "same": 0, "damaged": 1, "files_skipped": 0}
     assert [e["id"] for e in mgr.backups.entries] == [second["id"]]
     assert backup_events(mgr, "store_imported")[-1]["severity"] == "warning"
+
+
+async def test_backup_import_counts_two_files_of_one_backup(backed, net, shellys, monkeypatch):
+    """Backup import: two files whose sealed backups have the same ID but other content –
+    one is stored, the other counted as damaged; it never replaces the stored file."""
+    mgr = backed
+    first = await mgr.backup_now(A, "alice")
+    second = await mgr.backup_now(B, "alice")
+    data, password, _ = await backup_export_bytes(mgr)
+    mgr.delete_backup(first["id"], True, "alice")
+    mgr.delete_backup(second["id"], True, "alice")
+    real = backup_store.clean_imported
+
+    def same_id(meta, content):
+        return {**real(meta, content), "id": first["id"]}
+
+    monkeypatch.setattr(backup_store, "clean_imported", same_id)
+    token = await stage_backups(mgr, data)
+    await mgr.check_backup_store_import(token, password)
+    counts = await mgr.confirm_backup_store_import(token, "bob")
+    assert counts == {"backups": 1, "same": 0, "damaged": 1, "files_skipped": 0}
+    (entry,) = mgr.backups.entries
+    meta, _data = mgr.backups.load(entry["id"])
+    assert meta["mac"] == entry["mac"] and meta["id"] == entry["id"] == first["id"]
+
+
+async def test_backup_import_skips_a_backup_nested_too_deeply(backed, net, shellys, monkeypatch):
+    """Backup import: one backup whose content is nested too deeply is counted as damaged,
+    the others are stored."""
+    mgr = backed
+    first = await mgr.backup_now(A, "alice")
+    second = await mgr.backup_now(B, "alice")
+    data, password, _ = await backup_export_bytes(mgr)
+    mgr.delete_backup(first["id"], True, "alice")
+    mgr.delete_backup(second["id"], True, "alice")
+    real = shelly_backup.digest
+
+    def digest(gen, content):
+        if content.get("config", {}).get("sys", {}).get("device", {}).get("mac") == "AABBCC00000A":
+            raise RecursionError
+        return real(gen, content)
+
+    monkeypatch.setattr(shelly_backup, "digest", digest)
+    token = await stage_backups(mgr, data)
+    await mgr.check_backup_store_import(token, password)
+    counts = await mgr.confirm_backup_store_import(token, "bob")
+    assert counts == {"backups": 1, "same": 0, "damaged": 1, "files_skipped": 0}
+    assert [e["id"] for e in mgr.backups.entries] == [second["id"]]
 
 
 # ---------------------------------------------------------------- API

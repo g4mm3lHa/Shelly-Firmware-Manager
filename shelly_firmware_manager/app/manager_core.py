@@ -44,25 +44,29 @@ import data_paths
 import device_tls
 import schedule
 import timetable
-from backup_store import BackupStore
+from backup_store import BackupStore, normalize_mac
 from changelog import Changelogs
 from credentials import BackupKeys, Credentials, DefaultConfigPasswords
 from events import EventLog
 from shelly import (
+    ANOTHER_SHELLY,
     AuthError,
     CertificateChangedError,
     CertificateUntrustedError,
     DeviceAuth,
     HttpsGoneError,
     HttpsRequiredError,
+    OtherDeviceError,
     ShellyError,
     clip,
     error_text,
+    parse_json,
     plain,
     port_open,
     same_secret,
+    usable_time,
 )
-from shelly_net import HTTPS_PORT, origin_ip, resolve_lan_address
+from shelly_net import HTTPS_PORT, lan_origin, origin_ip, resolve_lan_address
 from tls import CertificatePins, format_fingerprint
 
 log = logging.getLogger("sfm.manager")
@@ -178,7 +182,7 @@ def valid_served(value: object) -> TypeGuard[dict[str, Any]]:
     if not isinstance(value, dict) or set(value) - {"device", "port"} != {"at", "url"}:
         return False
     at, url, device, port = value["at"], value["url"], value.get("device", ""), value.get("port")
-    number = isinstance(at, int) and not isinstance(at, bool) and at >= 0
+    number = isinstance(at, int) and usable_time(at)
     port_ok = port is None or (isinstance(port, int) and not isinstance(port, bool) and 1 <= port <= MAX_PORT)
     return number and port_ok and isinstance(url, str) and isinstance(device, str)
 
@@ -235,6 +239,28 @@ def needs_review(dev: Device) -> bool:
     """The certificate of the device is untrusted or changed, or HTTPS is switched off on
     it: the user has to review it."""
     return cert_state(dev) in (CERT_STATE_UNTRUSTED, CERT_STATE_CHANGED, CERT_STATE_HTTPS_OFF)
+
+
+def answers_other(dev: Device, gen: object, mac: object, known_mac: object = None) -> bool:
+    """True if the device that answers at the address of the listed device dev is not that
+    device, by the generation (gen) and MAC address (mac) it reports: its MAC address differs
+    from the known one – known_mac if it is a MAC address, else ha_mac (the MAC address of the
+    device registry entry, noted at the last check; never taken from a device), else the
+    stored one; a reported value that is no MAC address differs as well –, or its generation
+    differs from the stored one (the generation of a known device never changes). None
+    known: never (nothing to compare with); a generation not reported is not compared."""
+    known = normalize_mac(known_mac) or normalize_mac(dev.get("ha_mac")) or normalize_mac(dev.get("mac"))
+    if known is not None and normalize_mac(mac) != known:
+        return True
+    stored = dev.get("gen")
+    return isinstance(stored, int) and gen is not None and stored != gen
+
+
+def refuse_other(dev: Device, gen: object, mac: object, known_mac: object = None) -> None:
+    """Raise OtherDeviceError (ANOTHER_SHELLY) if another device answers at the address of
+    the listed device dev (see answers_other); called before anything else is sent to it."""
+    if answers_other(dev, gen, mac, known_mac):
+        raise OtherDeviceError(ANOTHER_SHELLY)
 
 
 def fingerprint(sha256_hex: str) -> str:
@@ -494,9 +520,9 @@ FIRST_START_BLOCK = "Not before the first-start question is answered: import a f
 def severity_of(err: BaseException) -> str:
     """Log severity of a device error: authentication errors, a device that requires
     HTTPS, a certificate that needs a review, a pinned device that no longer answers over
-    HTTPS (all stay until the user acts) and internal errors are errors; unreachable
-    devices, timeouts and temporary/missing data warnings."""
-    if isinstance(err, (AuthError, HttpsRequiredError, HttpsGoneError, *CERTIFICATE_ERRORS)):
+    HTTPS, another Shelly at the address (all stay until the user acts) and internal errors
+    are errors; unreachable devices, timeouts and temporary/missing data warnings."""
+    if isinstance(err, (AuthError, HttpsRequiredError, HttpsGoneError, OtherDeviceError, *CERTIFICATE_ERRORS)):
         return "error"
     if not isinstance(err, (TimeoutError, ShellyError, aiohttp.ClientError, OSError)):
         return "error"
@@ -825,8 +851,10 @@ class ManagerCore:
         # dialogs of the UI (memory only, see manager_backups)
         self.backup_job: dict[str, Any] | None = None
         self.restore_job: dict[str, Any] | None = None
-        # Keys of the device backups of the last run that are not stored: memory only, handed
-        # out once (Backups.take_run_keys); the key of a running restore of a device backup
+        # Keys of the device backups of the last run that are not stored: memory only, kept
+        # until the result dialog confirms them as saved (Backups.take_run_keys can fetch them
+        # again until then, clear_backup_run with keys_saved drops them; gone after a restart
+        # of the app); the key of a running restore of a device backup
         self._run_keys: list[dict[str, str]] = []
         self._restore_key: str | None = None
         # Setting a default configuration (one device at a time) for its dialog: device, step,
@@ -944,7 +972,10 @@ class ManagerCore:
         file is missing (the app was stopped between the two renames of save).
         Without any readable state the app starts with an empty device list and an
         empty store registry; the firmware files are read again from the disk at the
-        start (see FirmwareStore.adopt_files) – no file is ever removed for that."""
+        start (see FirmwareStore.adopt_files) – no file is ever removed for that.
+        A stored device address (origin) that is not an IP address inside the private
+        networks (shelly_net.lan_origin) is dropped with a warning: nothing is sent to it,
+        the next check takes the address of the device registry."""
         state_file = data_paths.STATE_FILE
         backup = state_file.with_suffix(".bak")
         try:
@@ -971,6 +1002,11 @@ class ManagerCore:
             if "planned" in dev and not timetable.check_plan(dev["planned"]):
                 log.warning("%s: damaged scheduled installation dropped", plain(dev.get("name"), 64))
                 dev.pop("planned")
+            if "origin" in dev and not lan_origin(dev["origin"]):
+                # Only an address inside the private networks is ever contacted; the next
+                # check takes the address of the device registry again
+                log.warning("%s: stored address outside the local network dropped", plain(dev.get("name"), 64))
+                dev.pop("origin")
             self._check_certificates(dev)
 
     @staticmethod
@@ -1070,8 +1106,9 @@ class ManagerCore:
     @staticmethod
     def _read_state(path: Path) -> dict[str, Any]:
         """Content of a state file; ValueError if it is not a usable state (so a
-        damaged file is never taken for an empty device list or store registry)."""
-        data = json.loads(path.read_text())
+        damaged file is never taken for an empty device list or store registry), also for
+        JSON nested too deeply. Numbers that are not finite are read as None (parse_json)."""
+        data = parse_json(path.read_text(), finite=True)
         if not isinstance(data, dict):
             raise ValueError("state is not an object")
         for key in ("devices", "firmware"):
@@ -1087,7 +1124,8 @@ class ManagerCore:
             for dev in self.devices.values():
                 if isinstance(dev, dict):
                     dev.pop("host_name", None)
-        self.last_scan = data.get("last_scan")
+        last_scan = data.get("last_scan")
+        self.last_scan = int(last_scan) if usable_time(last_scan) else None
         self.firmware = data.get("firmware") or {}
         self.schedule = data["schedule"] if isinstance(data.get("schedule"), dict) else {}
         self.schedules = self._stored_schedules(data.get("schedules"))
@@ -1529,8 +1567,10 @@ class ManagerCore:
         """Why installations are blocked by download_base_url, else None.
 
         "missing": not set (optional option without default). "not_private": an IP address
-        outside the private networks, saved before the option refused it. "invalid": not a
-        usable address (odd characters, bad host name). Both can only be corrected."""
+        outside the private networks, saved before the option refused it. "invalid": any other
+        part of the rule of a save (app_options.download_base_problem: odd characters, bad host
+        name, another scheme, an invalid port, user name or password, query or fragment). Both
+        can only be corrected."""
         if not self.download_base:
             return "missing"
         problem = app_options.download_base_problem(self.download_base)

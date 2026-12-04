@@ -13,7 +13,7 @@ import manager_core
 import pytest
 import shelly
 import shelly_cloud
-from conftest import A, B, C, vendor_content
+from conftest import A, B, C, mac_of, vendor_content
 from helpers import make_manager, store
 from shelly import ShellyError
 
@@ -261,7 +261,7 @@ def gen1_net(net, monkeypatch, types):
     async def device_info(_session, origin, auth_for=None, on_identity=None):
         device_id = net.by_origin(origin)
         return {"auth_enabled": False, "gen": 1, "shelly_id": None, "type": types[device_id], "model": types[device_id],
-                "mac": "AABBCC" + device_id[-1].upper(), "version": "20230101-000000/v1.13.0-g0000000",
+                "mac": mac_of(device_id), "version": "20230101-000000/v1.13.0-g0000000",
                 "build": "20230101-000000/v1.13.0-g0000000"}
 
     async def fetch_gen1_offers(_session, _pins=None):
@@ -394,7 +394,8 @@ def fake_cloud(monkeypatch, pages):
             Request.headers_seen.append(headers)
             status, headers, body = pages[url]
             self.resp = type("Resp", (), {
-                "status": status, "headers": headers, "charset": None, "content": _FakeBody(body),
+                "status": status, "headers": headers, "content": _FakeBody(body),
+                "charset": headers.get("Content-Type", "").partition("charset=")[2] or None,
                 "raise_for_status": lambda _self: None if status < 400 else (_ for _ in ()).throw(ValueError(status)),
             })()
 
@@ -422,6 +423,25 @@ async def test_cloud_json_and_text_share_redirect_and_limit_checks(monkeypatch):
         await shelly_cloud.fetch_cloud_text(None, "https://shelly-api-docs.shelly.cloud/x", None, 1024)
     with pytest.raises(shelly.ShellyError, match="larger"):
         await shelly_cloud.fetch_cloud_text(None, "https://shelly-api-docs.shelly.cloud/big", None, 1024)
+
+
+async def test_text_pages_are_read_as_utf8_in_a_worker_thread(monkeypatch):
+    """Manufacturer pages (changelog): the body is decoded as UTF-8 whatever character set
+    the server names (some decoders take quadratic time), in a worker thread."""
+    body = "Grüße – ü".encode()
+    fake_cloud(monkeypatch, {
+        "https://shelly-api-docs.shelly.cloud/p": (200, {"Content-Type": "text/html; charset=punycode"}, body),
+    })
+    threaded = []
+    real_to_thread = shelly_cloud.asyncio.to_thread
+
+    async def to_thread(func, *args):
+        threaded.append(args)
+        return await real_to_thread(func, *args)
+
+    monkeypatch.setattr(shelly_cloud.asyncio, "to_thread", to_thread)
+    assert await shelly_cloud.fetch_cloud_text(None, "https://shelly-api-docs.shelly.cloud/p", None, 1024) == "Grüße – ü"
+    assert threaded == [("utf-8", "replace")]
 
 
 async def test_offer_with_invalid_step_count_is_a_readable_error(monkeypatch):

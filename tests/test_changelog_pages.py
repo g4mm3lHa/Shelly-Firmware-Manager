@@ -2,7 +2,10 @@
 official Shelly API documentation (Gen1 table below h2#changelog, Gen2+ headings
 and lists) and the marks of the entries."""
 
+import time
+
 import changelog
+import pytest
 
 GEN1_PAGE = """
 <h2 id="intro">Introduction</h2>
@@ -74,3 +77,28 @@ def test_gen2_page():
     marks = [(e["security"], e["this_model"]) for e in changelog.marked("1.5.0", stable, "Plus 1PM")["entries"]]
     assert marks == [(False, True), (True, False), (True, False)]
     assert stable["entries"][2]["text"] == "Hardened RPC"
+
+
+MIB = 1024 * 1024
+
+
+@pytest.mark.parametrize("pattern", ["<script>", "<style ", "<SCRIPT>x</scrip", "<style>x</style>"])
+@pytest.mark.parametrize("gen", [1, 2])
+def test_script_and_style_patterns_parse_in_linear_time(pattern, gen):
+    """Changelog pages: 1 MiB of unclosed or repeated script and style tags is parsed in
+    well under a second (the parser skips their content itself; no pattern search over the
+    rest of the page per tag)."""
+    page = "<h1>Changelog</h1><h2 id=\"changelog\">x</h2>" + pattern * (MIB // len(pattern))
+    started = time.monotonic()
+    assert changelog.parse(gen, page) == {}
+    assert time.monotonic() - started < 1
+
+
+def test_tags_inside_script_are_no_entries():
+    """Changelog pages: a list item or heading written inside a script (also in capitals) is
+    no changelog text; the entries after the script are read."""
+    page = ("<h1>Changelog</h1><SCRIPT>var x = '<h2>[9.9.9]</h2><ul><li>fake</li></ul>';</SCRIPT>"
+            "<h2>[1.5.0] 2026-10-01</h2><h3>Fixed</h3><ul><li>real<style>li{}</style></li></ul>")
+    assert changelog.parse(2, page) == {
+        "1.5.0": {"date": "2026-10-01", "entries": [{"category": "Fixed", "text": "real", "models": []}]},
+    }

@@ -12,6 +12,7 @@ import zipfile
 import backup_store
 import data_paths
 import manager_core
+import manager_store
 import manager_transfer
 import pytest
 import store_transfer
@@ -335,6 +336,42 @@ async def test_no_zip_export_or_foreign_zip(mgr, net):
     token = await stage(mgr, buf.getvalue())
     with pytest.raises(TransferError, match="manifest.json missing"):
         await mgr.check_import(token, "AAAA")
+
+
+def damaged_deflate(members, damaged):
+    """A ZIP of members (name -> bytes, deflated) whose entry `damaged` holds a broken
+    deflate stream of its stored size (an invalid block type)."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, content in members.items():
+            archive.writestr(name, content)
+    data = bytearray(buf.getvalue())
+    with zipfile.ZipFile(io.BytesIO(bytes(data))) as archive:
+        info = archive.getinfo(damaged)
+    start = info.header_offset + 30 + len(info.filename.encode())
+    start += int.from_bytes(data[info.header_offset + 28 : info.header_offset + 30], "little")
+    data[start : start + info.compress_size] = b"\xff" * info.compress_size
+    return bytes(data)
+
+
+def test_damaged_deflate_stream_is_a_transfer_error(tmp_path):
+    """Import of an export (store and backups): a broken deflate stream in the manifest or in
+    a file is refused with a message (no error of the server); the type hints of an upload
+    are simply left empty."""
+    content = b"x" * 5000
+    entry = {"path": "Backups/file.sfmb", "size": len(content), "sha256": hashlib.sha256(content).hexdigest()}
+    path = tmp_path / "damaged.zip"
+    path.write_bytes(damaged_deflate({"manifest.json": b"{}", entry["path"]: content}, entry["path"]))
+    with pytest.raises(TransferError, match="changed since the check"):
+        store_transfer.read_backup(path, "", entry)
+    with pytest.raises(TransferError, match="changed since the check"):
+        store_transfer.extract_entry(path, "", entry, tmp_path / "out.bin")
+    assert not (tmp_path / "out.bin").exists()
+    manifest = json.dumps({"format": store_transfer.FORMAT, "name": "Plus1", "version": "1.4.0"}).encode() * 50
+    path.write_bytes(damaged_deflate({"manifest.json": manifest}, "manifest.json"))
+    with pytest.raises(TransferError, match="no readable firmware store export .error"):
+        store_transfer.read_export(path, "AAAA")
+    assert manager_store.FirmwareStore._read_manifest(path) == {"type": None, "version": None}
 
 
 async def test_import_refused_during_a_check(mgr, net, monkeypatch):

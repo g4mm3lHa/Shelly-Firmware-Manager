@@ -70,14 +70,16 @@ from manager_core import (
     BLOCK_STORE_IMPORT,
     BLOCKER_TEXTS,
     PENDING,
+    STATUS_ERROR,
     STATUS_INSTALLING,
     STATUS_SKIPPED,
     Device,
     markdown_text,
+    needs_review,
     unexpected_text,
 )
 from manager_installs import Installs
-from shelly import AUTO, UNSUPPORTED, ShellyError, error_text, plain
+from shelly import ANOTHER_SHELLY, AUTO, UNSUPPORTED, ShellyError, error_text, plain, usable_time
 
 log = logging.getLogger("sfm.manager")
 
@@ -95,12 +97,22 @@ PLAN_WAIT_TEXTS = {
     BLOCK_RESTARTING: "the device was restarting",
 }
 NOTIFY_TITLE_PLAN = "Shelly firmware: scheduled installation"
+# Why a scheduled installation does not start while the last check found another Shelly at the
+# device's address: a check keeps the plan then (the entry stays as it is), at its time it lapses
+PLAN_OTHER_DEVICE = "another Shelly answers at the device's address"
 SCHEDULE_USER = "Schedule"  # user of a run started by its time (log)
 
 
+def _other_device(dev: Device) -> bool:
+    """The last check of the device found another Shelly at its address
+    (shelly.OtherDeviceError): its error stays until a check reaches the device again."""
+    return dev.get("status") == STATUS_ERROR and dev.get("message") == ANOTHER_SHELLY
+
+
 def _clock(ts: float | int | None, tz: Any) -> str | None:
-    """Local "YYYY-MM-DD HH:MM" of an epoch, None for none."""
-    return timetable.local_text(ts, tz) if isinstance(ts, (int, float)) and not isinstance(ts, bool) else None
+    """Local "YYYY-MM-DD HH:MM" of an epoch, None for none (or for a time no date can show,
+    see usable_time)."""
+    return timetable.local_text(ts, tz) if usable_time(ts) else None
 
 
 class Schedules(Installs):
@@ -342,16 +354,22 @@ class Schedules(Installs):
 
     def _plan_invalid(self, device_id: str, dev: Device, plan: dict[str, Any]) -> str | None:
         """Why a scheduled installation no longer fits its approval (None: it does):
-        the device runs another version, is ignored or removed from Home Assistant, the
-        file is now offered without the confirmation of the update server (store
-        fallback – kept only by a plan approved with the risk acknowledgment) or the
-        approved file is no longer provided."""
+        the device runs another version, is ignored or removed from Home Assistant, its
+        certificate needs the user's review (needs_review: not trusted yet, changed or
+        HTTPS switched off – "Install now" is refused then as well), another Shelly answers
+        at its address (PLAN_OTHER_DEVICE, see _review_plans), the file is now offered
+        without the confirmation of the update server (store fallback – kept only by a plan
+        approved with the risk acknowledgment) or the approved file is no longer provided."""
         if dev.get("version") != plan.get("version"):
             return f"the device runs {plain(dev.get('version'), 64) or 'another version'} now"
         if dev.get("removed"):
             return "the device was removed from Home Assistant"
         if dev.get("ignored"):
             return "the device is ignored"
+        if needs_review(dev):
+            return "the certificate of the Shelly needs your review"
+        if _other_device(dev):
+            return PLAN_OTHER_DEVICE
         if dev.get("store_fallback") and not plan.get("fallback_ack"):
             return "the update server could not confirm the file"
         if not self.approval_matches(device_id, str(plan.get("sha256"))):
@@ -465,13 +483,15 @@ class Schedules(Installs):
     def _review_plans(self) -> None:
         """After a check: a plan that no longer fits its approval (see _plan_invalid)
         lapses at once (logged and notified; notified at its time would be too late
-        to act on)."""
+        to act on). Exception: another Shelly at the device's address (PLAN_OTHER_DEVICE)
+        leaves the entry with its plan as it is; a check that reaches the device again
+        before the time lets it run, otherwise it lapses at its time."""
         for device_id, dev in self.devices.items():
             plan = dev.get("planned")
             if not plan:
                 continue
             reason = self._plan_invalid(device_id, dev, plan)
-            if reason:
+            if reason and reason != PLAN_OTHER_DEVICE:
                 dev.pop("planned")
                 self._spawn(self._plan_lapsed(device_id, dev, plan, reason))
                 self.timetable_changed.set()

@@ -72,6 +72,8 @@ const backupParts = p => !p ? "" : p.actions != null ? `settings, ${plural(p.act
 const backupReason = e => (BACKUP_REASONS[e.reason] || e.reason || "") + (e.note ? (e.reason === "schedule" ? ` “${e.note}”` : ` ${e.note}`) : "");
 /** The device a backup was made on when it was restored to another device (" made on Hall"), else "". */
 const fromDevice = e => e.backup_device ? ` made on ${e.backup_device}` : "";
+// Restore of a device backup that is not confirmed (outcome of the entry; English like the whole log)
+const NATIVE_OUTCOMES = {unconfirmed: "restored, not confirmed", not_sent: "not restored – the command did not reach the device"};
 /** Main line of a backup entry. */
 function backupLine(e) {
   const of = `backup of ${fmt(e.backup_at)}`;
@@ -82,7 +84,7 @@ function backupLine(e) {
     case "pruned": return `${e.device}: ${of} removed – more than ${e.keep} stored`;
     case "deleted": return `${e.device}: ${of} deleted`;
     case "restored": return e.type === "native"
-      ? `${e.device}: device ${of}${fromDevice(e)} restored${e.other_device ? " · another device of the same model" : ""}`
+      ? `${e.device}: device ${of}${fromDevice(e)} ${NATIVE_OUTCOMES[e.outcome] || "restored"}${e.other_device ? " · another device of the same model" : ""}`
       : `${e.device}: ${of} restored · ${(e.restored || []).join(", ")} · ${plural(e.changes ?? 0, "change")}` +
       (e.not_applied ? ` · ${e.not_applied} not applied` : "");
     case "key_shown": return `${e.device}: key of the device ${of} shown`;

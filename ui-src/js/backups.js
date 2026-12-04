@@ -13,6 +13,7 @@ import {
 import {blockerText} from "./devices.js";
 import {render} from "./main.js";
 import {areaChoice} from "./overview.js";
+import {serverText} from "./server-texts.js";
 
 // ---------------------------------------------------------------- Texts and small parts
 // Reason of a backup: [label, tag class]; the automatic ones before a change are coloured
@@ -186,15 +187,17 @@ function totalsText(totals) {
   return `${counts} · ${fmtSize(totals.size)}`;
 }
 /** Bar above the cards while a job runs or its result was not looked at yet (the
- *  dialog was closed or the page loaded anew): what it is and "Show". */
+ *  dialog was closed or the page loaded anew): what it is and "Show". Keys of device
+ *  backups that wait to be saved are named, so they are not left behind. */
 function jobNotes(s) {
   const notes = [], job = s.backup_job, restore = s.restore;
   const note = (running, text, open) => {
     const show = el("button", running ? t("Show") : t("Show result")); show.onclick = open;
     notes.push(box("div", "notice bk-job", box("span", null, running ? el("span", null, "spinner") : null, " " + text), box("div", "notice-btns", show)));
   };
-  if (job) note(!job.finished, job.finished ? t("Backup run finished: {done} of {total} devices.", {done: job.done, total: job.total})
-    : t("Backing up … {done} of {total} devices", {done: job.done, total: job.total}), () => openRun());
+  const finished = job && (job.keys ? t("Backup run finished: {done} of {total} devices – the keys of the device backups are not saved yet.",
+    {done: job.done, total: job.total}) : t("Backup run finished: {done} of {total} devices.", {done: job.done, total: job.total}));
+  if (job) note(!job.finished, job.finished ? finished : t("Backing up … {done} of {total} devices", {done: job.done, total: job.total}), () => openRun());
   if (restore) note(!restore.finished, restore.finished ? t("{name}: restoring the backup has finished.", {name: restore.name})
     : t("{name}: a backup is being restored …", {name: restore.name}), () => openRestoreProgress(toTab));
   return notes;
@@ -258,7 +261,8 @@ export async function openDeviceBackups(deviceId) {
 // ---------------------------------------------------------------- Download and import of one backup
 // ---------------------------------------------------------------- Keys of device backups
 // The key of a device backup reaches the page only on request ("Show key", once per click)
-// or once after a run whose keys are not stored; it is never kept by the page.
+// or in the result of a run whose keys are not stored (the server keeps them until the
+// result dialog confirms them as saved); it is never kept by the page.
 const KEY_MASK = "•••• •••• •••• •••• •••• •••• ••••";
 /** Read-only key field with a copy icon. Returns [field, copy icon]. */
 function keyCopy(key, label) {
@@ -433,7 +437,8 @@ function typeChoice(name, several, off = null) {
       : t("If the device does not offer a device backup when it is asked, it gets an app backup without restart instead."),
     t("The device restarts once. The backup is encrypted with a key that only the device creates."),
     keys ? t("The key is stored encrypted in this app; “Show key” in the Backups tab shows it again.")
-      : t("The key is shown once after the backup and not stored. Without it the backup cannot be restored – keep it safe.") + " " + KEYS_SETTING_HINT(),
+      : t("The key is shown after the backup until you confirm that you saved it, and it is not stored. Without it the backup cannot be restored – keep it safe.")
+        + " " + KEYS_SETTING_HINT(),
     several ? (parallel === 1 ? t("Devices are backed up one after the other (Settings → Backups: “Devices backed up at the same time”, now 1).")
       : t("{n} devices are backed up at the same time (Settings → Backups: “Devices backed up at the same time”).", {n: parallel})) : ""]);
   const sync = () => { note.hidden = !native.checked; };
@@ -523,7 +528,7 @@ function runLine(r) {
   }
   const last = r.last ? " " + t("The last backup ({time}) stays.", {time: fmt(r.last)}) : "";
   if (r.result === "asleep") return checkLine("warn", r.device, t("Not stored – battery device asleep.") + last);
-  return checkLine("err", r.device, t("Not stored – {error}.", {error: (r.detail || "–").replace(/\.$/, "")}) + last);
+  return checkLine("err", r.device, t("Not stored – {error}.", {error: serverText(r.detail || "–").replace(/\.$/, "")}) + last);
 }
 // Steps of a device backup as the progress of one device names them
 const NATIVE_STEPS = [["create", t("Creating the backup on the device")], ["restart", t("Restarting the device (the backup is made while it starts)")],
@@ -573,14 +578,26 @@ function openRun(back = toTab) {
   });
 }
 /** Result of a finished run. Device backups whose keys are not stored: the keys are fetched
- *  once and shown with copy icons and "Copy all"; the dialog closes only after "I have saved
- *  the key(s)". */
+ *  and shown with copy icons and "Copy all"; the dialog closes only after "I have saved the
+ *  key(s)" (also Escape and the back gesture keep it open), and only that close lets the
+ *  server forget them. A failed fetch is an error with "Try again" – the keys stay on the
+ *  server and the bar of the tab leads back here; when no keys are waiting any more (409)
+ *  only the server's message and "Close" remain. */
 async function runResult(job, results, list, back) {
   const title = t("Back up now");
-  const close = async () => { await api("api/backups/run/clear", {}).catch(() => {}); await back(); };
+  const close = async saved => { await api("api/backups/run/clear", saved ? {keys_saved: true} : {}).catch(() => {}); await back(); };
   const stored = results.filter(r => r.result === "stored").length, native = results.filter(r => r.kind === "native");
   let keys = [];
-  if (job.keys) { try { keys = (await api("api/backups/run/keys", {})).keys; } catch (e) { keys = []; } }
+  if (job.keys) {
+    try { keys = (await api("api/backups/run/keys", {})).keys; } catch (e) {
+      // No keys waiting (confirmed elsewhere, or the app restarted): nothing to try again
+      if (e.status === 409) { modal(title, [messageBody(e.message, "warning")], [{text: t("Close"), cancel: true, action: back}], "backup"); return; }
+      modal(title, [messageBody(t("The keys of the device backups could not be fetched: {error}", {error: e.message}), "error"),
+        el("p", t("The keys stay in this app until you confirm that you saved them – try again now or later from the Backups tab."), "hint")],
+      [{text: t("Close"), cancel: true, action: back}, {text: t("Try again"), kind: "primary", action: () => runResult(job, results, list, back)}], "backup");
+      return;
+    }
+  }
   const one = job.total === 1 && job.kind === "native";
   let text = job.total === 1 ? t("{n} of 1 device backed up.", {n: stored}) : t("{n} of {total} devices backed up.", {n: stored, total: job.total});
   if (job.kind === "native" && job.total > 1) {
@@ -595,19 +612,20 @@ async function runResult(job, results, list, back) {
     if (native.length && job.keys_stored) {
       content.push(el("p", tn(native.length, "The key of the device backup is stored encrypted in this app; “Show key” in the Backups tab shows it.",
         "The keys of the {n} device backups are stored encrypted in this app; “Show key” in the Backups tab shows them."), "hint"));
-    } else if (native.length) content.push(warnBox([t("The keys of these device backups were shown once already and are not available any more.")]));
-    modal(title, content.filter(Boolean), [{text: t("Close"), cancel: true, action: close}], "backup");
+    }
+    modal(title, content.filter(Boolean), [{text: t("Close"), cancel: true, action: () => close(false)}], "backup");
     return;
   }
   const [saved, savedLabel] = checkbox([el("span", tn(keys.length, "I have saved the key", "I have saved the keys"))], false, "bk-sure");
   content.push(section(one ? t("Key of the backup") : t("Keys of the device backups"), ...keyList(keys, one ? null : k => k.device)),
-    warnBox([tn(keys.length, "This key is shown only now and not stored anywhere. Without it the device backup cannot be restored.",
-      "These keys are shown only now and not stored anywhere. Without its key a device backup cannot be restored."),
+    warnBox([tn(keys.length,
+      "This key stays in this app only until you confirm below that you saved it – it is not stored anywhere and is lost when the app restarts. Without it the device backup cannot be restored.",
+      "These keys stay in this app only until you confirm below that you saved them – they are not stored anywhere and are lost when the app restarts. Without its key a device backup cannot be restored."),
     t("The backups also contain the Wi-Fi passwords of the devices. Keep the keys and the files apart."), KEYS_SETTING_HINT()]), savedLabel);
-  // Close (also the X and Escape) only after the tick: the keys are gone afterwards
-  modal(title, content.filter(Boolean), [{text: t("Close"), cancel: true, action: async () => {
+  // Close (also the X, Escape and the back gesture) only after the tick: the keys are gone afterwards
+  modal(title, content.filter(Boolean), [{text: t("Close"), cancel: true, hold: true, action: async () => {
     if (!saved.checked) { go.disabled = true; saved.focus(); return; }
-    await close();
+    await close(true);
   }}], "backup");
   const go = ackGate(saved);
 }
@@ -856,19 +874,26 @@ function restoreResult(job, s, back) {
   const done = async () => { await api("api/backups/restore/clear", {}).catch(() => {}); await back(); };
   const safety = job.safety ? el("p", t("The state before the restore is stored as backup “Before restore” ({time}).", {time: fmt(job.safety)}), "hint") : null;
   if (job.error || !job.result) {
-    modal(title, [messageBody(`${job.name}: ${job.error || t("The restore ended without a result.")}`, "error"), safety].filter(Boolean), [{text: t("Close"), cancel: true, action: done}], "backup");
+    const error = serverText(job.error) || t("The restore ended without a result.");
+    modal(title, [messageBody(`${job.name}: ${error}`, "error"), safety].filter(Boolean), [{text: t("Close"), cancel: true, action: done}], "backup");
     return;
   }
   const r = job.result, gen = (s.devices.find(x => x.id === job.device) || {}).gen;
   if (r.native) {
-    const lines = [r.confirmed ? checkLine("ok", t("Restart"), t("The device restarted and answers again.")) : checkLine("err", t("Restart"), r.lost || "")];
-    if (!r.same_device) {
+    // Three outcomes: restart seen (confirmed), command sent without a restart seen, command not sent
+    const outcome = r.outcome || (r.confirmed ? "confirmed" : "unconfirmed"), vars = {name: job.name, time: when};
+    const lines = [outcome === "confirmed" ? checkLine("ok", t("Restart"), t("The device restarted and answers again."))
+      : outcome === "not_sent" ? checkLine("err", t("Restore"), t("The restore command did not reach the device."))
+        : r.lost ? checkLine("err", t("Restart"), r.lost) : checkLine("warn", t("Restart"), t("No restart of the device was detected."))];
+    if (!r.same_device && outcome !== "not_sent") {
       lines.push(checkLine("warn", t("Another device of the same model"),
         t("Set up the cloud connection, Bluetooth pairings and Matter again on this device.")));
     }
-    const text = r.confirmed ? t("{name}: device backup of {time} restored.", {name: job.name, time: when})
-      : t("{name}: device backup of {time} written, but the device did not answer again.", {name: job.name, time: when});
-    const tone = r.confirmed ? (r.same_device ? "success" : "warning") : "error";
+    const text = outcome === "confirmed" ? t("{name}: device backup of {time} restored.", vars)
+      : outcome === "not_sent" ? t("{name}: device backup of {time} not restored – the restore command did not reach the device.", vars)
+        : r.lost ? t("{name}: device backup of {time} written, but the device did not answer again.", vars)
+          : t("{name}: device backup of {time} sent, but no restart of the device was detected – check the device.", vars);
+    const tone = outcome === "confirmed" ? (r.same_device ? "success" : "warning") : outcome === "unconfirmed" && !r.lost ? "warning" : "error";
     modal(title, [messageBody(text, tone), section(t("Result"), box("ul", "prechk", ...lines)), safety].filter(Boolean),
       [{text: t("Close"), cancel: true, action: done}], "backup");
     return;

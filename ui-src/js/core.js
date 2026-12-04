@@ -485,10 +485,14 @@ export function keepFocus(root, draw) {
 
 // ---------------------------------------------------------------- Dialog
 // One dialog for everything: title + close, content, buttons bottom right.
-// buttons: [{text, kind: "primary"|"danger"|"", action, cancel}] – a button without
+// buttons: [{text, kind: "primary"|"danger"|"", action, cancel, hold}] – a button without
 // action closes the dialog; actions decide themselves (close or new content). The X and
 // the Escape key run the action of the button marked cancel (e.g. discard a staged file,
-// return to the list), otherwise they close the dialog.
+// return to the list), otherwise they close the dialog. hold on the cancel button: the
+// dialog closes only through closeModal – a close by the browser itself (Escape pressed
+// again and again, the back gesture of a phone) opens it again and runs the cancel action.
+// A closed dialog keeps nothing of its content: one-time passwords, keys and typed
+// passwords leave the page with it.
 // Keyboard and screen readers: the dialog is named by its title; a new dialog starts with
 // the focus on its first control (the close icon; a dialog may then focus a field of its
 // own), a step that removed the focused control puts it there too, so the focus never
@@ -496,6 +500,7 @@ export function keepFocus(root, draw) {
 const dlg = $("dlg");
 let opener = null;   // where the focus was when the dialog opened: {root, mark} (see keepFocus)
 let dismiss = null;  // action of the cancel button of the shown step (X and Escape), null: close
+let held = false;    // the shown step closes only through closeModal (hold of its cancel button)
 /** Open (or replace the content of) the dialog. titleIcon: optional icon name before
  *  the title; its colour comes from the class ti-<name> (style.css). */
 export function modal(title, content, buttons = [{text: t("Close")}], titleIcon) {
@@ -503,7 +508,8 @@ export function modal(title, content, buttons = [{text: t("Close")}], titleIcon)
   head.replaceChildren(el("span", title));
   if (titleIcon) { const i = icon(titleIcon); i.classList.add("ti", "ti-" + titleIcon); head.prepend(i); }
   $("dlg-body").replaceChildren(...content);
-  dismiss = (buttons.find(b => b.cancel) || {}).action || null;
+  const cancel = buttons.find(b => b.cancel) || {};
+  dismiss = cancel.action || null; held = !!cancel.hold;
   $("dlg-btns").replaceChildren(...buttons.map(({text, kind, action}) => {
     const b = el("button", text, kind || "");
     b.onclick = async () => {
@@ -525,7 +531,7 @@ export function modal(title, content, buttons = [{text: t("Close")}], titleIcon)
 // Controls that can take the keyboard focus (the first one in the dialog gets it)
 const CONTROLS = "button:not(:disabled),a[href],input:not(:disabled),select:not(:disabled),textarea:not(:disabled),summary";
 /** Close the dialog and refresh. */
-export function closeModal() { if (dlg.open) dlg.close(); load(); }
+export function closeModal() { held = false; if (dlg.open) dlg.close(); load(); }
 /** True while the dialog is open. */
 export const modalOpen = () => dlg.open;
 /** The page behind an open dialog does not scroll (the dialog's own content does). The
@@ -537,8 +543,12 @@ function lockPage(on) {
 }
 // Every way of closing ends the lock: a button, the X and the Escape key. The browser
 // returns the focus to the node that had it; if the list was redrawn meanwhile, the node
-// in its place gets it.
+// in its place gets it. A step that holds the dialog opens again instead; a dialog that
+// stays closed is emptied (no password or key stays in the page).
 dlg.addEventListener("close", () => {
+  if (dlg.open) return;
+  if (held) { dlg.showModal(); dismissDialog(); return; }
+  $("dlg-body").replaceChildren(); $("dlg-btns").replaceChildren(); dismiss = null;
   lockPage(false);
   const from = opener; opener = null;
   if (!from || (document.activeElement && document.activeElement !== document.body)) return;

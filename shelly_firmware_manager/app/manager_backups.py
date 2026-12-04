@@ -24,8 +24,9 @@ backup without a restart instead. While the device makes its backup it counts as
 restarting (no check, installation or change meanwhile); BACKUP_PARALLEL devices are
 read at the same time, the option "Devices backed up at the same time" limits the device
 backups. The key is either stored (option "Store keys of device backups", encrypted,
-credentials.BackupKeys; shown on request) or handed out once after a run of "Back up now"
-(take_run_keys) and kept nowhere; it never enters the state, the log or another answer.
+credentials.BackupKeys; shown on request) or handed out after a run of "Back up now"
+(take_run_keys) and kept in memory only until its result dialog confirms the keys as saved
+(clear_backup_run); it never enters the state, the log, the disk or another answer.
 Restoring a device backup (also to another device of the same model): app backup
 "Before restore", upload, Sys.RestoreBackup with the key – the device erases its file
 system and restarts.
@@ -60,17 +61,27 @@ from manager_core import (
     STATUS_ERROR,
     STATUS_INSTALLING,
     Device,
+    answers_other,
     needs_review,
+    refuse_other,
     severity_of,
     unexpected_text,
     unreachable,
 )
 from manager_devices import DeviceSettings
-from shelly import AuthBlockedError, AuthError, ShellyError, clip, error_text
+from shelly import ANOTHER_SHELLY, AuthBlockedError, AuthError, OtherDeviceError, ShellyError, clip, error_text
 
 log = logging.getLogger("sfm.manager")
 
 BACKUP_PARALLEL = 4  # devices read at the same time by "Back up now" and by a schedule run
+
+# Longest time one device may take in a run of "Back up now" or a schedule (its waits for a
+# free slot not counted): far above a device backup (restart, up to 2 minutes of waiting,
+# download) and the reading of a slow device, so that one device cannot hold a run
+DEVICE_RUN_S = 600
+
+# A device of a run that did not finish within DEVICE_RUN_S (result of the run, log)
+DEVICE_RUN_SLOW = "The device did not finish within 10 minutes – nothing was stored"
 
 DOWNLOAD_TTL_S = 600  # a prepared download must be fetched within 10 min
 
@@ -113,11 +124,19 @@ STEP_STORE = "store"
 
 # A schedule of device backups while the keys are not stored (it is paused, see Schedules)
 NO_KEYS_TEXT = "No device backup without stored keys"
+# Refusal of fetching the keys of a run when no run is kept (confirmed as saved already, or the app restarted)
+NO_KEYS_WAITING = "No keys are waiting – they were already confirmed as saved, or the app was restarted"
 
 # The key of a device backup could not be stored: the backup is discarded (it could not be restored)
 PASSWORD_RUNNING = "A password action is running on this Shelly – please try again afterwards"  # noqa: S105
 
 KEY_NOT_STORED = "The key of the device backup could not be stored – the backup was discarded"
+
+# Keys of device backups of the last run that the result dialog has not shown with the tick
+# "I have saved the key(s)" yet: no new run starts and nothing else discards them
+KEYS_WAITING = (
+    "The keys of the last device backups are not saved yet – open the result of the run (Backups tab) and save them"
+)
 
 REMOVED_TEXT = "Removed from Home Assistant – not backed up any more"
 # Refusals of the target device of a restore (dialog, API): a device backup goes to its own device or to another
@@ -139,6 +158,27 @@ DEFAULT_CONFIG_BUSY = "A default configuration is being changed – please try a
 DEFAULT_CONFIG_UNKNOWN = "The status of the default configuration is not known yet – check first"
 
 WRONG_FILE_PASSWORD = "Wrong password, or the file was changed since the download"  # noqa: S105 – a message
+
+# The file of a backup names another backup, device, model or kind than its list entry (restore)
+SEALED_MISMATCH = "The backup file does not match its entry in the list – nothing was restored"
+
+# A device backup whose archive or target device does not name its model (restore)
+MODEL_UNKNOWN = "The model of the device backup or of the device is not known – nothing was restored"
+
+# A device backup whose archive names another model or app than the target device (restore)
+OTHER_MODEL = "The device backup belongs to another model ({model}) – nothing was restored"
+
+# Fields of a backup the list entry and the sealed meta data of its file must agree on (restore)
+SEALED_FIELDS = ("id", "mac", "gen", "model", "kind")
+
+# A restore the app stopped before its result (log entry; the device may be partly written)
+RESTORE_STOPPED = "The app stopped during the restore – check the device"
+
+# Another Shelly answers at the address of the device to back up: nothing is read from it
+OTHER_SHELLY_NOT_STORED = f"{ANOTHER_SHELLY} – no backup was stored"
+
+# A backup whose content is nested too deeply to be compared (preview of a restore)
+TOO_DEEP = "The backup cannot be compared: its content is nested too deeply"
 
 ENTRY_VIEW = ("id", "at", "reason", "kind", "note", "fw", "size", "parts", "kept", "imported")
 
@@ -164,16 +204,20 @@ class _UnexpectedAnswer(ShellyError):
     an error in the log, not a warning."""
 
 
+class _TooSlow(ShellyError):
+    """A device of a run did not finish within DEVICE_RUN_S: an error in the log."""
+
+
 class _NotChecked(ShellyError):
     """The device of a run has no address or generation yet: no check succeeded."""
 
 
 def _failure_severity(err: BaseException, dev: Device) -> str:
-    """Log severity of a backup that was not stored: an unexpected answer is an
-    error; a device that did not answer is an error, a battery device a warning (it
+    """Log severity of a backup that was not stored: an unexpected answer and a
+    device that took too long are an error; a device that did not answer is an error, a battery device a warning (it
     sleeps); a device never checked successfully keeps the rating of its last check
     (error only if that check rated it an error); anything else as severity_of."""
-    if isinstance(err, _UnexpectedAnswer):
+    if isinstance(err, (_UnexpectedAnswer, _TooSlow)):
         return "error"
     if unreachable(err):
         return "warning" if dev.get("battery") is True else "error"
@@ -201,14 +245,21 @@ class Backups(DeviceSettings):
 
     async def _identity(self, device_id: str, dev: Device) -> tuple[dict[str, Any], str]:
         """(device_info, MAC address) of the device to back up. Refused if another Shelly
-        answers at the address of the device (MAC address other than the known one)."""
-        info = await shelly.device_info(self.session, dev["origin"], self._auth_for(device_id))
-        mac = normalize_mac(info.get("mac"))
-        if mac is None:
-            raise ShellyError("The device reported no MAC address")
-        known = normalize_mac(dev.get("mac"))
-        if known is not None and mac != known:
-            raise ShellyError("Another device answers at the address – no backup was stored")
+        answers at the address of the device (another MAC address than the known one – of
+        the device registry noted at the last check, else the stored one –, or another
+        generation, see refuse_other), already at its /shelly answer, before any
+        credentials are sent."""
+        try:
+            auth_for = self._auth_for(device_id)
+            info = await shelly.device_info(
+                self.session, dev["origin"], auth_for, lambda gen, _id, mac: refuse_other(dev, gen, mac)
+            )
+            mac = normalize_mac(info.get("mac"))
+            if mac is None:
+                raise ShellyError("The device reported no MAC address")
+            refuse_other(dev, info.get("gen"), mac)
+        except OtherDeviceError:
+            raise OtherDeviceError(OTHER_SHELLY_NOT_STORED) from None
         self._pin_accepted(dev)
         return info, mac
 
@@ -287,8 +338,11 @@ class Backups(DeviceSettings):
 
     def _prune(self, entry: dict[str, Any], name: object, spare: str | None) -> None:
         """The retention after a new backup of a device (one counter for app and device
-        backups); the stored keys of removed device backups go with them."""
-        removed = self.backups.prune(entry["mac"], self.backup_keep, spare)
+        backups); the stored keys of removed device backups go with them. The new backup
+        itself is never removed, also when it is not the newest by its time (a clock that
+        went back, an imported backup dated ahead), and neither is the one with the ID spare."""
+        spared = {entry["id"], spare} if spare else {entry["id"]}
+        removed = self.backups.prune(entry["mac"], self.backup_keep, spared)
         for old in removed:
             log.info("%s: oldest backup removed (more than %d stored)", name, self.backup_keep)
             self.events.add(
@@ -377,8 +431,9 @@ class Backups(DeviceSettings):
         of the kind "native"; the device counts as restarting meanwhile. With the option
         "Store keys of device backups" the key is stored (if that fails the backup is
         discarded: it could never be restored) and None is returned, else the key itself –
-        to be shown once, never stored or logged. Failures are noted and logged like those
-        of an app backup (see _backup) and raised; then the retention applies. keys_required
+        kept in memory until the result dialog confirms it as saved, never stored or logged.
+        Failures are noted and logged like those of an app backup (see _backup) and raised;
+        then the retention applies. keys_required
         (schedule): a backup whose key can no longer be stored (option switched off while the
         device worked) is not stored, its key is never returned. The caller
         checks _native_guard just before, with no await in between."""
@@ -587,6 +642,23 @@ class Backups(DeviceSettings):
         self.save()
         return True
 
+    @contextlib.asynccontextmanager
+    async def _run_limit(self, dev: Device, reason: str, note: str | None, user: str) -> AsyncIterator[None]:
+        """The time limit of one device of a run (DEVICE_RUN_S): a device that has not
+        finished by then is stopped, noted as failed (DEVICE_RUN_SLOW) and raised as
+        ShellyError, so it ends "not stored" while the other devices go on. Any other
+        TimeoutError (a request to the device) is raised unchanged."""
+        limit = asyncio.timeout(DEVICE_RUN_S)
+        try:
+            async with limit:
+                yield
+        except TimeoutError:
+            if not limit.expired():
+                raise
+            err = _TooSlow(DEVICE_RUN_SLOW)
+            self._backup_failed(dev, reason, note, user, err, DEVICE_RUN_SLOW, "error", False)
+            raise err from None
+
     async def _backup_result(
         self,
         device_id: str,
@@ -605,7 +677,8 @@ class Backups(DeviceSettings):
         result: dict[str, Any] = {"id": device_id, "device": str(dev.get("name") or "?"), "severity": "success"}
         try:
             self._run_guard(device_id, dev)
-            entry = await self._backup(device_id, dev, reason, note, user, only_changed, log_entry)
+            async with self._run_limit(dev, reason, note, user):
+                entry = await self._backup(device_id, dev, reason, note, user, only_changed, log_entry)
             if entry is None:
                 result["result"] = RESULT_UNCHANGED
             else:
@@ -662,7 +735,8 @@ class Backups(DeviceSettings):
         fallback_to: Callable[[str], None] | None = None,
     ) -> tuple[dict[str, Any], str | None]:
         """A device backup of one device of a run ("Back up now", schedule), which never
-        fails as a whole: (result as _backup_result plus "kind", key to show once or None).
+        fails as a whole: (result as _backup_result plus "kind", the key that the run keeps until
+        its result dialog confirms it as saved, or None).
         Whether the device can do one is asked anew (one of BACKUP_PARALLEL reads at a time);
         a device that cannot gets an app backup without a restart (result "fallback" with
         FALLBACK_*, severity warning – always stored, never skipped as unchanged); fallback_to
@@ -687,7 +761,7 @@ class Backups(DeviceSettings):
             if fallback is not None:
                 if fallback_to is not None:
                     fallback_to(fallback)
-                async with slots:
+                async with slots, self._run_limit(dev, reason, note, user):
                     self._run_guard(device_id, dev)  # again: the device may have waited for its turn
                     entry = await self._backup(device_id, dev, reason, note, user, log_entry=False)
                 result.update(
@@ -699,9 +773,10 @@ class Backups(DeviceSettings):
                 self._native_guard(device_id, dev)  # again, right before the restart: it may have waited long
                 if keys_required and not self.keys_stored:
                     raise ShellyError(NO_KEYS_TEXT)
-                entry, key = await self._native_backup(
-                    device_id, dev, reason, note, user, False, step or (lambda _name: None), keys_required
-                )
+                async with self._run_limit(dev, reason, note, user):
+                    entry, key = await self._native_backup(
+                        device_id, dev, reason, note, user, False, step or (lambda _name: None), keys_required
+                    )
             result.update(result=RESULT_STORED, kind=backup_store.KIND_NATIVE, size=entry["size"])
         except (TimeoutError, ShellyError, aiohttp.ClientError, OSError, KeyError, ValueError) as err:
             self._failed_result(result, err, dev)
@@ -746,6 +821,8 @@ class Backups(DeviceSettings):
         code = self.backup_run_blocker()
         if code:
             raise ShellyError(self.block_text(code))
+        if self._run_keys:
+            raise ShellyError(KEYS_WAITING)
         if devices == "all":
             ids = [i for i, d in self.devices.items() if not d.get("removed")]
         elif (
@@ -761,7 +838,8 @@ class Backups(DeviceSettings):
             raise ShellyError("No device to back up")
         # steps: device ID -> running step of its device backup (progress of the dialog);
         # fallbacks: device ID -> FALLBACK_* of a device that gets an app backup instead (it has
-        # no steps); keys: number of keys waiting to be shown once (take_run_keys), never the keys
+        # no steps); keys: number of keys waiting until the result dialog confirms them as saved
+        # (take_run_keys, clear_backup_run), never the keys
         self.backup_job = {
             "total": len(ids), "done": 0, "finished": False, "results": [], "kind": kind, "steps": {}, "fallbacks": {},
             "keys": 0,
@@ -865,23 +943,31 @@ class Backups(DeviceSettings):
         )
         log.info("Backup run of %d device(s) by %s: %s", chosen, user, text)
 
-    def clear_backup_run(self) -> None:
-        """The dialog showed the result of the finished run: forget it (and any key that
-        was not taken)."""
-        if self.backup_job is not None and self.backup_job["finished"]:
-            self.backup_job = None
-            self._run_keys = []
+    def clear_backup_run(self, keys_saved: object = False) -> None:
+        """The dialog showed the result of the finished run: forget it. While keys of its
+        device backups wait (take_run_keys), only the result dialog forgets them, with the
+        tick "I have saved the key(s)" (keys_saved True); without it the run and its keys
+        stay (ShellyError KEYS_WAITING), so no other way loses them."""
+        if self.backup_job is None or not self.backup_job["finished"]:
+            return
+        if self._run_keys and keys_saved is not True:
+            raise ShellyError(KEYS_WAITING)
+        self.backup_job = None
+        self._run_keys = []
 
     def take_run_keys(self) -> list[dict[str, str]]:
         """The keys of the device backups of the finished run whose keys are not stored:
-        [{"id", "device", "key"}], handed out once (the dialog shows them until "I have
-        saved the key(s)"); they are kept nowhere afterwards."""
+        [{"id", "device", "key"}]. They stay in memory only – never on disk, in the state or
+        the log, gone with a restart of the app – and can be fetched again (a failed request,
+        a reload of the page) until the result dialog confirms them as saved (clear_backup_run).
+        Without a run (confirmed already, e.g. in another tab, or the app restarted):
+        NO_KEYS_WAITING."""
         job = self.backup_job
-        if job is None or not job["finished"]:
+        if job is None:
+            raise ShellyError(NO_KEYS_WAITING)  # e.g. confirmed in another browser tab meanwhile
+        if not job["finished"]:
             raise ShellyError("The backup run has not finished yet")
-        keys, self._run_keys = self._run_keys, []
-        job["keys"] = 0
-        return keys
+        return list(self._run_keys)
 
     # --------------------------------------------------------------------------------------------- Views
 
@@ -1517,7 +1603,10 @@ class Backups(DeviceSettings):
         except (TimeoutError, aiohttp.ClientError, OSError, KeyError) as err:
             answer.update(reachable=False, error=_failure_text(err))
             return answer
-        diff = shelly_backup.compare(entry["gen"], data, current)
+        try:
+            diff = shelly_backup.compare(entry["gen"], data, current)
+        except RecursionError:
+            raise ShellyError(TOO_DEEP) from None
         order = shelly_backup.GEN2_PARTS if entry["gen"] >= 2 else shelly_backup.GEN1_PARTS
         answer["fw_differs"] = bool(entry.get("fw")) and entry["fw"] != info.get("version")
         stored, now = data.get("protected"), info.get("auth_enabled")
@@ -1528,6 +1617,15 @@ class Backups(DeviceSettings):
             for part in order
         ]
         return answer
+
+    @staticmethod
+    def _sealed_match(entry: dict[str, Any], meta: dict[str, Any]) -> None:
+        """The file of a backup holds the backup its list entry names: the sealed meta data
+        agree with the entry in SEALED_FIELDS (a restore checks the device against the entry);
+        ShellyError SEALED_MISMATCH otherwise."""
+        sealed = backup_store.clean_meta(meta)
+        if any(sealed.get(field) != entry.get(field) for field in SEALED_FIELDS):
+            raise ShellyError(SEALED_MISMATCH)
 
     @staticmethod
     def _same_model(entry: dict[str, Any], info: dict[str, Any]) -> bool:
@@ -1541,9 +1639,9 @@ class Backups(DeviceSettings):
     @staticmethod
     def _answers_other(dev: Device, info: dict[str, Any]) -> bool:
         """True if the device that answers at the address of a listed device (device_info) is
-        not that device: its MAC address differs from the known one (unknown: never)."""
-        known = normalize_mac(dev.get("mac"))
-        return known is not None and normalize_mac(info.get("mac")) != known
+        not that device: another MAC address than the known one (unknown: never) or another
+        generation (see answers_other)."""
+        return answers_other(dev, info.get("gen"), info.get("mac"))
 
     async def _preview_native(self, entry: dict[str, Any], target: object) -> dict[str, Any]:
         """Step 1 of restoring a device backup to the target device (None: its own listed
@@ -1706,7 +1804,8 @@ class Backups(DeviceSettings):
             if self._other_device(entry, info.get("mac"), info.get("model")) or int(info["gen"]) != entry["gen"]:
                 raise ShellyError("Another device answers at the address – nothing was restored")
             self._pin_accepted(dev)
-            _meta, data = self.backups.load(job["backup"])
+            meta, data = self.backups.load(job["backup"])
+            self._sealed_match(entry, meta)
             try:
                 safety = await self._backup(device_id, dev, "restore", user=user, spare=job["backup"])
             except (TimeoutError, ShellyError, aiohttp.ClientError, OSError, KeyError, ValueError) as err:
@@ -1720,6 +1819,11 @@ class Backups(DeviceSettings):
         except (TimeoutError, ShellyError, aiohttp.ClientError, OSError, KeyError, ValueError) as err:
             await self._note_certificate(dev, err)  # a certificate that needs a review: keep the presented one
             self._restore_failed(dev, entry, job, _failure_text(err))
+        except asyncio.CancelledError:
+            # The app stops: the restore ends here, but not without its log entry
+            if job["result"] is None and job["error"] is None:
+                self._restore_failed(dev, entry, job, RESTORE_STOPPED)
+            raise
         except Exception as err:
             # An error no code path expects must not leave the device "restoring"
             log.exception("%s: unexpected error while restoring a backup", dev.get("name"))
@@ -1737,11 +1841,13 @@ class Backups(DeviceSettings):
     ) -> None:
         """Restore a device backup (see reserve_restore) to the chosen device: the device that
         answers must be that device (its known MAC address) and of the model of the backup
-        (another device of that model is allowed), then its app backup "Before restore" (no
-        restart; refused like any backup if another device answers), the
-        upload (the manifest the device reads must name the model and app of the device),
-        Sys.RestoreBackup with the key and the wait for the device. The result {"native",
-        "same_device", "restart", "confirmed", "parts", "lost"} is kept in the job and logged;
+        (another device of that model is allowed), the file must hold the backup of its list
+        entry, and the manifest of the archive must name the model and app of the device (a
+        missing one stops it), then its app backup "Before restore" (no restart; refused like
+        any backup if another device answers), the upload (the manifest the device reads must
+        not name another model or app), Sys.RestoreBackup with the key and the wait for the
+        device (see shelly_backup.native_restore). The result {"native", "same_device",
+        "outcome", "restart", "confirmed", "parts", "lost"} is kept in the job and logged;
         errors are raised to run_restore."""
         info = await shelly.device_info(self.session, dev["origin"], self._auth_for(device_id))
         if self._answers_other(dev, info):  # only the chosen device is restored, never one that took its address
@@ -1749,10 +1855,18 @@ class Backups(DeviceSettings):
         if not self._same_model(entry, info):
             raise ShellyError("Another model answers at the address – nothing was restored")
         self._pin_accepted(dev)
-        _meta, data = self.backups.load(job["backup"])
+        meta, data = self.backups.load(job["backup"])
+        self._sealed_match(entry, meta)
         archive = backup_store.native_archive(data)
         if shelly_backup.native_refused(archive, f"{dev.get('name')}: restore"):
             raise ShellyError(shelly_backup.NATIVE_PLAIN)
+        packed = shelly_backup.native_manifest(archive)
+        for field, own in (("model", info.get("model")), ("app_name", info.get("type"))):
+            if not isinstance(packed.get(field), str) or not packed[field] or not own:
+                raise ShellyError(MODEL_UNKNOWN)
+            if packed[field] != own:
+                named = shelly.plain(packed[field], 64)
+                raise ShellyError(OTHER_MODEL.format(model=named))
         try:
             safety = await self._backup(device_id, dev, "restore", user=job["user"], spare=job["backup"])
         except (TimeoutError, ShellyError, aiohttp.ClientError, OSError, KeyError, ValueError) as err:
@@ -1765,27 +1879,34 @@ class Backups(DeviceSettings):
         manifest = await shelly_backup.native_upload(target, archive)
         for field, own in (("model", info.get("model")), ("app_name", info.get("type"))):
             if manifest.get(field) and own and manifest[field] != own:
-                raise ShellyError(
-                    f"The device backup belongs to another model ({manifest[field]}) – nothing was restored"
-                )
+                raise ShellyError(OTHER_MODEL.format(model=manifest[field]))
         step(shelly_backup.NATIVE_RESTORE)
-        back = await shelly_backup.native_restore(target, self._restore_key, step)
+        outcome, back = await shelly_backup.native_restore(target, self._restore_key, step)
         self._restore_key = None
         same = entry["mac"] == normalize_mac(info.get("mac"))
+        confirmed = outcome == shelly_backup.NATIVE_CONFIRMED
+        if confirmed:
+            problem, severity = None, "success"
+        elif outcome == shelly_backup.NATIVE_NOT_SENT:
+            problem, severity = shelly_backup.NATIVE_UNSENT, "error"
+        elif back:
+            problem, severity = shelly_backup.NATIVE_NO_RESTART, "warning"
+        else:
+            problem, severity = shelly_backup.NATIVE_GONE, "error"
         job["result"] = {
-            "native": True, "same_device": same, "restart": back, "confirmed": back, "parts": [],
-            "lost": None if back else shelly_backup.NATIVE_GONE, "running": None,
+            "native": True, "same_device": same, "outcome": outcome, "restart": confirmed, "confirmed": confirmed,
+            "parts": [], "lost": None if back else shelly_backup.NATIVE_GONE, "running": None,
         }  # fmt: skip
         source = job.get("backup_device")
         log.info(
-            "%s: device backup of %s%s restored by %s%s", dev.get("name"), timetable.local_text(entry["at"], self.tz),
-            f" (made on {source})" if source else "", job["user"], "" if back else " – the device did not answer again",
+            "%s: restore of the device backup of %s%s by %s: %s", dev.get("name"),
+            timetable.local_text(entry["at"], self.tz), f" (made on {source})" if source else "", job["user"],
+            problem or "confirmed",
         )  # fmt: skip
         self.events.add(
-            "backup", severity="success" if back else "error", event="restored", device=dev.get("name"),
-            backup_at=entry["at"], type=backup_store.KIND_NATIVE, other_device=None if same else True,
-            backup_device=source, confirmed=back, restart=back, error=None if back else shelly_backup.NATIVE_GONE,
-            user=job["user"],
+            "backup", severity=severity, event="restored", device=dev.get("name"), backup_at=entry["at"],
+            type=backup_store.KIND_NATIVE, other_device=None if same else True, backup_device=source,
+            outcome=outcome, error=problem, user=job["user"],
         )  # fmt: skip
 
     def _restore_failed(self, dev: Device, entry: dict[str, Any], job: dict[str, Any], text: str) -> None:
