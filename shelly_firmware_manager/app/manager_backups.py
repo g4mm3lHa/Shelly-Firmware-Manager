@@ -1847,8 +1847,8 @@ class Backups(DeviceSettings):
         any backup if another device answers), the upload (the manifest the device reads must
         not name another model or app), Sys.RestoreBackup with the key and the wait for the
         device (see shelly_backup.native_restore). The result {"native", "same_device",
-        "outcome", "restart", "confirmed", "parts", "lost"} is kept in the job and logged;
-        errors are raised to run_restore."""
+        "outcome", "restart", "confirmed", "parts", "lost"} is kept in the job and logged (with
+        the block size of the upload); errors are raised to run_restore."""
         info = await shelly.device_info(self.session, dev["origin"], self._auth_for(device_id))
         if self._answers_other(dev, info):  # only the chosen device is restored, never one that took its address
             raise ShellyError("Another device answers at the address – nothing was restored")
@@ -1876,7 +1876,7 @@ class Backups(DeviceSettings):
         job["safety"] = safety["at"] if safety else None
         target = shelly_backup.Target(self.session, int(info["gen"]), dev["origin"], self._auth(device_id, dev))
         step(shelly_backup.NATIVE_UPLOAD)
-        manifest = await shelly_backup.native_upload(target, archive)
+        manifest, block = await shelly_backup.native_upload(target, archive)
         for field, own in (("model", info.get("model")), ("app_name", info.get("type"))):
             if manifest.get(field) and own and manifest[field] != own:
                 raise ShellyError(OTHER_MODEL.format(model=manifest[field]))
@@ -1899,8 +1899,8 @@ class Backups(DeviceSettings):
         }  # fmt: skip
         source = job.get("backup_device")
         log.info(
-            "%s: restore of the device backup of %s%s by %s: %s", dev.get("name"),
-            timetable.local_text(entry["at"], self.tz), f" (made on {source})" if source else "", job["user"],
+            "%s: restore of the device backup of %s%s by %s (uploaded in blocks of %d bytes): %s", dev.get("name"),
+            timetable.local_text(entry["at"], self.tz), f" (made on {source})" if source else "", job["user"], block,
             problem or "confirmed",
         )  # fmt: skip
         self.events.add(

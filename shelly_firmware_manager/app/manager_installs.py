@@ -116,6 +116,14 @@ LINK_TIMEOUT_S = 5
 SIGNIN_REFUSED_COMPARISON = (
     "The Shelly refused or blocked the sign-in during the installation – settings not read again"
 )
+# Refusal of the update command with this code ("Failed precondition") and a message that
+# names the commit ("Not committed"): the Shelly has not yet committed its running firmware
+# (e.g. right after a downgrade) and does so at its next restart. An installation then fails
+# with RESTART_BEFORE_UPDATE; the installation dialog offers "Restart & install" (the retry
+# of a failed installation, pre-ticked). Another message of this code, and any refusal of a
+# downgrade (no such option), keep the device's own answer.
+UPDATE_NOT_COMMITTED = -109
+RESTART_BEFORE_UPDATE = "The Shelly must restart before the next update – use Restart & install"
 WEAK_RSSI = -80  # dBm and lower: weak signal (as the check list of the installation dialog)
 
 # Steps of an installation as the status pill shows them (install_step_view), in their
@@ -529,9 +537,11 @@ class Installs(Checks):
         """Step "precheck": pre-check (_verify_unchanged) and update command, tolerant of
         a weak Wi-Fi. While the Shelly does not answer (time-out, connection error) both
         are tried again, up to PRECHECK_ATTEMPTS attempts within PRECHECK_WINDOW_S; a
-        refusal of the device is raised at once. The command is sent again only if it
-        surely never left (no connection); without an answer to a sent command the
-        installation waits for the device as usual (never a second command).
+        refusal of the device is raised at once (for an installation, the refusal
+        UPDATE_NOT_COMMITTED that names the commit as RESTART_BEFORE_UPDATE). The command
+        is sent again only if it surely never left (no connection); without an answer to
+        a sent command the installation waits for the device as usual (never a second
+        command).
 
         After the first answer the Wi-Fi signal is read (longer download tolerance when
         it is weak). After an answer that followed unanswered attempts, the running time
@@ -558,9 +568,15 @@ class Installs(Checks):
                 if missed or not linked:
                     await self._after_answer(device_id, dev, last_alive if missed else None)
                 last_alive, missed, linked = answered, False, True
-                reader = await self._update_over_websocket(dev, url, auth, ota) if dev["gen"] >= 2 else None
-                if reader is None:
-                    await self._update_over_http(dev, url, auth)
+                try:
+                    reader = await self._update_over_websocket(dev, url, auth, ota) if dev["gen"] >= 2 else None
+                    if reader is None:
+                        await self._update_over_http(dev, url, auth)
+                except shelly.DeviceError as err:
+                    if not self._not_committed(dev, err):
+                        raise
+                    log.info("%s: update command refused until the Shelly restarts (%s)", dev["name"], err)
+                    raise ShellyError(RESTART_BEFORE_UPDATE) from None
                 return reader
             except (TimeoutError, aiohttp.ClientError, OSError) as err:
                 # No answer, or the command never left: try again while the window lasts
@@ -576,6 +592,12 @@ class Installs(Checks):
                         f"{f' Wi-Fi signal: {weak} dBm (weak).' if weak is not None else ''}"
                     ) from None
                 await asyncio.sleep(PRECHECK_PAUSE_S)
+
+    @staticmethod
+    def _not_committed(dev: Device, err: shelly.DeviceError) -> bool:
+        """The update command of an installation (not a downgrade) was refused until the
+        Shelly restarts: code UPDATE_NOT_COMMITTED with a message that names the commit."""
+        return not dev.get("downgrade") and err.code == UPDATE_NOT_COMMITTED and "commit" in err.detail.lower()
 
     async def _after_answer(self, device_id: str, dev: Device, last_alive: float | None) -> None:
         """The device answered the pre-check: read its running time and Wi-Fi signal

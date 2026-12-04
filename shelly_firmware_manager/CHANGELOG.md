@@ -5,6 +5,21 @@
 Release candidate. Shellys with firmware 2.2.0 or newer make complete device backups and
 keep a default configuration; the Action column shows the icons you choose.
 
+Changes in rc5
+
+Changed
+- Settings: "Export store" and "Import store" are now "Export firmware" and "Import
+  firmware" (buttons, dialogs, first-start dialog and hints); file format unchanged.
+- Backup export: the files inside the ZIP are named by backup ID only, without the MAC
+  address of the device; older export files stay importable.
+- An install refused with "Not committed" (code -109, e.g. right after a downgrade) says
+  the Shelly must restart first; the Install dialog offers Restart & install at once.
+- The refusal of an import that holds only firmware or only backups is translated.
+
+Fixed
+- Restore of a device backup on Shellys that refuse large requests (HTTP 413, e.g. Plug
+  S Gen3): the upload starts again with smaller blocks (down to 768 bytes).
+
 Changes in rc4
 
 Changed

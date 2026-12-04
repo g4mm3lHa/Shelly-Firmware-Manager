@@ -11,6 +11,7 @@ import os
 import time
 from types import SimpleNamespace
 
+import aiohttp
 import data_paths
 import device_tls
 import download_server
@@ -112,19 +113,22 @@ async def test_old_version_after_download_keeps_waiting(run_install):
 
 
 REAL_CHANNEL = shelly.OtaChannel  # conftest replaces it with a fake per test
+REAL_TRIGGER = shelly.trigger_update  # the ota_install fixture replaces it
 
 
 class FakeShelly:
     """Local Gen2 RPC WebSocket at /rpc with optional Digest auth (official format)."""
 
-    def __init__(self, password=None, events=(), redirect=None, keep_open=False, blocked=None, ssl=None):
+    def __init__(self, password=None, events=(), redirect=None, keep_open=False, blocked=None, ssl=None, refusal=None):
         """redirect: target URL the device redirects the WebSocket request to (None: no
         redirect). keep_open: after the events the WebSocket stays open until release
         is set (a device still running; closing it stands for the restart). blocked(frame)
         -> bool answers the frame with error code 429 before the password check (the
         sign-in block of firmware 2.0+). ssl: TLS context of the server (origin
-        https://127.0.0.1:<port>, the channel uses wss)."""
+        https://127.0.0.1:<port>, the channel uses wss). refusal: error object the device
+        answers the update command with after the sign-in (None: accepted)."""
         self.password, self.events, self.redirect, self.blocked = password, list(events), redirect, blocked
+        self.refusal = refusal
         self.ssl, self.requests = ssl, 0
         self.keep_open, self.release = keep_open, asyncio.Event()
         self.realm = "shellyplus1-aabbcc"
@@ -157,6 +161,9 @@ class FakeShelly:
             if self.password and not (frame.get("auth") and self.valid(frame["auth"])):
                 await ws.send_json({"id": frame["id"], "src": self.realm, "dst": frame["src"],
                                     "error": {"code": 401, "message": json.dumps(self.challenge())}})
+                continue
+            if self.refusal is not None:
+                await ws.send_json({"id": frame["id"], "src": self.realm, "dst": frame["src"], "error": self.refusal})
                 continue
             await ws.send_json({"id": frame["id"], "src": self.realm, "dst": frame["src"], "result": None})
             for event in self.events:
@@ -527,6 +534,63 @@ async def test_ota_error_marks_install_failed(mgr, ota_install, monkeypatch):
         assert await mgr.install(A, "s", "u") is False
     assert dev["status"] == manager_core.STATUS_ERROR and "Bad url" in dev["message"]
     assert mgr.events.entries[-1]["event"] == "failed"
+
+
+NOT_COMMITTED = {"code": -109, "message": "Not committed"}  # refusal of the update command until a restart
+
+
+@pytest.mark.parametrize(("refusal", "text"), [
+    (NOT_COMMITTED, manager_installs.RESTART_BEFORE_UPDATE),
+    ({"code": -109, "message": "Failed precondition"}, "Device reports: Failed precondition (code -109)"),
+    ({"code": -103, "message": "Invalid argument"}, "Device reports: Invalid argument (code -103)"),
+])
+async def test_refused_update_command_over_the_websocket(mgr, ota_install, monkeypatch, refusal, text):
+    """The update command refused with code -109 ("Not committed", e.g. right after a
+    downgrade): a failed installation with its own text, kept for the retry (Restart &
+    install); another message of that code and another refusal keep the device's answer,
+    failed and kept for the retry like any refused installation. Nothing is sent over HTTP."""
+    async with FakeShelly(refusal=refusal) as fake:
+        monkeypatch.setattr(shelly, "OtaChannel", lambda _origin, *a: REAL_CHANNEL(fake.origin, *a))
+        dev = install_device(mgr)
+        dev["sha256"] = "s"
+        monkeypatch.setattr(mgr, "approval_matches", lambda *_a: True)
+        assert await mgr.install(A, "s", "u") is False
+    assert dev["status"] == manager_core.STATUS_ERROR and dev["message"] == text and dev["install_failed"] is True
+    assert mgr.events.entries[-1]["event"] == "failed" and mgr.events.entries[-1]["detail"] == text
+    assert len(fake.frames) == 1 and ota_install["http"] == 0
+
+
+async def test_not_committed_downgrade_keeps_the_device_answer(mgr, ota_install, monkeypatch):
+    """A downgrade refused with "Not committed" keeps the device's answer: the downgrade
+    dialog offers no Restart & install."""
+    async with FakeShelly(refusal=NOT_COMMITTED) as fake:
+        monkeypatch.setattr(shelly, "OtaChannel", lambda _origin, *a: REAL_CHANNEL(fake.origin, *a))
+        dev = install_device(mgr)
+        dev["downgrade"] = True
+        with pytest.raises(shelly.DeviceError) as err:
+            await mgr._install(A, dev, "s")
+    assert str(err.value) == "Device reports: Not committed (code -109)"
+    assert len(fake.frames) == 1 and ota_install["http"] == 0
+
+
+async def test_not_committed_over_http(mgr, ota_install, monkeypatch):
+    """The same refusal over HTTP (the device WebSocket is not usable), through the real
+    transport: the installation fails with the text that asks for Restart & install."""
+    async def rpc(_request):
+        return web.json_response({"id": 1, "error": NOT_COMMITTED})
+
+    app = web.Application()
+    app.router.add_post("/rpc", rpc)
+    monkeypatch.setattr(shelly, "trigger_update", REAL_TRIGGER)
+    async with TestServer(app, host="127.0.0.1") as server, aiohttp.ClientSession() as session:
+        origin = str(server.make_url("")).rstrip("/")
+        monkeypatch.setattr(shelly, "OtaChannel", lambda _origin, *a: REAL_CHANNEL(origin, *a))  # GET /rpc: no WebSocket
+        monkeypatch.setattr(mgr, "session", session)
+        dev = install_device(mgr)
+        dev["origin"] = origin
+        with pytest.raises(shelly.ShellyError) as err:
+            await mgr._install(A, dev, "s")
+    assert str(err.value) == manager_installs.RESTART_BEFORE_UPDATE
 
 
 async def test_progress_is_shown_and_success_confirmed(mgr, ota_install, monkeypatch):

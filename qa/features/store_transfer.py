@@ -13,7 +13,7 @@ def _export_import(c, page, f, out):
     f.wait_for_selector("#dlg-body .pw-row input")
     password = f.input_value("#dlg-body .pw-row input")
     d = dialog(f)
-    check(f"{c}: export dialog", d["title"] == "Export firmware store" and "Files" in d["body"], d["body"][:120])
+    check(f"{c}: export dialog", d["title"] == "Export firmware" and "Files" in d["body"], d["body"][:120])
     check(f"{c}: generated password, 5 groups", len(password) == 24 and password.count("-") == 4, password)
     check(f"{c}: copy button visible", f.locator('#dlg-body .pw-row button[aria-label="Copy password"]').is_visible())
     # Without the Clipboard API (no secure context, e.g. HA over plain HTTP) the password is
@@ -261,7 +261,7 @@ def store_transfer(browser, out):
         c = f"first-{width}-{scheme}{'-embedded' if embedded else ''}"
         ctx, page, f, errors = open_page(browser, FIRST, width, scheme, embedded)
         check(f"{c}: welcome dialog", wait_until(lambda f=f: dialog(f)["title"] == welcome))
-        check(f"{c}: buttons", dialog(f)["buttons"] == [["Skip", False], ["Import backups", False], ["Import store", False]],
+        check(f"{c}: buttons", dialog(f)["buttons"] == [["Skip", False], ["Import backups", False], ["Import firmware", False]],
               str(dialog(f)["buttons"]))
         page.screenshot(path=out / f"first-start-dialog-{c}.png")
         # An import started here comes back to the welcome dialog when it is cancelled
@@ -274,8 +274,8 @@ def store_transfer(browser, out):
         check(f"{c}: notice bar", notice.is_visible() and "First start" in notice.text_content())
         check(f"{c}: Check now disabled", f.locator("#scan").is_disabled() and "first-start" in (f.get_attribute("#scan", "data-tip") or ""))
         page.screenshot(path=out / f"first-start-notice-{c}.png")
-        f.locator("#notice button", has_text="Import store").click()
-        check(f"{c}: import dialog from the notice", wait_until(lambda f=f: dialog(f)["title"] == "Import firmware store"))
+        f.locator("#notice button", has_text="Import firmware").click()
+        check(f"{c}: import dialog from the notice", wait_until(lambda f=f: dialog(f)["title"] == "Import firmware"))
         f.click("#dlg-x")
         f.locator("#notice button", has_text="Import backups").click()
         check(f"{c}: backup import from the notice", wait_until(lambda f=f: dialog(f)["title"] == "Import backups"))
@@ -289,7 +289,7 @@ def store_transfer(browser, out):
         if index == len(cases) - 1:   # answers the question: last case only
             # An import started here comes back into the welcome dialog with its result; the
             # question stays open (no check) until Close
-            d = _import_file(f, '#notice button:has-text("Import store")', store_file[0], store_file[1])
+            d = _import_file(f, '#notice button:has-text("Import firmware")', store_file[0], store_file[1])
             check(f"{c}: welcome import checked", "nothing was changed" in d["body"], d["body"][:200])
             f.locator("#dlg-body label.check input").check()
             f.locator("#dlg-btns button").last.click()

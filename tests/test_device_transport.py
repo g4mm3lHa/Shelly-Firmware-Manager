@@ -8,8 +8,9 @@ size limit of an answer and the translation of HTTP and RPC errors. A device wit
 https origin over a local TLS server with a self-signed certificate: reached only with
 its pin, another certificate is "changed", no pin is "not trusted" before any
 connection, redirects stay refused. Last part: the Gen1 write-back of a backup restore
-over the same requests, and the command of a device backup restore that never reaches
-the device or gets no answer."""
+over the same requests, the upload of a device backup to a device with a request body
+limit (HTTP 413: smaller blocks), and the command of a device backup restore that never
+reaches the device or gets no answer."""
 
 import asyncio
 import base64
@@ -845,6 +846,57 @@ async def test_device_restore_command_without_connection_is_not_sent(session, mo
         assert outcome == (shelly_backup.NATIVE_UNCONFIRMED, False) and steps == [shelly_backup.NATIVE_WAIT]
     else:
         assert outcome == (shelly_backup.NATIVE_NOT_SENT, True) and steps == [] and not held
+
+
+def upload_device(limit, status=413):
+    """Device of a backup upload over HTTP: a request body above limit bytes is refused with
+    status and no RPC error object (the real device sends no JSON then); otherwise
+    Sys.UploadBackup is answered like the device (offset 0 starts anew, the manifest with
+    the final block). received: the uploaded bytes; blocks: the size of every block sent."""
+    received, blocks = bytearray(), []
+
+    def answer(request, body):
+        blocks.append(len(base64.b64decode(body["params"]["data"])))
+        if request.content_length > limit:
+            return web.Response(status=status, text="Payload Too Large")
+        if body["params"]["offset"] == 0:
+            received.clear()
+        assert body["params"]["offset"] == len(received)
+        received.extend(base64.b64decode(body["params"]["data"]))
+        manifest = {"model": "S3PL-00112EU", "app_name": "PlugSG3", "encrypt": True}
+        return {"id": body["id"], "src": REALM, "result": {"manifest": manifest} if body["params"]["final"] else {}}
+
+    return FakeDevice(routes={"/rpc": answer}), received, blocks
+
+
+@pytest.mark.parametrize(("limit", "used"), [(9000, 6144), (5000, 3072), (3000, 1536), (1500, 768)])
+async def test_device_backup_upload_halves_blocks_the_device_refuses_as_too_large(session, limit, used):
+    """Upload of a device backup over the real transport to a device with a body limit: a
+    block refused with HTTP 413 starts the upload anew from offset 0 in blocks of half the
+    size (6144, 3072, 1536, 768 bytes); the whole backup arrives in the first size that
+    fits, and that size is returned with the manifest."""
+    blob = bytes(range(256)) * 80  # 20480 bytes: several blocks of every size
+    dev, received, blocks = upload_device(limit)
+    async with dev:
+        target = shelly_backup.Target(session, 2, dev.origin, None)
+        manifest, block = await shelly_backup.native_upload(target, blob)
+    assert block == used and bytes(received) == blob and manifest["model"] == "S3PL-00112EU"
+    refused = [size for size in (6144, 3072, 1536, 768) if size > used]
+    sizes = [min(used, len(blob) - offset) for offset in range(0, len(blob), used)]
+    assert blocks == refused + sizes  # one refused block per larger size, then the whole backup
+
+
+@pytest.mark.parametrize(("limit", "status", "sent"), [(1000, 413, [6144, 3072, 1536, 768]), (5000, 500, [6144])])
+async def test_device_backup_upload_fails_below_the_smallest_block_or_for_another_status(session, limit, status, sent):
+    """A device that refuses even a block of NATIVE_UPLOAD_MIN bytes as too large, or that
+    refuses a block with another HTTP status, stops the upload with its refusal (another
+    status is not retried); nothing arrives."""
+    dev, received, blocks = upload_device(limit, status)
+    async with dev:
+        target = shelly_backup.Target(session, 2, dev.origin, None)
+        with pytest.raises(shelly.RejectedError, match=rf"^Shelly rejected the request \(HTTP {status}\)$") as err:
+            await shelly_backup.native_upload(target, bytes(20480))
+    assert err.value.status == status and blocks == sent and not received
 
 
 async def test_connection_timeout_names_only_the_origin(session, monkeypatch):

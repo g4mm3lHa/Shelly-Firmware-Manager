@@ -426,7 +426,8 @@ class Transfers(FirmwareStore):
     ) -> tuple[list[tuple[str, bytes]], list[dict[str, Any]]]:
         """The stored backups of device settings (copies of their entries) as files of
         an export, each encrypted with the key of the export password: ([(path,
-        content)], [entries of the backups that could not be read and are left out]).
+        content)], [entries of the backups that could not be read and are left out]); the
+        path names the backup by its ID only, never its device (store_transfer.backup_path).
         Runs in a worker thread (reads and seals every file)."""
         files: list[tuple[str, bytes]] = []
         unreadable: list[dict[str, Any]] = []
@@ -437,8 +438,7 @@ class Transfers(FirmwareStore):
                 log.warning("Backup %s left out of the export: %s", entry["id"], err)
                 unreadable.append(entry)
                 continue
-            path = f"{store_transfer.BACKUP_FOLDER}/{entry['mac']}/{entry['id']}{backup_store.EXTENSION}"
-            files.append((path, content))
+            files.append((store_transfer.backup_path(entry["id"]), content))
         return files, unreadable
 
     @staticmethod

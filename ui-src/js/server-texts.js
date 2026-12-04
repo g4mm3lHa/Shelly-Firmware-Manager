@@ -84,6 +84,7 @@ const SERVER_TEXTS = [
   "Installation started",
   "Downgrade started",
   "Restarting the device before the installation",
+  "The Shelly must restart before the next update – use Restart & install",
   "Update accepted, waiting for restart",
   "The Shelly started the update",
   "The Shelly is downloading the firmware: {progress} %",
@@ -163,6 +164,9 @@ const SERVER_TEXTS = [
   "Installations are disabled: set the download base URL (LAN IP address of Home Assistant and port 8098) in the Settings tab.",
   "Installations are disabled: the IP address of the download base URL is not in a private network (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, fc00::/7). Correct it in the Settings tab.",
   "Installations are disabled: the download base URL is not a valid address (http(s)://host:port, letters, digits, dots and hyphens in the host). Correct it in the Settings tab.",
+  // Store and backup imports: a file that holds only the part of the other import
+  "This file holds the firmware store only – import it with “Import firmware” (Settings → Firmware & Storage)",
+  "This file holds backups only – import it with “Import backups” (Settings → Backups)",
   // Answers of a Shelly and its address
   "Device not reachable ({error})",
   "The Shelly rejected the password",

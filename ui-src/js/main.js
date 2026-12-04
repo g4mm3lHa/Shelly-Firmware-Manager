@@ -98,7 +98,7 @@ function renderNotice(info) {
   if (!info.issue) { n.replaceChildren(); return; }
   const buttons = el("div", null, "notice-btns");
   if (info.issue === "first_start") {
-    const imp = el("button", t("Import store"), "primary"), backups = el("button", t("Import backups")), skip = el("button", t("Skip"));
+    const imp = el("button", t("Import firmware"), "primary"), backups = el("button", t("Import backups")), skip = el("button", t("Skip"));
     imp.onclick = () => importDialog("firmware", welcomeHooks("firmware", closeModal));
     backups.onclick = () => importDialog("backups", welcomeHooks("backups", closeModal));
     skip.onclick = () => skipFirstStart();
@@ -118,7 +118,7 @@ function renderNotice(info) {
 const FIRST_START = t("No check runs until you choose: import a firmware store or backups from another Home Assistant instance, or skip it.");
 const WELCOME_OWN = t("Import only files you exported yourself. The password proves that a file was not changed after the export – it does not prove who created it. A file from someone else can contain manipulated firmware or settings.");
 // The imports of the welcome dialog (the primary one last) and the results of those done
-const WELCOME_IMPORTS = [["backups", t("Import backups")], ["firmware", t("Import store")]];
+const WELCOME_IMPORTS = [["backups", t("Import backups")], ["firmware", t("Import firmware")]];
 const welcomeDone = new Map();
 let firstStartAsked = false;
 /** The welcome dialog, once. */

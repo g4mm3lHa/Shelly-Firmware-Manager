@@ -374,6 +374,48 @@ def test_damaged_deflate_stream_is_a_transfer_error(tmp_path):
     assert manager_store.FirmwareStore._read_manifest(path) == {"type": None, "version": None}
 
 
+BACKUP_ID = "0123456789abcdef"  # ID of a backup in the path tests
+
+
+@pytest.mark.parametrize("path", [f"Backups/{BACKUP_ID}.sfmb", f"Backups/AABBCC00000A/{BACKUP_ID}.sfmb"],
+                         ids=["by-id", "device-folder"])
+def test_backup_paths_of_both_layouts_are_imported(tmp_path, path):
+    """A backup export names a backup by its ID only (Backups/<id>.sfmb, backup_path); one of
+    an earlier version with a folder per device (Backups/<MAC>/<id>.sfmb) is read the same
+    way: the ID comes from the path, the content is checked by its sealed size and SHA-256."""
+    content = b"sealed backup" * 10
+    salt = bytes(backup_store.SALT_BYTES)
+    target = tmp_path / "backups.zip"
+    store_transfer.build_backup_export([(path, content)], backup_store.derive_key("AAAA", salt), salt, "3.15.0", target)
+    checked = store_transfer.read_export(target, "AAAA", store_transfer.CONTENT_BACKUPS)
+    assert checked["backups"] == [
+        {"path": path, "id": BACKUP_ID, "sha256": hashlib.sha256(content).hexdigest(), "size": len(content)}
+    ]
+    assert store_transfer.read_backup(target, checked["prefix"], checked["backups"][0]) == content
+    assert store_transfer.backup_path(BACKUP_ID) == f"Backups/{BACKUP_ID}.sfmb"
+
+
+@pytest.mark.parametrize("path", [
+    f"Backups/aabbcc00000a/{BACKUP_ID}.sfmb",  # MAC folder in lower case
+    f"Backups/AABBCC00000/{BACKUP_ID}.sfmb",  # MAC folder too short
+    f"Backups/AABBCC00000A/AABBCC00000A/{BACKUP_ID}.sfmb",  # two folders
+    f"Backups/../{BACKUP_ID}.sfmb",
+    f"/Backups/{BACKUP_ID}.sfmb",
+    f"{BACKUP_ID}.sfmb",
+    f"backups/{BACKUP_ID}.sfmb",
+    "Backups/0123456789ABCDEF.sfmb",  # ID in upper case
+    "Backups/0123456789abcde.sfmb",  # ID too short
+    f"Backups/{BACKUP_ID}.zip",
+    f"Backups/{BACKUP_ID}.sfmb/",
+    f"Backups/{BACKUP_ID}.sfmb\n",
+])
+def test_other_backup_paths_are_refused(path):
+    """A backup path outside both layouts is refused as a damaged manifest, even sealed."""
+    raw = {"path": path, "sha256": "a" * 64, "size": 10}
+    with pytest.raises(TransferError, match="invalid file path"):
+        store_transfer._clean_backup(raw)
+
+
 async def test_import_refused_during_a_check(mgr, net, monkeypatch):
     """The store must not change while a check runs."""
     store(mgr, "Plus1", "1.3.0")

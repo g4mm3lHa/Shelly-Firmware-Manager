@@ -460,6 +460,7 @@ def test_files_of_earlier_versions_stay_readable(tmp_path):
     checked = store_transfer.read_export(path, FORMAT_PASSWORD, store_transfer.CONTENT_BACKUPS)
     assert checked["entries"] == [] and checked["key"] == key and checked["content"] is None
     assert [b["id"] for b in checked["backups"]] == [FORMAT_META["id"]] and checked["skipped"] == 0
+    assert checked["backups"][0]["path"] == f"Backups/{FORMAT_META['mac']}/{FORMAT_META['id']}.sfmb"
     content = store_transfer.read_backup(path, checked["prefix"], checked["backups"][0])
     assert content == DOWNLOADED_FILE
     with pytest.raises(store_transfer.TransferError, match="Wrong export password"):
@@ -1342,9 +1343,33 @@ def manifest_of(data):
         return json.loads(archive.read("manifest.json")), set(archive.namelist())
 
 
+def device_folder(mgr, path):
+    """The path of a backup in the layout of earlier versions: one folder per device
+    (Backups/<MAC>/<id>.sfmb instead of Backups/<id>.sfmb)."""
+    backup_id = path.removeprefix("Backups/").removesuffix(".sfmb")
+    return f"Backups/{mgr.backups.get(backup_id)['mac']}/{backup_id}.sfmb"
+
+
+def in_device_folders(mgr, data, password):
+    """A backup export as earlier versions wrote it: the backups in one folder per device
+    (manifest, SHA256SUMS.txt and archive names), sealed with the export password."""
+    manifest, names = manifest_of(data)
+    body = {k: v for k, v in manifest.items() if k != "seal"}
+    body["backups"] = [{**b, "path": device_folder(mgr, b["path"])} for b in body["backups"]]
+    key = backup_store.derive_key(store_transfer.normalize_password(password), bytes.fromhex(body["kdf"]["salt"]))
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(data)) as src, zipfile.ZipFile(out, "w") as dst:
+        dst.writestr("manifest.json", json.dumps({**body, "seal": store_transfer._seal(key, body)}))
+        dst.writestr("SHA256SUMS.txt", "".join(f"{b['sha256']}  {b['path']}\n" for b in body["backups"]))
+        for name in sorted(names - {"manifest.json", "SHA256SUMS.txt"}):
+            dst.writestr(device_folder(mgr, name), src.read(name))
+    return out.getvalue()
+
+
 def combined_export(mgr, folder, password=FORMAT_PASSWORD):
     """A store export as 3.11.0 up to 3.15.0-rc2 wrote it: the firmware and the backups in
-    one file, the manifest without "content" (sealed like those)."""
+    one file, the backups in one folder per device, the manifest without "content" (sealed
+    like those)."""
     salt = secrets.token_bytes(backup_store.SALT_BYTES)
     key = backup_store.derive_key(password, salt)
     firmware, backups = folder / "fw.zip", folder / "bk.zip"
@@ -1354,19 +1379,22 @@ def combined_export(mgr, folder, password=FORMAT_PASSWORD):
     out = io.BytesIO()
     with zipfile.ZipFile(firmware) as fw, zipfile.ZipFile(backups) as bk, zipfile.ZipFile(out, "w") as dst:
         body = {k: v for k, v in json.loads(fw.read("manifest.json")).items() if k not in ("seal", "content")}
-        body["backups"] = json.loads(bk.read("manifest.json"))["backups"]
+        backups = json.loads(bk.read("manifest.json"))["backups"]
+        body["backups"] = [{**b, "path": device_folder(mgr, b["path"])} for b in backups]
         dst.writestr("manifest.json", json.dumps({**body, "seal": store_transfer._seal(key, body)}))
         for src in (fw, bk):
             for name in src.namelist():
                 if name not in ("manifest.json", "SHA256SUMS.txt"):
-                    dst.writestr(name, src.read(name))
+                    dst.writestr(device_folder(mgr, name) if src is bk else name, src.read(name))
     return out.getvalue()
 
 
 async def test_backup_export_carries_every_backup_and_nothing_else(backed, net, shellys, tmp_path):
     """The backup export holds every backup (encrypted with the key of the export password,
-    marked "backups", no firmware); its import stores the ones that are missing, the "Kept"
-    mark comes along, the "Imported" mark is set. The store export holds no backup."""
+    marked "backups", no firmware), named by its ID only: no MAC address in the paths, the
+    manifest or anywhere else in clear text; its import stores the ones that are missing,
+    the "Kept" mark comes along, the "Imported" mark is set. The store export holds no
+    backup."""
     mgr = backed
     first = await mgr.backup_now(A, "alice")
     second = await mgr.backup_now(B, "alice")
@@ -1377,8 +1405,11 @@ async def test_backup_export_carries_every_backup_and_nothing_else(backed, net, 
     assert prepared["expires_in"] == manager_transfer.EXPORT_TTL_S and len(prepared["password"]) == 24
     manifest, names = manifest_of(data)
     assert manifest["content"] == "backups" and manifest["entries"] == [] and len(manifest["backups"]) == 2
-    assert all(n.startswith("Backups/") for n in names - {"manifest.json", "SHA256SUMS.txt"})
+    files = {f"Backups/{first['id']}.sfmb", f"Backups/{second['id']}.sfmb"}
+    assert names == {"manifest.json", "SHA256SUMS.txt", *files} and {b["path"] for b in manifest["backups"]} == files
     assert b"auto-light" not in data and password.encode() not in data
+    for mac in {mgr.backups.get(first["id"])["mac"], mgr.backups.get(second["id"])["mac"]}:
+        assert len(mac) == 12 and mac.encode() not in data and mac.lower().encode() not in data
     event = backup_events(mgr, "store_exported")[-1]
     assert event["backups"] == 2 and event["native_backups"] == 0 and event["damaged"] == 0 and event["user"] == "alice"
 
@@ -1407,9 +1438,32 @@ async def test_backup_export_carries_every_backup_and_nothing_else(backed, net, 
     with pytest.raises(ShellyError, match="No pending import"):
         await mgr.confirm_backup_store_import(token, "bob", True)
     target = tmp_path / "x.zip"
-    target.write_bytes(data.replace(b"Backups/AABBCC00000A/", b"Backups/AABBCC00000X/"))
+    renamed = f"Backups/{first['id'][:-1]}{'0' if first['id'][-1] != '0' else '1'}.sfmb"
+    target.write_bytes(data.replace(f"Backups/{first['id']}.sfmb".encode(), renamed.encode()))
     with pytest.raises(store_transfer.TransferError):
         store_transfer.read_export(target, store_transfer.normalize_password(password), "backups")
+
+
+async def test_backup_export_of_earlier_versions_with_device_folders_is_imported(backed, net, shellys):
+    """A backup export as earlier versions wrote it, with one folder per device
+    (Backups/<MAC>/<id>.sfmb), is checked and imported like one with the backups named by
+    their ID; the MAC address of a backup comes from its encrypted file either way."""
+    mgr = backed
+    first = await mgr.backup_now(A, "alice")
+    second = await mgr.backup_now(B, "alice")
+    macs = {b["id"]: mgr.backups.get(b["id"])["mac"] for b in (first, second)}
+    data, password, _prepared = await backup_export_bytes(mgr)
+    old = in_device_folders(mgr, data, password)
+    _manifest, names = manifest_of(old)
+    assert {f"Backups/{mac}/{backup_id}.sfmb" for backup_id, mac in macs.items()} < names
+    mgr.delete_backup(first["id"], True, "alice")
+    mgr.delete_backup(second["id"], True, "alice")
+    token = await stage_backups(mgr, old)
+    summary = await mgr.check_backup_store_import(token, password)
+    assert summary["backups"] == 2 and summary["backups_new"] == 2 and summary["files_skipped"] == 0
+    counts = await mgr.confirm_backup_store_import(token, "bob", True)
+    assert counts == {"backups": 2, "same": 0, "damaged": 0, "files_skipped": 0}
+    assert {backup_id: mgr.backups.get(backup_id)["mac"] for backup_id in macs} == macs
 
 
 async def test_combined_export_of_earlier_versions_goes_through_both_imports(backed, net, shellys, tmp_path):
@@ -1484,7 +1538,7 @@ async def test_each_import_refuses_the_other_kind_of_file(backed, net, shellys, 
     with pytest.raises(ShellyError, match="not been checked"):
         await mgr.confirm_import(token)
     token = await stage_backups(mgr, firmware)
-    with pytest.raises(store_transfer.TransferError, match="firmware store only – import it with “Import store”"):
+    with pytest.raises(store_transfer.TransferError, match="firmware store only – import it with “Import firmware”"):
         await mgr.check_backup_store_import(token, prepared["password"])
     with pytest.raises(ShellyError, match="not been checked"):
         await mgr.confirm_backup_store_import(token, "bob")
@@ -1497,7 +1551,7 @@ async def test_each_import_refuses_the_other_kind_of_file(backed, net, shellys, 
     mgr.backups.entries.clear()
     no_backups = combined_export(mgr, tmp_path)
     old.write_bytes(no_backups)
-    with pytest.raises(store_transfer.TransferError, match="firmware store only – import it with “Import store”"):
+    with pytest.raises(store_transfer.TransferError, match="firmware store only – import it with “Import firmware”"):
         store_transfer.read_export(old, FORMAT_PASSWORD, store_transfer.CONTENT_BACKUPS)
     firmware = dict(mgr.firmware)
     mgr.firmware.clear()

@@ -172,8 +172,8 @@ as the UI change). Read when you change a dialog, the toolbar, card heads or too
   One ellipsis form with a space ("Checking …", "Loading changelog …"); a shortened value
   keeps "…" without space (SHA). Buttons carry no "…" (a dialog may follow). "Save" for
   settings, "Store" for keeping something in this app ("Test & store").
-- **Icons in buttons (T8):** before the text ("Upload firmware", "Export store", "Import
-  store", "Export backups", "Import backups", "Device passwords").
+- **Icons in buttons (T8):** before the text ("Upload firmware", "Export firmware", "Import
+  firmware", "Export backups", "Import backups", "Device passwords").
 - **Controls:** fields and selects with the strong line colour on every width (at least
   3:1, mockup `M6`); buttons are tonal and cards and phone tiles have no line (design E4
   below). Heights (U10): desktop
