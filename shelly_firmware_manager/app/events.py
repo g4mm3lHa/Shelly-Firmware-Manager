@@ -4,9 +4,9 @@ Recorded: checks, firmware downloads and uploads, installations and downgrades t
 were actually started, deleted firmware, setting changes on Shellys, per-device password
 changes (set / removed / test failed), app option changes, schedules (created, changed,
 deleted, every run or missed run), scheduled installations and the backups of device
-settings (stored, removed, restored, downloaded, imported). Not recorded: approvals
-that never started, restarts outside a schedule run, anything secret (passwords and hashes never reach this
-module; for secret options only the key is logged).
+settings (stored, removed, restored, downloaded, imported) and default configurations of
+devices. Not recorded: approvals that never started, restarts outside a schedule run, anything
+secret (passwords and hashes never reach this module; for secret options only the key is logged).
 Retention: entries older than retention_days and beyond max_entries are dropped.
 
 Storage: JSON Lines – one entry per line, a new entry is appended, so adding
@@ -17,6 +17,9 @@ off by a power loss) and an entry without a numeric time are skipped.
 
 Severity: every new entry carries "severity" = success | warning | error.
 Historic entries without it are never rewritten; readers derive it from "ok".
+
+Default configurations: entries of older versions logged them with the kind "backup";
+they get the kind "config" at the first start (the file is rewritten once).
 
 Deleting: every entry carries a random "id" (entries of older versions get one
 at the first start, the file is rewritten once). An administrator can delete a single entry
@@ -43,10 +46,16 @@ log = logging.getLogger("sfm.events")
 # device was removed from the list (DeviceSettings.forget_device) or its beta version
 # withdrawn; "schedule": schedules of the Schedules tab (see manager_schedules); "backup":
 # backups of the device settings (stored, removed, restored, downloaded, imported);
-# "connection": a connection test of the download server (see manager_installs)
+# "config": default configurations of devices (set, replaced, removed, stored passwords
+# deleted; see manager_backups); "connection": a connection test of the download server
+# (see manager_installs)
 KINDS = (
     "check", "download", "upload", "install", "delete", "setting", "password", "options", "log", "export", "import",
-    "setup", "store", "device", "schedule", "backup", "connection",
+    "setup", "store", "device", "schedule", "backup", "config", "connection",
+)
+# Events of default configurations that older versions logged with the kind "backup" (moved to "config" when read)
+CONFIG_EVENTS = frozenset(
+    {"default_set", "default_failed", "default_removed", "default_remove_failed", "default_passwords_deleted"}
 )
 ENTRY_ID_RE = re.compile(r"^[0-9a-f]{12}$")  # "id" of an entry, also checked for IDs from the URL
 SEVERITIES = ("success", "warning", "error")  # ordered from lowest to highest
@@ -114,6 +123,10 @@ class EventLog:
         for entry in self.entries:  # entries written before 3.1.1 (or with a damaged ID)
             if not ENTRY_ID_RE.fullmatch(str(entry.get("id") or "")):
                 entry["id"] = secrets.token_hex(6)
+                rewrite = True
+            # default configuration logged by an older version
+            if entry["kind"] == "backup" and entry.get("event") in CONFIG_EVENTS:
+                entry["kind"] = "config"
                 rewrite = True
         if self._prune() or rewrite or len(self.entries) != self._lines:
             self._compact()

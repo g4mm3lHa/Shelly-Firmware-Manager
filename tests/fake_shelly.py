@@ -8,6 +8,7 @@ import asyncio
 import base64
 import copy
 import io
+import json
 import zipfile
 
 import shelly
@@ -20,21 +21,35 @@ SCRIPT = "// Küche ☀ – light\nlet n = 0;\nfunction tick() { n++; }\nTimer.s
 NATIVE_KEY = "Xk9-device-made-key-0042"  # the key the fake creates for its device backups
 
 
-def native_zip(encrypted=True, files=("manifest.json", "data/config.bin")):
-    """A device backup as a Shelly writes it: a ZIP archive whose entries carry the flag of
-    an encrypted entry (bit 0, set in the local and the central headers) unless encrypted is
-    False. zipfile cannot encrypt, so the flag is set in the bytes; the content stays junk."""
+NATIVE_MANIFEST = {"model": "SNSW-001X16EU", "app_name": "Plus1", "fw_ver": "2.2.0", "device_name": "Kitchen"}
+
+
+def native_zip(encrypted=True, files=("data/config.bin", "data/fs.bin"), manifest=None, plain=(), name="manifest.json"):
+    """A device backup as a Shelly writes it: an unencrypted manifest (manifest: its fields,
+    default NATIVE_MANIFEST with "encrypt" as encrypted; False: no manifest; bytes: written
+    as they are) and the other entries as AES entries of the WinZip format – the flag of an
+    encrypted entry (bit 0) and compression method 99 in the local and the central headers –
+    unless encrypted is False or the entry is named in plain. zipfile cannot encrypt, so the
+    headers are set in the bytes; the content stays junk."""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as archive:
-        for number, name in enumerate(files):
-            archive.writestr(name, bytes([7 + number]) * 300)
+        if manifest is not False:
+            fields = {**NATIVE_MANIFEST, "encrypt": encrypted, "created_at": 1_800_000_000}
+            body = manifest if isinstance(manifest, bytes) else json.dumps(fields if manifest is None else manifest)
+            archive.writestr(name, body, compress_type=zipfile.ZIP_DEFLATED)
+        for number, entry in enumerate(files):
+            archive.writestr(entry, bytes([7 + number]) * 300)
     blob = bytearray(buf.getvalue())
-    if encrypted:
-        for signature, offset in ((b"PK\x03\x04", 6), (b"PK\x01\x02", 8)):
-            start = blob.find(signature)
-            while start >= 0:
-                blob[start + offset] |= 0x1
-                start = blob.find(signature, start + 4)
+    sealed = {entry.encode() for entry in files if encrypted and entry not in plain}
+    # (signature, offset of the flags, offset of the method, offset of the name length, offset of the name)
+    for signature, flags, method, length, start in ((b"PK\x03\x04", 6, 8, 26, 30), (b"PK\x01\x02", 8, 10, 28, 46)):
+        at = blob.find(signature)
+        while at >= 0:
+            size = int.from_bytes(blob[at + length : at + length + 2], "little")
+            if bytes(blob[at + start : at + start + size]) in sealed:
+                blob[at + flags] |= 0x1
+                blob[at + method : at + method + 2] = (99).to_bytes(2, "little")
+            at = blob.find(signature, at + 4)
     return bytes(blob)
 
 
@@ -103,7 +118,7 @@ class FakeShelly:
         self.backup_created = None
         self.uptime = 5000
         self.upload = bytearray()
-        self.manifest = {"model": "SNSW-001X16EU", "app_name": "Plus1", "fw_ver": "2.2.1", "encrypt": True}
+        self.manifest = {**NATIVE_MANIFEST, "encrypt": True}  # what Sys.UploadBackup reports
         self.restored = []  # keys of every Sys.RestoreBackup the device accepted
         # Default configuration: firmware that lists Sys.CreateDefaultConfig
         self.defaults = False

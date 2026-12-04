@@ -18,18 +18,18 @@ device are removed. The network settings are a part of their own that is never w
 unless it is named. Afterwards the device is read again: a part counts as applied only
 as far as the device then reports the values of the backup.
 
-A device backup (native, Gen2+ firmware 2.2.1 and later) is the device's own complete
+A device backup (native, Gen2+ firmware 2.2.0 and later) is the device's own complete
 backup: created with encryption always (the device makes the key and returns it once),
 written while the device restarts, downloaded and uploaded in blocks and restored as a
 whole (the device erases its file system). An archive that is not encrypted is refused
-everywhere (native_encrypted).
+everywhere (native_encrypted; native_refused logs the names of its entries).
 
 A default configuration (same firmware and detection) is a copy of the whole current setup
 that the device keeps itself: a factory reset restores it. It is set with its own password
 while the device restarts and removed without a restart (default_config_create / _clear);
 the password goes to the device only.
 
-compare, digest, summary and native_encrypted are pure; everything else talks to one
+compare, digest, summary, native_encrypted and native_entries are pure; everything else talks to one
 device (Target) with the limits and the error handling of the shelly module.
 """
 
@@ -39,11 +39,14 @@ import contextlib
 import hashlib
 import io
 import json
+import logging
 import re
 import time
 import zipfile
+import zlib
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
+from pathlib import PurePosixPath
 from typing import Any
 
 import aiohttp
@@ -64,6 +67,8 @@ from shelly import (
 # Errors that stop a restore at once instead of counting as "no answer": a refused password
 # and a certificate that needs the user's review (the device answers, but must not be trusted)
 STOP_ERRORS = (AuthError, CertificateUntrustedError, CertificateChangedError)
+
+log = logging.getLogger("sfm.backups")
 
 PART_SETTINGS = "settings"
 PART_SCRIPTS = "scripts"
@@ -981,12 +986,12 @@ async def restore(
 
 
 # ------------------------------------------------------------------ Device backup (native)
-# The device's own complete backup (component Sys, firmware 2.2.1 and later): the device
+# The device's own complete backup (component Sys, firmware 2.2.0 and later): the device
 # writes a ZIP archive while it boots, encrypted with a key only it creates; the app
 # downloads the archive in blocks and can upload it again to restore it. The key is
 # returned once by Sys.CreateBackup and never kept by the device.
 
-NATIVE_MIN_VERSION = (2, 2, 1)  # first firmware whose device backup the app uses (2.2.0 renamed device IDs)
+NATIVE_MIN_VERSION = (2, 2, 0)  # first firmware with a device backup and a default configuration
 
 NATIVE_METHOD = "Sys.CreateBackup"  # listed by Shelly.ListMethods on a device that can do it
 
@@ -1016,21 +1021,98 @@ NATIVE_GONE = "the device did not come back within 2 minutes"
 NATIVE_PLAIN = "The device backup is not encrypted – it was discarded"
 
 
+# The manifest of a device backup: the one entry the device leaves unencrypted (its fields,
+# among them "encrypt", are what Sys.UploadBackup reports); found by the base name of the
+# entry without its extension, in any case (e.g. manifest.json)
+NATIVE_MANIFEST = "manifest"
+
+NATIVE_MANIFEST_MAX = 64 * 1024  # bytes; largest manifest read (a device writes a few hundred)
+
+NATIVE_LOG_ENTRIES = 40  # entries named at most when an archive is refused as not encrypted
+
+# Errors of zipfile while an archive or the manifest in it is read
+_ZIP_ERRORS = (zipfile.BadZipFile, zipfile.LargeZipFile, ValueError, OSError, EOFError, RuntimeError,
+               NotImplementedError, zlib.error)  # fmt: skip
+
+
+def _encrypted_entry(entry: zipfile.ZipInfo) -> bool:
+    """True if the ZIP entry carries the flag of an encrypted entry (bit 0 of its general
+    purpose flags; AES entries of the WinZip format, compression method 99, set it too)."""
+    return bool(entry.flag_bits & 0x1)
+
+
+def _is_manifest(entry: zipfile.ZipInfo) -> bool:
+    """True if the entry is named like the manifest of a device backup (NATIVE_MANIFEST)."""
+    return not entry.is_dir() and PurePosixPath(entry.filename).stem.casefold() == NATIVE_MANIFEST
+
+
+def _manifest_encrypt(packed: zipfile.ZipFile, entry: zipfile.ZipInfo) -> bool:
+    """True if the manifest entry is unencrypted, readable as a JSON object and says
+    "encrypt": true. At most NATIVE_MANIFEST_MAX bytes are read."""
+    if _encrypted_entry(entry) or entry.file_size > NATIVE_MANIFEST_MAX:
+        return False
+    try:
+        with packed.open(entry) as stream:
+            raw = stream.read(NATIVE_MANIFEST_MAX + 1)
+        manifest = json.loads(raw) if len(raw) <= NATIVE_MANIFEST_MAX else None
+    except (*_ZIP_ERRORS, UnicodeDecodeError):
+        return False
+    return isinstance(manifest, dict) and manifest.get("encrypt") is True
+
+
 def native_encrypted(archive: bytes) -> bool:
-    """True if the archive is a ZIP file whose every entry is encrypted (flag bit 0 of its
-    header; AES entries set it too). Only the directory is read, nothing is decrypted. An
-    archive that is no ZIP file or holds no entry counts as not encrypted."""
+    """True if the archive is a device backup that is encrypted: a ZIP file with exactly one
+    manifest (unencrypted, see _manifest_encrypt) that says "encrypt": true, and at least one
+    other entry, every one of which carries the flag of an encrypted entry (directory entries
+    without data hold nothing and are not counted). Only the directory and the manifest are
+    read, nothing is decrypted. An archive that is no ZIP file, has no readable manifest or
+    nothing besides it counts as not encrypted."""
     try:
         with zipfile.ZipFile(io.BytesIO(archive)) as packed:
             entries = packed.infolist()
-    except (zipfile.BadZipFile, ValueError, OSError, EOFError):
+            manifests = [entry for entry in entries if _is_manifest(entry)]
+            if len(manifests) != 1 or not _manifest_encrypt(packed, manifests[0]):
+                return False
+    except _ZIP_ERRORS:
         return False
-    return bool(entries) and all(entry.flag_bits & 0x1 for entry in entries)
+    others = [e for e in entries if e is not manifests[0] and not (e.is_dir() and e.file_size == 0)]
+    return bool(others) and all(_encrypted_entry(entry) for entry in others)
+
+
+def native_entries(archive: bytes) -> str:
+    """The names of the entries of an archive with their encryption flag, for the log when
+    it is refused as not encrypted: "name (encrypted), name (plain), …" (names only, without
+    control characters, at most NATIVE_LOG_ENTRIES; never any content)."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(archive)) as packed:
+            entries = packed.infolist()
+    except _ZIP_ERRORS:
+        return "no ZIP archive"
+    if not entries:
+        return "no entries"
+    named = [
+        f"{shelly.plain(entry.filename, 120)} ({'encrypted' if _encrypted_entry(entry) else 'plain'})"
+        for entry in entries[:NATIVE_LOG_ENTRIES]
+    ]
+    more = len(entries) - len(named)
+    return ", ".join(named) + (f", … {more} more" if more > 0 else "")
+
+
+def native_refused(archive: bytes, where: str) -> bool:
+    """True if the archive must be refused because it is not encrypted (native_encrypted);
+    then a warning names where it was refused and its entries with their encryption flag
+    (native_entries), so that an archive of another layout can be recognised. `where` may
+    carry a device name from an imported file, so it is cleaned like plain."""
+    if native_encrypted(archive):
+        return False
+    entries = native_entries(archive)
+    log.warning("%s: device backup refused as not encrypted; entries: %s", shelly.plain(where, 120), entries)
+    return True
 
 
 def native_capable(gen: object, version: object, battery: object) -> bool:
     """True if a device can have a device backup by what is known of it: Gen2+, no battery
-    device (it sleeps and cannot be restarted on demand), firmware 2.2.1 or later. Whether
+    device (it sleeps and cannot be restarted on demand), firmware 2.2.0 or later. Whether
     it really has one says native_supported (the list of its methods)."""
     if not isinstance(gen, int) or gen < 2 or battery is True:
         return False
@@ -1126,7 +1208,7 @@ async def native_create(target: Target, step: Callable[[str], None]) -> tuple[by
         raise ShellyError(f"Not stored – {NATIVE_GONE}")
     step(NATIVE_DOWNLOAD)
     archive = await native_download(target)
-    if not native_encrypted(archive):
+    if native_refused(archive, f"{clip(target.origin, 80)}: new device backup"):
         raise ShellyError(NATIVE_PLAIN)
     return archive, key
 
@@ -1202,7 +1284,7 @@ async def native_restore(target: Target, key: str | None, step: Callable[[str], 
 
 
 # ------------------------------------------------------------------ Default configuration
-# The device keeps a copy of its whole current setup (component Sys, firmware 2.2.1 and
+# The device keeps a copy of its whole current setup (component Sys, firmware 2.2.0 and
 # later, detected like the device backup): a factory reset then restores that setup instead
 # of emptying the device. The first Sys.CreateDefaultConfig sets its password; replacing and
 # removing it need the same password (lost: only the button on the device itself, held for
@@ -1213,8 +1295,6 @@ async def native_restore(target: Target, key: str | None, step: Callable[[str], 
 DEFAULT_CONFIG_METHOD = "Sys.CreateDefaultConfig"  # listed by Shelly.ListMethods on a device that can do it
 
 DEFAULT_CONFIG_TOO_BIG = -108  # error code: the setup does not fit ("Not enough space (N > M bytes)"); nothing changed
-
-DEFAULT_CONFIG_PASSWORD_MAX = 128  # characters; longest password accepted for a default configuration
 
 # Steps of setting a default configuration (progress of the dialog)
 DEFAULT_REQUEST = "request"
@@ -1235,15 +1315,6 @@ class DefaultConfigTooBig(ShellyError):
         self.needed = int(found.group(1)) if found else None
         self.limit = int(found.group(2)) if found else None
         super().__init__(f"Not enough space on the device – nothing was changed ({clip(detail, 120)})")
-
-
-def default_config_password(value: object) -> str:
-    """A password of a default configuration as the user enters it: printable, 1 to
-    DEFAULT_CONFIG_PASSWORD_MAX characters, taken as it is (spaces count); ValueError
-    otherwise (the text names no value)."""
-    if not isinstance(value, str) or not 0 < len(value) <= DEFAULT_CONFIG_PASSWORD_MAX or not value.isprintable():
-        raise ValueError("Enter the password of the default configuration (1–128 characters)")
-    return value
 
 
 def _number(value: object) -> int | None:

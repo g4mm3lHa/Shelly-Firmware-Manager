@@ -247,6 +247,7 @@ def build_ui_app(mgr: Manager, ingress_ip: str = INGRESS_PROXY_IP, app_version: 
     app.router.add_post("/api/backups/run", backups.backups_run)
     app.router.add_post("/api/backups/run/clear", backups.backups_run_clear)
     app.router.add_post("/api/backups/run/keys", backups.backups_run_keys)
+    app.router.add_post("/api/backups/keys", backups.backup_keys)
     app.router.add_post("/api/backups/restore/clear", backups.restore_clear)
     app.router.add_get("/api/backups/download/{token}", backups.backup_download_file)
     app.router.add_post("/api/backups/import/check", backups.backup_import_check)

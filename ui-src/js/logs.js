@@ -20,6 +20,7 @@ const LOG_FILTERS = {all: [t("All"), () => true], checks: [t("Checks"), e => e.k
   installs: [t("Installations"), e => e.kind === "install"], schedules: [t("Schedules"), e => e.kind === "schedule"],
   // Backups: their own entries and the runs of a schedule with the action "Backup"
   backups: [t("Backups"), e => e.kind === "backup" || (e.kind === "schedule" && e.action === "Backup")],
+  configs: [t("Default configurations"), e => e.kind === "config"],
   settings: [t("Settings"), e => ["setting", "password", "options", "connection"].includes(e.kind)],
   warnings: [t("Warnings"), e => severity(e) === "warning"], errors: [t("Errors"), e => severity(e) === "error"]};
 const logFilter = filterControl(Object.entries(LOG_FILTERS).map(([key, [label]]) => [key, label]),
@@ -58,9 +59,7 @@ const RUN_RESULTS = {ok: "okc", unreachable: "bad", refused: "bad"};
 const BACKUP_REASONS = {manual: "manual", update: "before update", downgrade: "before downgrade", schedule: "schedule", restore: "before restore"};
 const BACKUP_EVENTS = {stored: "stored", failed: "failed", pruned: "removed", deleted: "deleted", restored: "restored",
   restore_failed: "restore failed", downloaded: "downloaded", imported: "imported", run: "run",
-  compared: "compared after the update", key_shown: "key shown", keys_deleted: "keys deleted",
-  default_set: "default configuration set", default_failed: "default configuration not set", default_removed: "default configuration removed",
-  default_remove_failed: "default configuration not removed", default_passwords_deleted: "passwords of default configurations deleted"};
+  compared: "compared after the update", key_shown: "key shown", keys_shown: "keys shown", keys_deleted: "keys deleted"};
 // Why a device of a run of device backups got an app backup instead
 const BACKUP_FALLBACKS = {gen1: "Gen 1", battery: "battery device", unsupported: "the device cannot do a device backup"};
 /** "app backup stored instead (Gen 1)" of a device of a run of device backups. */
@@ -87,12 +86,7 @@ function backupLine(e) {
       (e.not_applied ? ` · ${e.not_applied} not applied` : "");
     case "key_shown": return `${e.device}: key of the device ${of} shown`;
     case "keys_deleted": return `Stored keys of device backups deleted (${e.count}) – key storage switched off`;
-    // Default configuration of a device (never its password)
-    case "default_set": return `${e.device}: default configuration ${e.replaced ? "replaced" : "set"}`;
-    case "default_failed": return `${e.device}: default configuration not ${e.replaced ? "replaced" : "set"}`;
-    case "default_removed": return `${e.device}: default configuration removed`;
-    case "default_remove_failed": return `${e.device}: default configuration not removed`;
-    case "default_passwords_deleted": return `Stored passwords of default configurations deleted (${e.count}) – password storage switched off`;
+    case "keys_shown": return `Stored keys of device backups shown (${e.count}) – store export`;
     case "restore_failed": return `${e.device}: restoring the ${of}${fromDevice(e)} failed`;
     case "downloaded": return `${e.device}: ${of} downloaded`;
     case "imported": return `${e.device}: ${of} imported · ${fmtSize(e.size)} · ${backupParts(e.parts)}`;
@@ -101,6 +95,18 @@ function backupLine(e) {
       : `${e.device}: compared after the update · ${plural(e.changed ?? 0, "setting")} changed · ${plural(e.new_fields ?? 0, "new field")}` +
         (e.gone_fields ? ` · ${plural(e.gone_fields, "removed field")}` : "") + (e.scripts_before ? ` · ${plural(e.scripts_before, "script")} ran before` : "");
     default: return `${e.device}: backup ${e.event}`;
+  }
+}
+/** Main line of a default configuration entry (kind "config": one per setting, replacing or
+ *  removal and per deletion of the stored passwords; never a password). */
+function configLine(e) {
+  switch (e.event) {
+    case "default_set": return `${e.device}: default configuration ${e.replaced ? "replaced" : "set"}`;
+    case "default_failed": return `${e.device}: default configuration not ${e.replaced ? "replaced" : "set"}`;
+    case "default_removed": return `${e.device}: default configuration removed`;
+    case "default_remove_failed": return `${e.device}: default configuration not removed`;
+    case "default_passwords_deleted": return `Stored passwords of default configurations deleted (${e.count}) – password storage switched off`;
+    default: return `${e.device}: default configuration ${e.event}`;
   }
 }
 /** Main line of a run of "Back up now" over several devices. */
@@ -265,10 +271,13 @@ const KINDS = {
     },
     summary: e => e.event === "run" ? [`Backup run · ${plural(e.devices ?? 0, "device")}`, e.result]
       : e.event === "keys_deleted" ? ["Stored keys of device backups deleted", `${e.count}`]
-        : e.event === "default_passwords_deleted" ? ["Stored passwords of default configurations deleted", `${e.count}`]
-        : String(e.event).startsWith("default_") ? [`${e.device}: ${BACKUP_EVENTS[e.event] || e.event}`]
+        : e.event === "keys_shown" ? ["Stored keys of device backups shown", `${e.count}`]
         : [`${e.device}: backup ${BACKUP_EVENTS[e.event] || e.event}`],
     tile: e => e.event === "run" && e.findings?.length ? [backupRunFindings(e)] : comparedOpens(e) ? [el("div", backupLine(e)), comparedDetails(e)] : null},
+  config: {label: "Default configuration",   // default configurations of devices: set, replaced, removed, stored passwords deleted
+    content: e => [el("div", configLine(e)), errorLine(e)].filter(Boolean),
+    summary: e => e.event === "default_passwords_deleted" ? ["Stored passwords of default configurations deleted", `${e.count}`]
+      : [configLine(e)]},
   connection: {label: "Connection test",   // connection test of the download server: a failed one opens with its error
     content: e => e.error ? [keptDetails(`log-${e.id}-conn`, connectionLine(e), connectionDetails(e))] : [el("div", connectionLine(e))],
     summary: e => [e.ok ? "Download server reachable" : "Download server not reachable"],

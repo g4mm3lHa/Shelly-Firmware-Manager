@@ -85,7 +85,7 @@ as the UI change). Read when you change the Backups tab, a backup dialog or the 
 
 ## Device backups (native) (3.15.0, PLAN.md decisions 1-11, mockups `3.15.0-native-backup` sheets 1-6)
 - **Kind:** an additional kind next to the app backup, which stays the default. Only a
-  device detected for sure (Gen2+, firmware 2.2.1 or later, no battery device,
+  device detected for sure (Gen2+, firmware 2.2.0 or later, no battery device,
   `Sys.CreateBackup` in `Shelly.ListMethods`) makes one; any other device gets an app backup
   without restart (yellow line "App backup stored (…)" in the result). No main switch.
 - **Marks:** only a device backup has a tag: green "Device backup (native)"; contents
@@ -93,10 +93,17 @@ as the UI change). Read when you change the Backups tab, a backup dialog or the 
 - **Back up now:** section "Backup type" on top (App backup preselected, Device backup
   (native) with its text); with the device backup a yellow hint (restart, key, fallback,
   the setting that stores keys). Device list tags "Device backup possible" / "App backup
-  only" only where known for sure. One device that can: small dialog "Back up <name>" with
-  the same choice; a device that cannot goes straight to the app backup.
+  only" only where known for sure. One device (its row, its "Backups" dialog): always the
+  small dialog "Back up <name>" with the same choice; unless the device is detected for sure,
+  "Device backup (native)" is greyed out with the reason below its text (Gen 1, battery
+  device, does not list device backups, not known yet – check it first) and a hint announces
+  the app backup ("This device gets an app backup – it is not restarted."); with the device
+  backup chosen, the yellow note says that a device that does not offer one when asked gets
+  an app backup without restart (BEFUNDE-rc1 A2, approved 2026-12-04).
 - **Progress and result:** one device shows its steps (creating, restarting, waiting,
-  downloading, storing). Result "n of m devices backed up (x device backups, y app
+  downloading, storing); before the first step "Checking the device …". A device that gets an
+  app backup instead shows no step but the line "Storing an app backup instead" with the
+  reason, and its result keeps the yellow line (BEFUNDE-rc1 F2). Result "n of m devices backed up (x device backups, y app
   backups)". Keys not stored: section "Keys of the device backups" with one row per device
   (name, key, copy icon), "Copy all" top right above the list with the copy icon (lines
   "Device: key"), yellow box (shown only now, Wi-Fi passwords inside, keep apart, the
@@ -105,6 +112,13 @@ as the UI change). Read when you change the Backups tab, a backup dialog or the 
 - **Show key:** while keys are stored, a key icon per device backup opens "Key of the
   device backup": hidden key, "Show" fetches it (POST, no-store), copy icon, yellow box
   (whoever has key and file reads everything; not in the log).
+- **Keys in the store export (BEFUNDE-rc1 A4):** the export carries device backups without
+  their keys; while the store holds device backups, the export dialog has section "Keys of the
+  device backups" (hint: without its key a device backup cannot be restored after an import) with
+  "Show stored keys": a click fetches every stored key (POST, no-store; log entry with the
+  count only) and lists them like the result of a run (row "device · date", copy icon per
+  row, "Copy all" above), then the yellow box about Wi-Fi passwords; none stored: "No keys of
+  device backups are stored in this app." No file.
 - **Download:** the device's own ZIP; dialog with value list (type Device backup
   (native)), yellow box (device key, not an app password; without the key no restore),
   with stored keys a section "Key of the backup" (hidden, "Show key"); "Download" only after
@@ -121,7 +135,8 @@ as the UI change). Read when you change the Backups tab, a backup dialog or the 
   backups (app backups: own device only). Check list: same device (green) or "Another
   device of the same model" (yellow: cloud, Bluetooth pairings and Matter set up again),
   another model (red, only "Close"), firmware supports the restore, reachable, key stored
-  in this app (else a required key field). Red box (file system erased, ALL replaced,
+  in this app (then section "Key" with the hint "The stored key is used.", BEFUNDE-rc1 A3;
+  else a required key field). Red box (file system erased, ALL replaced,
   immediate restart; app backup "Before restore" first, no restart) with the required tick
   "I know the device is erased and restarts at once"; red "Restore" enabled after it.
   Progress: Before restore, upload, restore, waiting for the device.

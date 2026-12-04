@@ -34,7 +34,11 @@ as the UI change). Read when you change the Settings tab, the firmware store dia
   passwords …"; while passwords are stored (saved value) it opens "Stop managing default
   configurations?" (stored passwords are deleted on save, red box; Cancel / red "Delete
   passwords"). Unticking "Store passwords …" while passwords are stored opens "Stop storing
-  passwords?" (same buttons); ticking it needs no popup. Cancel restores the ticks, and so does
+  passwords?" (same buttons); ticking it while none are stored opens "Store passwords of default
+  configurations?" (3.15.0-rc1 findings A7: stored encrypted in this app like the device
+  passwords, replacing and removing then use them automatically; yellow box: whoever reads the
+  app data can decrypt them; Cancel / blue "Store passwords"; Cancel leaves it off). The tick of
+  "Manage default configurations?" sets it without this popup. Cancel restores the ticks, and so does
   ticking "Manage …" again before the save (back to its saved value: "Store passwords …" gets its
   earlier tick back); the change applies with "Save settings".
 - **Base colour (live test 3.13.0-rc2, finding D; mockup `3.13.0-grundfarbe` variant B, approved
@@ -100,7 +104,9 @@ as the UI change). Read when you change the Settings tab, the firmware store dia
   "Export" is enabled only after it and starts the browser download. A prepared export
   that is older than its download period is refused in the dialog ("Export expired –
   please start it again.", 2026-11-21); too little free disk space is reported when the
-  dialog opens.
+  dialog opens. While the store holds device backups, a section "Keys of the device backups"
+  with "Show stored keys" lists the keys stored in this app (see `backups.md`, keys in the store
+  export; BEFUNDE-rc1 A4).
 - **Import (8c A):** step 1 file + password + "Check file" (the hint names the maximum
   import size). Step 2: success icon, value list (file, exported, size), section
   "Result" with counts new / already stored – data added if missing / conflict – stored

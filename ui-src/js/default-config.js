@@ -4,9 +4,9 @@
 // the request of a dialog; no answer and no state carries it.
 import {
   $, api, attachTip, box, checkLine, checkbox, closeModal, confirmDialog, devUrl, el, field, fmt, fmtSize, formError, gateButton, input,
-  message, messageBody, modal, modalOpen, section, t, ui, valueList, warnBox,
+  loadLocal, message, messageBody, modal, modalOpen, saveLocal, section, t, ui, valueList, warnBox,
 } from "./core.js";
-import {featureStrip} from "./device-settings.js";
+import {PASSWORD_MAX, featureStrip, newPasswordError} from "./device-settings.js";
 import {follow} from "./backups.js";
 import {serverText} from "./server-texts.js";
 
@@ -47,6 +47,15 @@ export function defaultConfigPill(d, why) {
 }
 
 // ---------------------------------------------------------------- Dialog
+// Random ID of this browser, sent with "Set as default" / "Replace": only the browser that
+// started a setting opens its result by itself. Kept in localStorage (also across tabs and
+// reloads, loadLocal/saveLocal); without it, in memory for this page.
+const CLIENT = (() => {
+  const kept = loadLocal("default-config-client");
+  if (typeof kept === "string" && /^[0-9a-f]{32}$/.test(kept)) return kept;
+  const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join("");
+  saveLocal("default-config-client", id); return id;
+})();
 // Password lost: what the Shelly itself offers (the button held for 30 seconds)
 const LOST = () => t("Password lost: only holding the button on the device itself for 30 seconds removes the default configuration – it returns the device to its true factory settings.");
 const STORED = () => t("Stored in this app · used automatically");
@@ -58,7 +67,8 @@ function passwordHint(first) {
 }
 /** Status strip of the dialogs (opened only while the status is known): icon, name, "Set" (yellow) or "Not set". */
 const strip = dc => featureStrip("fileCog", TITLE(), dc.exists ? "warn" : "off", dc.exists ? t("Set") : t("Not set"));
-const passwordInput = () => input("password", {autocomplete: "new-password", maxLength: 128, spellcheck: false});
+// Same rule as the device passwords (Gen2+): 1 to PASSWORD_MAX characters, checked again by the server
+const passwordInput = () => input("password", {autocomplete: "new-password", maxLength: PASSWORD_MAX, spellcheck: false});
 /** Row "Password: Stored in this app · used automatically" with the button that shows the
  *  password field instead (a stored password the device refuses can be overridden). */
 function storedRow(typeInstead) {
@@ -75,7 +85,7 @@ export function openDefaultConfig(d, why, typed = false) {
   if (why) { message(TITLE(), why, "warning", "fileCog"); return; }
   const dc = configOf(d), set = dc.exists === true, stored = set && !!dc.password_stored && !typed;
   if (!set && dc.exists !== false) {
-    message(TITLE(), t("The status of the default configuration is not known yet – run “Check now” first"), "info", "fileCog"); return;
+    message(TITLE(), t("The status of the default configuration is not known yet – check first"), "info", "fileCog"); return;
   }
   const pw = passwordInput(), again = passwordInput(), {line, show} = formError();
   const password = stored ? [...storedRow(() => openDefaultConfig(d, null, true)), el("p", LOST(), "hint")]
@@ -84,9 +94,10 @@ export function openDefaultConfig(d, why, typed = false) {
         passwordHint(t("Needed later to replace or remove the default configuration."))];
   const [ack, ackLabel] = checkbox(t("I understand that the device restarts now and that a factory reset no longer empties it"));
   const go = async () => {
-    if (!stored && !set && pw.value !== again.value) { show(t("The passwords do not match")); return; }
+    const wrong = !stored && newPasswordError(pw.value, set ? pw.value : again.value);
+    if (wrong) { show(wrong); return; }
     try {
-      await api(`${devUrl(d)}/default-config`, {confirm: true, acknowledged: true, ...(stored ? {} : {password: pw.value})});
+      await api(`${devUrl(d)}/default-config`, {confirm: true, acknowledged: true, client: CLIENT, ...(stored ? {} : {password: pw.value})});
     } catch (e) { show(e.message); return; }
     openProgress(d.name);
   };
@@ -133,13 +144,15 @@ function openProgress(name) {
   });
 }
 /** A finished setting whose result was not shown yet (its dialog was closed while it ran,
- *  or the page loaded anew): the result opens once no other dialog is open. */
+ *  or the page loaded anew): the result opens once no other dialog is open – only in the
+ *  browser that started it (CLIENT); other browsers show nothing. */
 export function showDefaultConfigResult(s) {
   const job = s.default_config_job;
-  if (job && job.finished && !modalOpen()) openProgress(job.device);
+  if (job && job.finished && job.client === CLIENT && !modalOpen()) openProgress(job.device);
 }
 /** Content of the finished dialog: success with the steps and where the password is; the
- *  device's numbers when the setup does not fit; else the error. */
+ *  device's numbers when the setup does not fit; else the error (failed from the restart on:
+ *  the server checks the device again after a short wait). */
 function result(job, list) {
   if (job.ok) {
     const done = job.replace ? t("{name}: default configuration replaced. A factory reset restores today's setup.", {name: job.device})
@@ -156,7 +169,8 @@ function result(job, list) {
   }
   const early = job.step !== "restart";
   return [messageBody(job.error ? serverText(job.error) : t("The default configuration was not set."), "error"), list,
-    early ? el("p", t("Nothing was changed and the device was not restarted."), "hint") : null].filter(Boolean);
+    el("p", early ? t("Nothing was changed and the device was not restarted.")
+      : t("The device is checked again in 10 seconds; its status then shows whether the default configuration was stored."), "hint")];
 }
 /** "Remove default configuration?": no restart; its password (or the stored one; typed: the
  *  field although one is stored) and the red "Remove". The device keeps running as it is; the

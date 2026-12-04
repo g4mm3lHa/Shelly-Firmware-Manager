@@ -321,7 +321,7 @@ def clean_imported(meta: dict[str, Any], data: dict[str, Any]) -> dict[str, Any]
         raise BackupError("Damaged backup file: its time lies in the future")
     if clean["kind"] == KIND_NATIVE:
         archive = native_archive(data)
-        if not shelly_backup.native_encrypted(archive):
+        if shelly_backup.native_refused(archive, f"{clean.get('device') or '?'}: import"):
             raise BackupError(shelly_backup.NATIVE_PLAIN)
         clean["digest"] = native_digest(archive)
         return clean

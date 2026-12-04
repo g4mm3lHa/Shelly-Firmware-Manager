@@ -835,6 +835,9 @@ class ManagerCore:
         self._default_password: str | None = None
         self._default_typed = False  # the password of the running one was typed (stored after success)
         self._default_removing: set[str] = set()  # devices whose default configuration is being removed
+        # Devices held by the check after a failed default configuration (reserved, waiting or
+        # running): a scheduled check waits for them (Checks.scan) instead of being cancelled
+        self._rechecks: set[str] = set()
         self._backup_download = Pending()  # prepared download of one backup
         self._backup_import = Pending()  # staged backup file of an import
         # (firmware ID, version) -> running provide task (single flight)

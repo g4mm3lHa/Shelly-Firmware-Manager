@@ -273,6 +273,11 @@ def _sent_texts() -> list[str]:
                         if isinstance(node, ast.FunctionDef) and node.name == "install_time")
     texts += [text for node in ast.walk(install_time) if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
               and node.func.id == "ValueError" for text in _texts_of(node.args[0])]
+    # Refusals of a device or default configuration password (credentials.validate_password)
+    validate_password = next(node for node in ast.walk(ast.parse((app / "credentials.py").read_text()))
+                             if isinstance(node, ast.FunctionDef) and node.name == "validate_password")
+    texts += [text for node in ast.walk(validate_password) if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+              and node.func.id == "ValueError" for text in _texts_of(node.args[0])]
     # The refusals while other work runs (block_text names a running schedule)
     texts += [*manager_core.BLOCKER_TEXTS.values(), manager_devices.GEN1_TOO_LONG]
     # Refusal of an invalid Gen1 user name (password dialogs)

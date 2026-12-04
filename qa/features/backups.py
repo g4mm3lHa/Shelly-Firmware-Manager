@@ -315,6 +315,13 @@ def _back_up_now(c):
     case, f, page = c.case, c.f, c.page
     _open_tab(c)
     f.locator("#bk-cards .bk-none", has_text="Terrace").locator("button").click()
+    # Firmware 1.4.0: the backup type is shown, the device backup greyed out with its reason
+    f.wait_for_selector("#dlg .modes")
+    d = dialog(f)
+    check(f"{case}: Back up now – one device: device backup greyed out with the reason",
+          f.locator("#dlg input[value=native]").is_disabled() and "firmware older than 2.2.0" in d["body"]
+          and "This device gets an app backup" in d["body"], d["body"][:200])
+    f.locator("#dlg-btns button", has_text="Back up").last.click()
     done = wait_until(lambda: "Backup of Terrace stored" in dialog(f)["body"], timeout=15)
     check(f"{case}: Back up now – one device", done, dialog(f)["body"][:160])
     f.locator("#dlg-btns button", has_text="Close").click()

@@ -280,6 +280,16 @@ function hiddenKey(b, buttonText) {
   };
   return row;
 }
+/** Keys of device backups as rows with a copy icon each; label(k) names a row ("Copy all"
+ *  above the rows copies the lines "label: key"); without label one key without a name.
+ *  Used by the result of a run and by the store export (keys stored in this app). */
+export function keyList(keys, label) {
+  const rows = keys.map(k => box("div", "bk-key", label ? el("div", label(k), "bk-keyname") : null,
+    box("div", "bk-pwrow", ...keyCopy(k.key, t("Key of {name}", {name: label ? label(k) : k.device})))));
+  if (!label) return rows;
+  const all = keys.map(k => `${label(k)}: ${k.key}`).join("\n");
+  return [box("div", "bk-keys-head", el("span", t("Copy all"), "sub"), iconButton("copy", t("Copy all keys"), () => copyText(all))), ...rows];
+}
 /** Hint of every note about device backups while their keys are not stored. */
 const KEYS_SETTING_HINT = () => t("Storing the keys can be switched on in Settings → Backups (“Store keys of device backups”).");
 /** "Show key" of a device backup: its key after a click on "Show", the warning, "Close". */
@@ -404,36 +414,54 @@ function deleteBackup(d, b, back) {
 /** Text of a stored backup in a result ("14 KB · settings, 2 scripts, …"). */
 const storedLine = r => `${fmtSize(r.size)} · ${partsText(r.parts)}`;
 /** Section "Backup type" (App backup preselected) and the yellow note of a device backup
- *  (restart, key, app backup instead; several: one after the other). Returns {node, native() (the
- *  radio of the device backup is chosen), note}. */
-function typeChoice(name, several) {
+ *  (restart, key, app backup instead; several: one after the other). off: why the device
+ *  backup cannot be chosen (one device not detected for sure) – the option is greyed out
+ *  with that reason and a hint announces the app backup. Returns {node, native() (the
+ *  radio of the device backup is chosen)}. */
+function typeChoice(name, several, off = null) {
   const s = ui.state || {}, keys = !!s.backup_keys_store, parallel = s.backup_native_parallel || 1;
-  const option = (title, text, checked) => radio(name, [box("span", "bk-type", el("strong", title), el("span", text))], checked);
+  const option = (title, text, checked, why) => radio(name, [box("span", "bk-type" + (why ? " off" : ""), el("strong", title), el("span", text),
+    why ? el("span", why, "bk-type-why") : null)], checked);
   const [app, appRow] = option(t("App backup"),
     t("Settings, scripts, schedules and webhooks, stored encrypted in this app. The device is not restarted. Works for every Shelly."), true);
   const [native, nativeRow] = option(t("Device backup (native)"),
-    t("The device creates a complete backup itself (also cloud connection, Bluetooth pairings, Matter, energy counters). The device restarts once – relays and automations are interrupted for a moment. Needs firmware 2.2.1 or later (Gen 3, Gen 4 and current Gen 2)."),
-    false);
-  app.value = "app"; native.value = "native";
+    t("The device creates a complete backup itself (also cloud connection, Bluetooth pairings, Matter, energy counters). The device restarts once – relays and automations are interrupted for a moment. Needs firmware 2.2.0 or later (Gen 3, Gen 4 and current Gen 2)."),
+    false, off);
+  app.value = "app"; native.value = "native"; native.disabled = !!off;
   const note = warnBox([
-    several ? t("Devices that cannot do a device backup (Gen 1, older firmware, battery devices) get an app backup without restart.") : "",
+    several ? t("Devices that cannot do a device backup (Gen 1, older firmware, battery devices) get an app backup without restart.")
+      : t("If the device does not offer a device backup when it is asked, it gets an app backup without restart instead."),
     t("The device restarts once. The backup is encrypted with a key that only the device creates."),
     keys ? t("The key is stored encrypted in this app; “Show key” in the Backups tab shows it again.")
       : t("The key is shown once after the backup and not stored. Without it the backup cannot be restored – keep it safe.") + " " + KEYS_SETTING_HINT(),
     several ? (parallel === 1 ? t("Devices are backed up one after the other (Settings → Backups: “Devices backed up at the same time”, now 1).")
       : t("{n} devices are backed up at the same time (Settings → Backups: “Devices backed up at the same time”).", {n: parallel})) : ""]);
   const sync = () => { note.hidden = !native.checked; };
-  const node = box("div", "modes", appRow, nativeRow, note);
+  const instead = off ? el("p", t("This device gets an app backup – it is not restarted."), "hint") : null;
+  const node = box("div", "modes", appRow, nativeRow, note, instead);
   node.addEventListener("change", sync); sync();
   return {node, native: () => native.checked};
 }
-/** "Back up now" for one device. A device that can make a device backup gets the small
- *  choice "Backup type" first; an app backup: progress line, then a success message (or the
- *  error); a device backup runs as a run of one device (steps, then the key). */
+// Why a device cannot make a device backup (keys: the fallbacks of a run)
+const NATIVE_OFF = {gen1: t("Gen 1 devices cannot make a device backup."), battery: t("Battery devices cannot make a device backup."),
+  unsupported: t("The device does not list device backups (firmware older than 2.2.0, or a model without them).")};
+/** Why one device cannot make a device backup by what is known of it (d: gen, battery,
+ *  native – true only when detected for sure), or null when it can. */
+function nativeOff(d, native) {
+  if (native === true) return null;
+  if (d.gen === 1) return NATIVE_OFF.gen1;
+  if (d.battery) return NATIVE_OFF.battery;
+  if (native === false) return NATIVE_OFF.unsupported;
+  return t("Not known yet whether this device can make a device backup – check it first.");
+}
+/** "Back up now" for one device: the small choice "Backup type" first (the device backup
+ *  greyed out with its reason unless the device can surely make one); an app backup:
+ *  progress line, then a success message (or the error); a device backup runs as a run of
+ *  one device (steps, then the key). */
 function backupOne(d, back) {
-  const native = d.native ?? (((ui.state && ui.state.devices) || []).find(x => x.id === d.id) || {}).native_backup;
-  if (native !== true) { appBackupOne(d, back); return; }
-  const title = t("Back up {name}", {name: d.name}), type = typeChoice("bk-type1", false);
+  const dev = ((ui.state && ui.state.devices) || []).find(x => x.id === d.id) || {};
+  const off = nativeOff({gen: d.gen ?? dev.gen, battery: d.battery ?? dev.battery}, d.native ?? dev.native_backup);
+  const title = t("Back up {name}", {name: d.name}), type = typeChoice("bk-type1", false, off);
   modal(title, [section(t("Backup type"), type.node)], [{text: t("Cancel"), cancel: true, action: back},
     {text: t("Back up"), kind: "primary", action: async () => {
     if (!type.native()) { appBackupOne(d, back); return; }
@@ -506,7 +534,9 @@ function nativeSteps(list, step) {
   list.replaceChildren(...NATIVE_STEPS.map(([, text], i) => checkLine(i < at ? "ok" : i === at ? "run" : "wait", text)));
 }
 /** Backup run of several devices (or the device backup of one device): progress (bar and
- *  the devices done so far; one device backup: its steps), then the result per device.
+ *  the devices done so far; one device backup: its steps – none while the device is asked
+ *  whether it can make one, and none once it gets an app backup instead), then the result
+ *  per device.
  *  Closing the result forgets the run on the server. */
 function openRun(back = toTab) {
   const title = t("Back up now");
@@ -524,7 +554,10 @@ function openRun(back = toTab) {
         single = el("ul", null, "prechk");
         head.replaceChildren(el("p", t("{name}: device backup", {name: job.device || "…"}), "hint"), single);
       }
-      nativeSteps(single, Object.values(job.steps || {})[0] || "create");
+      const fallback = Object.values(job.fallbacks || {})[0], step = Object.values(job.steps || {})[0];
+      if (fallback) single.replaceChildren(checkLine("run", t("Storing an app backup instead"), NATIVE_OFF[fallback] || NATIVE_OFF.unsupported));
+      else if (step) nativeSteps(single, step);
+      else single.replaceChildren(checkLine("run", t("Checking the device …")));
       list.parentNode.hidden = true;
       return false;
     }
@@ -556,7 +589,8 @@ async function runResult(job, results, list, back) {
   }
   if (one && native.length) text = t("Device backup of {name} stored ({size}, complete).", {name: native[0].device, size: fmtSize(native[0].size)});
   const kind = stored === job.total && !results.some(r => r.fallback) ? "success" : stored ? "warning" : "error";
-  const content = [messageBody(text, kind), one ? null : section(t("Result"), list)];
+  // One device backup: its message says it all; an app backup instead shows its result line
+  const content = [messageBody(text, kind), one && native.length ? null : section(t("Result"), list)];
   if (!keys.length) {
     if (native.length && job.keys_stored) {
       content.push(el("p", tn(native.length, "The key of the device backup is stored encrypted in this app; “Show key” in the Backups tab shows it.",
@@ -565,12 +599,8 @@ async function runResult(job, results, list, back) {
     modal(title, content.filter(Boolean), [{text: t("Close"), cancel: true, action: close}], "backup");
     return;
   }
-  const rows = keys.map(k => box("div", "bk-key", one ? null : el("div", k.device, "bk-keyname"),
-    box("div", "bk-pwrow", ...keyCopy(k.key, t("Key of {name}", {name: k.device})))));
-  const all = keys.map(k => `${k.device}: ${k.key}`).join("\n");
-  const copyAll = box("div", "bk-keys-head", el("span", t("Copy all"), "sub"), iconButton("copy", t("Copy all keys"), () => copyText(all)));
   const [saved, savedLabel] = checkbox([el("span", tn(keys.length, "I have saved the key", "I have saved the keys"))], false, "bk-sure");
-  content.push(section(one ? t("Key of the backup") : t("Keys of the device backups"), one ? null : copyAll, ...rows),
+  content.push(section(one ? t("Key of the backup") : t("Keys of the device backups"), ...keyList(keys, one ? null : k => k.device)),
     warnBox([tn(keys.length, "This key is shown only now and not stored anywhere. Without it the device backup cannot be restored.",
       "These keys are shown only now and not stored anywhere. Without its key a device backup cannot be restored."),
     t("The backups also contain the Wi-Fi passwords of the devices. Keep the keys and the files apart."), KEYS_SETTING_HINT()]), savedLabel);
@@ -739,7 +769,7 @@ async function openNativeRestore(d, b, back, target = d.id && !d.removed ? d.id 
     : checkLine("warn", t("Another device of the same model"),
       t("Allowed. Cloud connection, Bluetooth pairings and Matter must be set up again on this device.")));
   checks.append(r.supported ? checkLine("ok", t("Firmware supports the restore"))
-    : checkLine("err", t("Firmware does not support the restore"), t("A device backup needs firmware 2.2.1 or later with device backups on the device.")));
+    : checkLine("err", t("Firmware does not support the restore"), t("A device backup needs firmware 2.2.0 or later with device backups on the device.")));
   checks.append(checkLine("ok", t("Device reachable")));
   if (r.key_stored) checks.append(checkLine("ok", t("Key stored in this app"), t("It is used automatically")));
   if (!r.supported) { stop(); return; }
@@ -748,7 +778,8 @@ async function openNativeRestore(d, b, back, target = d.id && !d.removed ? d.id 
   const [sure, sureLabel] = checkbox([el("span", t("I know the device is erased and restarts at once"))], false, "bk-sure");
   const error = formError();
   const content = [info, choice, section(t("Check"), checks),
-    r.key_stored ? null : section(t("Key"), field(t("Key of the device backup"), key),
+    // The key stored in this app needs no field; the section says that it is used
+    r.key_stored ? section(t("Key"), el("p", t("The stored key is used."), "hint")) : section(t("Key"), field(t("Key of the device backup"), key),
       el("p", t("The key was shown after the backup. It is not stored in this app.") + " " + KEYS_SETTING_HINT(), "hint")),
     warnBox([
       t("Restoring erases the file system of the device and replaces ALL settings, scripts, schedules and the Wi-Fi with the content of the backup. The device restarts immediately."),

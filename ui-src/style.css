@@ -1032,6 +1032,8 @@ table.bk-diff td.bk-new{color:var(--link-text);font-weight:600}
 .bk-pwrow{display:flex;gap:6px;align-items:center}.bk-pw{flex:1;min-width:0;font-family:var(--font-mono)}
 /* Device backups: backup type with its text, keys of a run ("Copy all" right above the list) */
 .bk-type{display:inline-flex;flex-direction:column;gap:2px}.bk-type span{color:var(--secondary-text-color)}
+/* Backup type that cannot be chosen: greyed out, its reason below the text */
+.bk-type.off strong{color:var(--secondary-text-color)}.bk-type .bk-type-why{color:var(--primary-text-color);font-style:italic}
 .bk-keys-head{display:flex;justify-content:flex-end;align-items:center;gap:4px}
 .bk-key{margin-top:6px}.bk-keyname{font-weight:600;margin-bottom:4px}
 .bk-form{display:flex;flex-direction:column;gap:8px}
