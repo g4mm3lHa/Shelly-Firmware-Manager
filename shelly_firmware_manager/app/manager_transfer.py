@@ -301,7 +301,9 @@ class Transfers(FirmwareStore):
         runs through a browser link that cannot show an error. The backups of the
         device settings are part of the export, encrypted with the key of the export
         password. Returns {"token", "password", "files", "downloads", "uploads",
-        "imports", "size", "backups", "filename", "expires_in"}."""
+        "imports", "size", "backups", "native_backups", "filename", "expires_in"};
+        "backups" counts every stored backup, "native_backups" only the device backups
+        (the dialog shows their stored keys only when there are any)."""
         if not self.firmware and not self.backups.entries:
             raise ShellyError("The firmware store is empty – nothing to export")
         if self._free_space() < self.store_size() + SPACE_MARGIN:
@@ -320,6 +322,7 @@ class Transfers(FirmwareStore):
             "imports": sources.count(SOURCE_IMPORT),
             "size": self.store_size(),
             "backups": len(self.backups.entries),
+            "native_backups": sum(1 for e in self.backups.entries if e.get("kind") == backup_store.KIND_NATIVE),
             "filename": time.strftime("shelly-firmware-store-%Y-%m-%d.zip"),
             "expires_in": EXPORT_TTL_S,  # seconds the download stays possible
         }

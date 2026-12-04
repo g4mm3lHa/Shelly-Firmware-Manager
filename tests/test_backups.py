@@ -1199,7 +1199,7 @@ async def test_store_export_carries_the_backups(backed, net, shellys, tmp_path):
     second = await mgr.backup_now(B, "alice")
     mgr.keep_backup(first["id"], True)
     prepared = await mgr.prepare_export("alice")
-    assert prepared["backups"] == 2
+    assert prepared["backups"] == 2 and prepared["native_backups"] == 0  # app backups only: no section of keys
     path, _name = await mgr.build_export(prepared["token"], "3.11.0")
     raw = path.read_bytes()
     assert b"Backups/AABBCC00000A/" in raw and b"auto-light" not in raw

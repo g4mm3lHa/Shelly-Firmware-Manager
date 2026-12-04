@@ -19,7 +19,7 @@ into a script or a webhook or action URL is, see shelly_backup).
 Device backups (kind "native", see shelly_backup): the device makes a complete backup of
 itself while it restarts, encrypted with a key only it creates. Chosen per "Back up now",
 per single device and per schedule; a device that cannot do one (sure detection only:
-Gen2+, no battery device, firmware 2.2.1 or later, Sys.CreateBackup listed) gets an app
+Gen2+, no battery device, firmware 2.2.0 or later, Sys.CreateBackup listed) gets an app
 backup without a restart instead. While the device makes its backup it counts as
 restarting (no check, installation or change meanwhile); BACKUP_PARALLEL devices are
 read at the same time, the option "Devices backed up at the same time" limits the device
@@ -47,6 +47,7 @@ import shelly_backup
 import store_transfer
 import timetable
 from backup_store import BackupError, normalize_mac
+from credentials import validate_password
 from events import worst
 from manager_core import (
     BLOCK_BACKUP_RUN,
@@ -79,6 +80,11 @@ AFTER_UPDATE_WAIT_S = 15  # comparison after an update: wait until the scripts o
 LOG_CHANGED_ROWS = 10  # comparison after an update: names of changed settings kept in its log entry
 
 APP_USER = "App"  # user of what the app does by itself (retention), in the log
+
+DEFAULT_CONFIG_RECHECK_S = 10  # a default configuration whose restart failed: its device is checked after this wait
+# Longest wait of a scheduled check for those checks of single devices (the wait plus the check itself)
+RECHECK_WAIT_S = DEFAULT_CONFIG_RECHECK_S + 120
+DEFAULT_CONFIG_CLIENT_RE = re.compile(r"^[0-9a-f]{32}$")  # random ID of the browser that set a default configuration
 
 # Why a device has no backup (shown in the card "No Backup"; see Backups._no_backup)
 NONE_REMOVED = "removed"  # removed from Home Assistant: not backed up any more
@@ -130,7 +136,7 @@ DEFAULT_CONFIG_OFF = (
 DEFAULT_CONFIG_UNSUPPORTED = "This Shelly cannot keep a default configuration"
 DEFAULT_CONFIG_REMOVED = "Removed from Home Assistant – its default configuration cannot be changed here"
 DEFAULT_CONFIG_BUSY = "A default configuration is being changed – please try again afterwards"
-DEFAULT_CONFIG_UNKNOWN = "The status of the default configuration is not known yet – run “Check now” first"
+DEFAULT_CONFIG_UNKNOWN = "The status of the default configuration is not known yet – check first"
 
 WRONG_FILE_PASSWORD = "Wrong password, or the file was changed since the download"  # noqa: S105 – a message
 
@@ -653,12 +659,15 @@ class Backups(DeviceSettings):
         native_slots: asyncio.Semaphore,
         step: Callable[[str], None] | None = None,
         keys_required: bool = False,
+        fallback_to: Callable[[str], None] | None = None,
     ) -> tuple[dict[str, Any], str | None]:
         """A device backup of one device of a run ("Back up now", schedule), which never
         fails as a whole: (result as _backup_result plus "kind", key to show once or None).
         Whether the device can do one is asked anew (one of BACKUP_PARALLEL reads at a time);
         a device that cannot gets an app backup without a restart (result "fallback" with
-        FALLBACK_*, severity warning – always stored, never skipped as unchanged). The device
+        FALLBACK_*, severity warning – always stored, never skipped as unchanged); fallback_to
+        is called with that FALLBACK_* before its app backup starts, and step is then never
+        called for the device (no step of a device backup is shown for it). The device
         backups themselves wait for one of native_slots; once the device has one, it is
         checked again (_native_guard: refused while other work runs on it, never restarted
         under it). keys_required (schedule): refused without a restart once the keys are no
@@ -676,6 +685,8 @@ class Backups(DeviceSettings):
                     supported = await self._native_now(device_id, dev)
                 fallback = None if supported else FALLBACK_UNSUPPORTED
             if fallback is not None:
+                if fallback_to is not None:
+                    fallback_to(fallback)
                 async with slots:
                     self._run_guard(device_id, dev)  # again: the device may have waited for its turn
                     entry = await self._backup(device_id, dev, reason, note, user, log_entry=False)
@@ -749,9 +760,11 @@ class Backups(DeviceSettings):
         if not ids:
             raise ShellyError("No device to back up")
         # steps: device ID -> running step of its device backup (progress of the dialog);
-        # keys: number of keys waiting to be shown once (take_run_keys), never the keys
+        # fallbacks: device ID -> FALLBACK_* of a device that gets an app backup instead (it has
+        # no steps); keys: number of keys waiting to be shown once (take_run_keys), never the keys
         self.backup_job = {
-            "total": len(ids), "done": 0, "finished": False, "results": [], "kind": kind, "steps": {}, "keys": 0,
+            "total": len(ids), "done": 0, "finished": False, "results": [], "kind": kind, "steps": {}, "fallbacks": {},
+            "keys": 0,
             "keys_stored": kind == backup_store.KIND_NATIVE and self.keys_stored,
             "device": self.devices[ids[0]].get("name") if len(ids) == 1 else None,  # name of a run of one device
         }  # fmt: skip
@@ -776,9 +789,17 @@ class Backups(DeviceSettings):
 
                 def step(name: str) -> None:
                     """Progress of the device backup of this device."""
-                    job["steps"][device_id] = name
+                    if device_id not in job["fallbacks"]:
+                        job["steps"][device_id] = name
 
-                result, key = await self._native_result(device_id, "manual", None, user, slots, native_slots, step)
+                def fallback_to(reason: str) -> None:
+                    """This device gets an app backup instead: no steps of a device backup for it."""
+                    job["fallbacks"][device_id] = reason
+                    job["steps"].pop(device_id, None)
+
+                result, key = await self._native_result(
+                    device_id, "manual", None, user, slots, native_slots, step, fallback_to=fallback_to
+                )
                 job["steps"].pop(device_id, None)
                 if key is not None:
                     self._run_keys.append({"id": device_id, "device": result["device"], "key": key})
@@ -1006,6 +1027,30 @@ class Backups(DeviceSettings):
         self.events.add("backup", event="key_shown", device=name, backup_at=entry["at"], user=user)
         return key
 
+    def stored_backup_keys(self, user: str = "unknown") -> list[dict[str, Any]]:
+        """The stored keys of every device backup in the store (export dialog, "Show stored
+        keys"): [{"id", "device", "at", "key"}] by device name, newest first – device: the
+        listed device's name, else the name of the backup. Empty while keys are not stored
+        (the key file is not read then); a key that cannot be opened is left out. The answer
+        is the one that carries them (the log names the request and the count, never a key)."""
+        if not self.keys_stored:
+            return []
+        keys: list[dict[str, Any]] = []
+        for entry in self.backups.entries:
+            if entry.get("kind") != backup_store.KIND_NATIVE or not self.backup_keys.has(str(entry.get("id"))):
+                continue
+            key = self.backup_keys.get(str(entry["id"]))
+            if key is None:
+                continue
+            known = self._device_by_mac(entry["mac"])
+            name = str((known[1].get("name") if known else None) or entry.get("device") or entry["mac"])
+            keys.append({"id": entry["id"], "device": name, "at": entry["at"], "key": key})
+        keys.sort(key=lambda k: (k["device"].casefold(), -k["at"]))
+        if keys:
+            log.info("%d stored key(s) of device backups shown to %s", len(keys), user)
+            self.events.add("backup", event="keys_shown", count=len(keys), device=None, user=user)
+        return keys
+
     def options_saved(self, changed: list[str], user: str) -> None:
         """Switching "Store keys of device backups" off deletes every stored key at once
         (logged with the count); the layers above pause their schedules of device backups.
@@ -1034,7 +1079,8 @@ class Backups(DeviceSettings):
     # A copy of the whole setup that the device keeps itself (see shelly_backup): set and
     # replaced with its password while the device restarts (one device at a time, in the
     # background: default_config_job), removed without a restart. Only while the option
-    # "Manage default configurations" is on; its status is shown in any case. The password
+    # "Manage default configurations" is on; its status is shown in any case. Log entries
+    # have the kind "config" (never the password). The password
     # comes with the request or, while "Store passwords of default configurations" is on,
     # from credentials.DefaultConfigPasswords; it goes to the device only.
 
@@ -1143,22 +1189,29 @@ class Backups(DeviceSettings):
         return dev
 
     def _default_password_for(self, device_id: str, password: object) -> tuple[str, bool]:
-        """(password, typed): the one of the request (checked), else the stored one while
-        passwords are stored; ValueError if there is none."""
+        """(password, typed): the one of the request (checked by the rule of the Gen2+ device
+        passwords, credentials.validate_password), else the stored one while passwords are
+        stored; ValueError if there is none."""
         if password is not None:
-            return shelly_backup.default_config_password(password), True
+            return validate_password(password), True
         stored = self.default_config_passwords.get(device_id) if self.default_config_passwords_kept else None
         if stored is None:
             raise ValueError("Enter the password of the default configuration")
         return stored, False
 
-    def reserve_default_config(self, device_id: str, password: object, acknowledged: object, user: str) -> None:
+    def reserve_default_config(
+        self, device_id: str, password: object, acknowledged: object, user: str, client: object = None
+    ) -> None:
         """Set the current setup as the default configuration of the device (or replace
         it): check the request and reserve it synchronously (one device at a time; the
         device counts as restarting from now on), run_default_config does the work.
         acknowledged: the tick "the device restarts now and a factory reset no longer
-        empties it". ValueError for a missing tick or password, ShellyError if it is not
-        possible now (also while the status is not known: setting and replacing differ)."""
+        empties it". client: random ID of the browser that asks (DEFAULT_CONFIG_CLIENT_RE;
+        only that browser opens the result by itself; None: none does). ValueError for a
+        missing tick or password or a malformed client, ShellyError if it is not possible
+        now (also while the status is not known: setting and replacing differ)."""
+        if client is not None and not (isinstance(client, str) and DEFAULT_CONFIG_CLIENT_RE.fullmatch(client)):
+            raise ValueError("Invalid browser ID")
         dev = self._default_config_device(device_id)
         job = self.default_config_job
         if job is not None and not job["finished"]:
@@ -1175,7 +1228,7 @@ class Backups(DeviceSettings):
         self.default_config_job = {
             "id": device_id, "device": dev.get("name"), "replace": status["exists"] is True, "user": user,
             "step": None, "finished": False, "ok": None, "error": None, "too_big": None, "back_s": None,
-            "created": None, "stored": False, "store_error": None,
+            "created": None, "stored": False, "store_error": None, "client": client,
         }  # fmt: skip
 
     async def run_default_config(self) -> None:
@@ -1183,7 +1236,9 @@ class Backups(DeviceSettings):
         identity of the device (another Shelly at its address is refused), request, restart,
         wait for its confirmation. The result is kept in default_config_job for the dialog
         and logged; a password typed in the dialog is stored afterwards while passwords are
-        stored. The password is forgotten at the end in any case."""
+        stored. The password is forgotten at the end in any case. A failure from the restart
+        on leaves the status unknown: once the device is released, it is checked again
+        (_recheck_after_restart)."""
         job, secret = self.default_config_job, self._default_password
         if job is None or secret is None or job["finished"]:
             return
@@ -1226,7 +1281,7 @@ class Backups(DeviceSettings):
             job.update(ok=True, back_s=seconds, created=view.get("created"))
             what = "replaced" if job["replace"] else "set"
             log.info("%s: default configuration %s by %s", name, what, user)
-            self.events.add("backup", event="default_set", device=name, replaced=job["replace"], user=user)
+            self.events.add("config", event="default_set", device=name, replaced=job["replace"], user=user)
             self.save()
         finally:
             job["finished"] = True
@@ -1234,6 +1289,38 @@ class Backups(DeviceSettings):
             if self.restarting.get(device_id) is ended:
                 del self.restarting[device_id]
             ended.set()
+        if job["ok"] is False and job["step"] == shelly_backup.DEFAULT_RESTART and dev is not None:
+            await self._recheck_after_restart(device_id, user)
+
+    async def _recheck_after_restart(self, device_id: str, user: str) -> None:
+        """A default configuration that failed from its restart on (the device is released
+        already): reserve a check of the device at once – the list shows it as waiting and
+        nothing else starts on it –, wait DEFAULT_CONFIG_RECHECK_S, then check it, which reads
+        the status of its default configuration again. Nothing if the check cannot be
+        reserved now (a full check runs, or other work on the device: that work or the next
+        check reads it). The device is in _rechecks until its check ended: a scheduled check
+        due meanwhile waits for it (Checks.scan)."""
+        try:
+            self.reserve_check("device", device_id)
+        except (ShellyError, ValueError) as err:
+            log.info("Check after the failed default configuration skipped: %s", err)
+            return
+        self._rechecks.add(device_id)
+        try:
+            try:
+                await asyncio.sleep(DEFAULT_CONFIG_RECHECK_S)
+            except asyncio.CancelledError:
+                self._end_device_check(device_id)  # app shutdown: release the reservation
+                raise
+            await self._reserved_device_check(device_id, user)
+        finally:
+            self._rechecks.discard(device_id)
+
+    async def _reserved_device_check(self, device_id: str, user: str) -> None:
+        """Run the reserved single check of a device (overridden by Checks with check_device);
+        this layer has none, so the reservation is released."""
+        self._end_device_check(device_id)
+        log.debug("Check of %s for %s released: no check in this layer", device_id, user)
 
     def _default_failed(self, dev: Device | None, job: dict[str, Any], severity: str) -> None:
         """Log a default configuration that was not set (the error, never the password)."""
@@ -1241,14 +1328,15 @@ class Backups(DeviceSettings):
         name = job["device"]
         log.warning("%s: default configuration not set: %s", name, job["error"])
         self.events.add(
-            "backup", severity=severity, event="default_failed", device=name, replaced=job["replace"],
+            "config", severity=severity, event="default_failed", device=name, replaced=job["replace"],
             error=job["error"], user=job["user"],
         )  # fmt: skip
         if dev is not None and job["step"] == shelly_backup.DEFAULT_RESTART:
             dev.get("default_config", {}).pop("status", None)  # unknown after the restart until the next read
 
     def default_config_job_view(self) -> dict[str, Any] | None:
-        """The running or last setting of a default configuration for the dialog (no user name)."""
+        """The running or last setting of a default configuration for the dialog (no user name;
+        "client": the browser that started it, which alone opens the result by itself)."""
         job = self.default_config_job
         return None if job is None else {k: v for k, v in job.items() if k != "user"}
 
@@ -1276,7 +1364,7 @@ class Backups(DeviceSettings):
             await self._note_certificate(dev, err)
             text = _failure_text(err)
             log.warning("%s: default configuration not removed: %s", name, text)
-            self.events.add("backup", severity=severity_of(err), event="default_remove_failed", device=name, error=text,
+            self.events.add("config", severity=severity_of(err), event="default_remove_failed", device=name, error=text,
                             user=user)
             raise ShellyError(text) from None
         finally:
@@ -1287,7 +1375,7 @@ class Backups(DeviceSettings):
             await self._read_default_config(device_id, dev)  # what the device reports now (best effort)
         self._forget_default_password(device_id)
         log.info("%s: default configuration removed by %s", name, user)
-        self.events.add("backup", event="default_removed", device=name, user=user)
+        self.events.add("config", event="default_removed", device=name, user=user)
         self.save()
         return self.default_config_view(device_id, dev)
 
@@ -1308,7 +1396,7 @@ class Backups(DeviceSettings):
             return
         if count:
             log.info("%d stored password(s) of default configurations deleted by %s", count, user)
-            self.events.add("backup", event="default_passwords_deleted", count=count, device=None, user=user)
+            self.events.add("config", event="default_passwords_deleted", count=count, device=None, user=user)
 
     def _moved_device(self, old: str, new: str) -> None:
         """Hook after a device moved to a new device ID (see Checks._readopt_removed and the
@@ -1663,7 +1751,7 @@ class Backups(DeviceSettings):
         self._pin_accepted(dev)
         _meta, data = self.backups.load(job["backup"])
         archive = backup_store.native_archive(data)
-        if not shelly_backup.native_encrypted(archive):
+        if shelly_backup.native_refused(archive, f"{dev.get('name')}: restore"):
             raise ShellyError(shelly_backup.NATIVE_PLAIN)
         try:
             safety = await self._backup(device_id, dev, "restore", user=job["user"], spare=job["backup"])
@@ -1791,7 +1879,7 @@ class Backups(DeviceSettings):
             archive = backup_store.native_archive(data)
         except BackupError as err:
             raise ShellyError(str(err)) from None
-        if not shelly_backup.native_encrypted(archive):
+        if shelly_backup.native_refused(archive, f"{entry.get('device')}: download"):
             raise ShellyError(shelly_backup.NATIVE_PLAIN)
         known = self._device_by_mac(entry["mac"])
         day = timetable.local_text(entry["at"], self.tz)[:10]

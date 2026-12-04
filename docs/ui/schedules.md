@@ -49,7 +49,7 @@ as the UI change). Read when you change the Schedules tab or the schedule dialog
   answer and does not (or whose last check failed with an error) makes the run an Error
   (live test rc2, approved 2026-11-23). Logs: kind "Backup" and
   filter "Backups" (stored, failed, restored, deleted, downloaded, imported, removed by
-  the limit); the run of a schedule stays one entry of the kind "Schedule" and is shown
+  the limit; default configurations have their own kind and filter, see `common.md`); the run of a schedule stays one entry of the kind "Schedule" and is shown
   by both filters.
 - **Areas (3.12.0, C1 8 a/c, approved 2026-11-24):** third choice "Areas (new devices of an
   area are included automatically)" between "All Shellys" and "Selected devices", offered

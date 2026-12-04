@@ -22,7 +22,7 @@ from fake_shelly import NATIVE_KEY, FakeShelly, native_zip
 from helpers import make_manager, web_client
 from shelly import CertificateChangedError, ShellyError
 
-NEW = "2.2.1"  # first firmware with device backups the app uses
+NEW = "2.2.0"  # first firmware with device backups the app uses
 
 
 # SHA-256 of the certificates an HTTPS test device presents (the second one: a changed certificate)
@@ -87,7 +87,7 @@ def target():
 
 
 async def native_manager(net, shellys, **options):
-    """A checked manager: Kitchen (A) and Hall (B) run firmware 2.2.1 with device backups,
+    """A checked manager: Kitchen (A) and Hall (B) run firmware 2.2.0 with device backups,
     Garage (C) runs 1.4.0 (app backups only)."""
     for device_id in (A, B):
         name, ip, _v, _o = net.devices[device_id]
@@ -129,10 +129,10 @@ def written_files():
 
 
 def test_native_capable_and_key():
-    """Gen2+ with firmware 2.2.1 or later and no battery; the key is printable and short."""
-    assert shelly_backup.native_capable(2, "2.2.1", False)
+    """Gen2+ with firmware 2.2.0 or later and no battery; the key is printable and short."""
+    assert shelly_backup.native_capable(2, "2.2.0", False) and shelly_backup.native_capable(2, "2.2.1", False)
     assert shelly_backup.native_capable(3, "2.3.0-beta1", None)
-    for gen, version, battery in ((1, "2.2.1", False), (2, "2.2.0", False), (2, "2.2.1", True), (2, None, False)):
+    for gen, version, battery in ((1, "2.2.0", False), (2, "2.1.8", False), (2, "2.2.0", True), (2, None, False)):
         assert not shelly_backup.native_capable(gen, version, battery)
     assert shelly_backup.native_key("  abc-123 ") == "abc-123"
     for bad in (None, "", " ", "x" * 129, "a\nb", 42):
@@ -218,6 +218,47 @@ async def test_unencrypted_device_backup_is_refused(one, net, shellys, tmp_path)
     assert "not encrypted" in mgr.restore_job["error"] and fake(shellys, net, A).upload == bytearray()
 
 
+def test_encrypted_device_backup_as_the_device_writes_it(caplog):
+    """Encrypted: an unencrypted manifest that says "encrypt": true and only entries with
+    the flag of an encrypted entry besides it (AES, compression method 99). Not encrypted:
+    the manifest says false, one entry without the flag, nothing but the manifest, no
+    manifest or one that cannot be read. A refused archive is logged with the names of its
+    entries and their flag, never their content."""
+    assert shelly_backup.native_encrypted(native_zip())
+    assert shelly_backup.native_encrypted(native_zip(name="MANIFEST"))
+    assert shelly_backup.native_encrypted(native_zip(files=("data/", "data/config.bin")))  # empty directory entry
+    refused = {
+        "manifest says false": native_zip(manifest={"model": "SNSW-001X16EU", "encrypt": False}),
+        "encrypt not a boolean": native_zip(manifest={"encrypt": "true"}),
+        "entry without the flag": native_zip(plain=("data/fs.bin",)),
+        "nothing encrypted": native_zip(encrypted=False),
+        "only the manifest": native_zip(files=()),
+        "no manifest": native_zip(manifest=False),
+        "manifest no JSON": native_zip(manifest=b"encrypt: true"),
+        "manifest a list": native_zip(manifest=b"[true]"),
+        "two manifests": native_zip(files=("data/manifest.json", "data/config.bin")),
+        "no ZIP": b"PK\x03\x04 no zip",
+    }
+    for what, archive in refused.items():
+        assert not shelly_backup.native_encrypted(archive), what
+    caplog.set_level("WARNING", logger="sfm.backups")
+    assert not shelly_backup.native_refused(native_zip(), "Kitchen: download") and not caplog.records
+    assert shelly_backup.native_refused(refused["entry without the flag"], "Kitchen: download")
+    text = caplog.records[-1].getMessage()
+    assert text == (
+        "Kitchen: download: device backup refused as not encrypted; entries: manifest.json (plain), "
+        "data/config.bin (encrypted), data/fs.bin (plain)"
+    )
+    assert shelly_backup.native_refused(b"junk", "Kitchen: import") and caplog.records[-1].getMessage().endswith(
+        "entries: no ZIP archive"
+    )
+    # a device name from an imported file cannot add a line of its own to the log
+    forged = "x\n2026-12-04 10:00:00 INFO (MainThread) [sfm.ui] Backup restored: import"
+    assert shelly_backup.native_refused(b"junk", forged)
+    text = caplog.records[-1].getMessage()
+    assert "\n" not in text and "\r" not in text and text.startswith("x2026-12-04 10:00:00 INFO")
+
+
 def test_store_kind_and_native_import():
     """Every entry has a kind ("app" when missing: older backups); an imported device
     backup gets its digest from the archive."""
@@ -266,6 +307,7 @@ async def test_run_of_device_backups_with_fallback_and_keys_shown_once(net, shel
     assert results["Garage"]["kind"] == "app" and results["Garage"]["fallback"] == "unsupported"
     assert results["Garage"]["severity"] == "warning" and mgr.backup_job["keys"] == 1
     assert fake(shellys, net, C).restarts == 0 and fake(shellys, net, A).restarts == 1
+    assert mgr.backup_job["fallbacks"] == {C: "unsupported"} and mgr.backup_job["steps"] == {}
     run = mgr.events.entries[-1]
     assert run["result"] == "2 stored (1 device backups, 1 app backups)" and run["type"] == "native"
     native = mgr.backups.of("AABBCC00000A")[0]
@@ -290,11 +332,23 @@ async def test_keys_are_not_taken_before_the_run_ends(net, shellys):
         mgr.take_run_keys()
 
 
-async def test_battery_and_gen1_fall_back_without_restart(net, shellys):
+async def test_battery_and_gen1_fall_back_without_restart(net, shellys, monkeypatch):
+    """A device that gets an app backup instead is named in the run's fallbacks before its
+    app backup starts and never shows a step of a device backup."""
     mgr = await native_manager(net, shellys)
     mgr.devices[B]["battery"] = True
     ids = mgr.reserve_backup_run([B], "native")
+    assert mgr.backup_job["fallbacks"] == {}
+    seen = []
+    app_backup = mgr._backup
+
+    async def backup(*args, **kwargs):
+        seen.append((dict(mgr.backup_job["fallbacks"]), dict(mgr.backup_job["steps"])))
+        return await app_backup(*args, **kwargs)
+
+    monkeypatch.setattr(mgr, "_backup", backup)
     await mgr.run_backups(ids, "alice")
+    assert seen == [({B: "battery"}, {})] and mgr.backup_job["steps"] == {}
     assert mgr.backup_job["results"][0]["fallback"] == "battery" and fake(shellys, net, B).restarts == 0
     assert mgr.backup_job["device"] == "Hall"
 
@@ -323,6 +377,34 @@ async def test_stored_keys_show_key_and_switching_the_option_off(net, shellys):
     assert deleted[-1]["count"] == 1
     with pytest.raises(ShellyError, match="No key"):
         mgr.show_backup_key(bid, "alice")
+
+
+async def test_stored_keys_of_the_store_export(net, shellys):
+    """"Show stored keys" of the store export: every stored key of a device backup in the
+    store by device name, newest first, logged with the count only; app backups, keys of
+    deleted backups and keys while the option is off are never listed."""
+    mgr = await native_manager(net, shellys, backup_keys_store=True)
+    ids = mgr.reserve_backup_run([A, B, C], "native")
+    await mgr.run_backups(ids, "alice")
+    mgr.clear_backup_run()
+    ids = mgr.reserve_backup_run([A], "native")
+    await mgr.run_backups(ids, "alice")
+    kitchen = [b["id"] for b in mgr.backups.of("AABBCC00000A")]
+    hall = mgr.backups.of("AABBCC00000B")[0]
+    mgr.devices[B]["name"] = "Attic"  # rows carry the name of the listed device
+    keys = mgr.stored_backup_keys("alice")
+    assert [(k["device"], k["id"]) for k in keys] == [("Attic", hall["id"]), ("Kitchen", kitchen[0]), ("Kitchen", kitchen[1])]
+    assert all(k["key"] == NATIVE_KEY for k in keys) and keys[0]["at"] == hall["at"]
+    shown = mgr.events.entries[-1]
+    assert shown["event"] == "keys_shown" and shown["count"] == 3 and NATIVE_KEY not in json.dumps(mgr.events.entries)
+    await mgr.backup_now(C, "alice")  # app backups (also the fallback of C) are no device backups
+    prepared = await mgr.prepare_export("alice")
+    assert prepared["native_backups"] == 3 and prepared["backups"] == 5
+    mgr.delete_backup(hall["id"], True, "alice")
+    assert [k["id"] for k in mgr.stored_backup_keys("alice")] == kitchen
+    await mgr.save_options({"backup_keys_store": False}, "alice")
+    count = len(mgr.events.entries)
+    assert mgr.stored_backup_keys("alice") == [] and len(mgr.events.entries) == count
 
 
 async def test_key_that_cannot_be_stored_discards_the_backup(net, shellys, monkeypatch):
@@ -682,6 +764,12 @@ async def test_http_device_backups_and_keys(net, shellys):
         assert (await c.post(f"/api/backups/{bid}/key", json={})).status == 403
         r = await c.post(f"/api/backups/{bid}/key", json={}, headers=hdr)
         assert r.headers["Cache-Control"] == "no-store" and (await r.json()) == {"key": NATIVE_KEY}
+        assert (await c.post("/api/backups/keys", json={})).status == 403
+        r = await c.post("/api/backups/keys", json={}, headers=hdr)
+        assert r.headers["Cache-Control"] == "no-store"
+        assert [(k["id"], k["device"], k["key"]) for k in (await r.json())["keys"]] == [(bid, "Kitchen", NATIVE_KEY)]
+        too_big = {"x": "y" * (2 * 1024 * 1024)}
+        assert (await c.post("/api/backups/keys", json=too_big, headers=hdr)).status == 413
         assert (await c.post("/api/backups/run", json={"devices": [A], "type": "x"}, headers=hdr)).status == 400
         r = await c.post(f"/api/backups/{bid}/restore", json={"confirm": True}, headers=hdr)
         assert r.status == 400 and "not confirmed" in await r.text()

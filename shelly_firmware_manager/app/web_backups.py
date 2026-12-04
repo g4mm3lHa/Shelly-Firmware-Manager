@@ -6,10 +6,11 @@ The settings inside a backup leave the app only as such an encrypted file and as
 list of differences of the restore dialog (no password fields: they are no part of a
 backup; a secret written into a script or a webhook or action URL is, see shelly_backup).
 
-The key of a device backup (native) leaves the app only in two answers, each a POST with
+The key of a device backup (native) leaves the app only in three answers, each a POST with
 the CSRF token and "Cache-Control: no-store" (as every answer): once after a run whose keys
-are not stored (/api/backups/run/keys) and on "Show key" while they are stored
-(/api/backups/{bid}/key). It is never logged; the restore takes it in its request.
+are not stored (/api/backups/run/keys), on "Show key" while they are stored
+(/api/backups/{bid}/key) and on "Show stored keys" of the store export (/api/backups/keys,
+every stored key). It is never logged; the restore takes it in its request.
 
 Default configuration of a device: set or replace it (in the background, progress in the
 state), remove it, forget the shown result. Its password reaches the app only in the
@@ -83,15 +84,24 @@ class BackupRoutes(Handlers):
         key = translated(lambda: self.mgr.show_backup_key(backup_id, user_from(request.headers)))
         return web.json_response({"key": key}, headers={"Cache-Control": "no-store"})
 
+    async def backup_keys(self, request: web.Request) -> web.StreamResponse:
+        """"Show stored keys" of the store export: every stored key of a device backup in the
+        store with its device and date (empty while keys are not stored)."""
+        await json_body(request)
+        keys = translated(lambda: self.mgr.stored_backup_keys(user_from(request.headers)))
+        return web.json_response({"keys": keys}, headers={"Cache-Control": "no-store"})
+
     async def default_config_set(self, request: web.Request) -> web.StreamResponse:
         """Set the current setup as the default configuration of a device or replace it
-        ({"confirm": true, "acknowledged": true, "password" unless it is stored}): runs in
-        the background (the device restarts), progress and result are part of the state."""
+        ({"confirm": true, "acknowledged": true, "password" unless it is stored, "client": the
+        random ID of the browser, which alone opens the result by itself}): runs in the
+        background (the device restarts), progress and result are part of the state."""
         device_id = self.device_id_from(request)
         body = await confirmed_body(request)
         user = user_from(request.headers)
+        password, acknowledged, client = body.get("password"), body.get("acknowledged"), body.get("client")
         translated(
-            lambda: self.mgr.reserve_default_config(device_id, body.get("password"), body.get("acknowledged"), user)
+            lambda: self.mgr.reserve_default_config(device_id, password, acknowledged, user, client)
         )  # synchronous: a second request gets 409
         self.background(self.mgr.run_default_config())
         return web.json_response({"started": True}, headers={"Cache-Control": "no-store"})

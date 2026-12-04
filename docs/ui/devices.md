@@ -546,8 +546,10 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   device on); required tick; buttons "Remove …" (left, only while set), Cancel, blue "Set as
   default" / "Replace" (enabled with the tick and the password; different passwords: error line
   in the dialog). While the status is not known (not read yet, or unknown after a failed
-  restart) only the message "The status of the default configuration is not known yet – run
-  “Check now” first" (no "Not set" with a new password).
+  restart) only the message "The status of the default configuration is not known yet – check
+  first" (no "Not set" with a new password; 3.15.0-rc1 findings A6). Passwords follow the rule of
+  the device passwords (A8): 1–128 characters, no control characters, "No password entered." /
+  "The passwords do not match." as error line.
 - **Progress and result:** device name, check list "Requested from the device" ("Password
   accepted, the setup fits"), "Restart" ("Waiting for the device …", then "Back after <n> s"),
   "Default configuration stored" ("Confirmed by the device: set on <date time>"); result green
@@ -555,9 +557,14 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   hint where the password is kept. Too big: red message with the device's numbers ("the setup
   needs <n>, the default configuration may take up to <m>"), "Nothing was changed and the
   device was not restarted. Scripts usually take the most space …". Other errors (e.g. a wrong
-  password): red message with the device's text. Close forgets the result. Closed while it runs
-  (or the page loaded anew): the job goes on and its result opens by itself once it finished and
-  no other dialog is open.
+  password): red message with the device's text. Failed from the restart on (A9): hint "The
+  device is checked again in 10 seconds; its status then shows whether the default configuration
+  was stored." – the device shows "waiting" meanwhile, then it is checked (status read again);
+  a scheduled check due meanwhile waits for that check instead of being cancelled.
+  Close forgets the result. Closed while it runs (or the page loaded anew): the job goes on and
+  its result opens by itself once it finished and no other dialog is open – only in the browser
+  that started it (A11: random ID of the browser, kept in its local storage, sent with the
+  start); other browsers show nothing, the device row updates as usual.
 - **"Remove default configuration?":** status strip, "<name> keeps running as it is, no restart.
   After the next factory reset the device is empty again.", password field (or the stored row
   with "Enter the password instead"),

@@ -10,6 +10,7 @@ import {languageChoice, LANGUAGES} from "./lang.js";
 import {bulkPasswords} from "./device-settings.js";
 import {downgradeWarning} from "./install.js";
 import {connectionRow} from "./diagnosis.js";
+import {keyList} from "./backups.js";
 
 // ---------------------------------------------------------------- App settings
 // All app options, grouped into cards in this order (Title Case card heads). Saving
@@ -35,7 +36,7 @@ export const OPTION_FIELDS = [
   ["backup_keep", "Keep backups per device", "number", "The newest backups of each device are kept, older ones are removed automatically; a backup marked “Kept” stays. 1–50, default 10", "Backups"],
   ["backup_keys_store", "Store keys of device backups", "bool", "Stores the key of every device backup (native) encrypted in this app, like the device passwords: device backups can then also run in schedules, and “Show key” shows a key again. Off: the key is shown once after the backup and stored nowhere. Off by default", "Backups"],
   ["backup_native_parallel", "Devices backed up at the same time (device backups)", "number", "Device backups (native) that run at the same time; each device restarts once. App backups are not limited by it. 1–5, default 1", "Backups"],
-  ["default_config_manage", "Manage default configurations", "bool", "Offers “Default configuration” in the Devices tab for every Shelly that can keep one (firmware 2.2.1 and later): the Shelly keeps a copy of its whole setup, and a factory reset restores it. Off: a default configuration that is set is only shown. Off by default", "Backups"],
+  ["default_config_manage", "Manage default configurations", "bool", "Offers “Default configuration” in the Devices tab for every Shelly that can keep one (firmware 2.2.0 and later): the Shelly keeps a copy of its whole setup, and a factory reset restores it. Off: a default configuration that is set is only shown. Off by default", "Backups"],
   ["default_config_passwords_store", "Store passwords of default configurations", "bool", "Stores the password of every default configuration set in this app encrypted, like the device passwords: replacing and removing then need no input. Needs “Manage default configurations”. Off by default", "Backups"],
   ["log_entry_limit", "Max. log size (entries)", "number", "100–3000", "Logs"],
   ["log_retention_days", "Log retention (days)", "number", "1–365", "Logs"],
@@ -184,7 +185,7 @@ export function renderSettings() {
       if (key === "default_config_manage") control.addEventListener("change", () => confirmDefaults(control));
       if (key === "default_config_passwords_store") {   // greyed out while default configurations are not managed
         control.disabled = !settingsInputs.default_config_manage.checked;
-        control.addEventListener("change", () => confirmDefaultPasswords(control));
+        control.addEventListener("change", e => confirmDefaultPasswords(control, e.isTrusted));
       }
       // One block per option: name with help icon, control (and the live warning of
       // the download base URL). On wide screens the block is "display: contents", so the
@@ -310,7 +311,7 @@ function confirmDefaults(control) {
   }
   const [tick, tickLabel] = checkbox(t("Also store these passwords in this app (encrypted, like the device passwords)"), store.checked);
   modal(t("Manage default configurations?"), [
-    el("p", t("From now on the Devices tab offers “Default configuration” for every Shelly that supports it (firmware 2.2.1 and later).")),
+    el("p", t("From now on the Devices tab offers “Default configuration” for every Shelly that supports it (firmware 2.2.0 and later).")),
     warnBox([t("A default configuration stays on the Shelly: after a factory reset the device comes back with that setup, including the Wi-Fi access data."),
       t("It is protected by its own password. Without that password only holding the button on the device itself for 30 seconds removes the default configuration.")]),
     tickLabel, el("p", t("Can be changed at any time with the setting “Store passwords of default configurations”."), "hint")],
@@ -319,13 +320,25 @@ function confirmDefaults(control) {
   }}],
   "fileCog");
 }
-/** Popup when "Store passwords of default configurations" is switched off while passwords are
- *  stored: they are deleted with the save (red "Delete passwords"); Cancel, the X and Escape
- *  take the change back. Switching it on needs no popup. Applies only after saving. */
-function confirmDefaultPasswords(control) {
-  const o = ui.options;
-  if (control.checked || !(o.default_config_passwords_store && o.default_config_manage)) return;
-  const undo = () => { control.checked = true; control.dispatchEvent(new Event("change", {bubbles: true})); closeModal(); };
+/** Popup when "Store passwords of default configurations" is switched: on while no passwords
+ *  are stored – they are stored encrypted in this app (yellow box, blue "Store passwords");
+ *  off while passwords are stored – they are deleted with the save (red "Delete passwords").
+ *  Cancel, the X and Escape take the change back. byUser: ticked by the user; a tick set by
+ *  "Manage default configurations?" (its own tick) or given back with Manage is not asked again.
+ *  Applies only after saving. */
+function confirmDefaultPasswords(control, byUser) {
+  const o = ui.options, stored = !!(o.default_config_passwords_store && o.default_config_manage);
+  if (control.checked === stored) return;   // back to the saved value: nothing to confirm
+  const undo = () => { control.checked = !control.checked; control.dispatchEvent(new Event("change", {bubbles: true})); closeModal(); };
+  if (control.checked) {
+    if (!byUser) return;
+    modal(t("Store passwords of default configurations?"), [
+      el("p", t("From now on the passwords of default configurations are stored encrypted in this app, like the device passwords.")),
+      el("p", t("Replacing or removing a default configuration then uses its stored password automatically.")),
+      warnBox([t("Anyone who can read the data of this app can decrypt the stored passwords.")])],
+    [{text: t("Cancel"), cancel: true, action: undo}, {text: t("Store passwords"), kind: "primary", action: closeModal}], "fileCog");
+    return;
+  }
   modal(t("Stop storing passwords?"), [
     el("p", t("The stored passwords of all default configurations will be deleted when you save the settings. Replacing or removing a default configuration then asks for its password again.")),
     warnBox([t("Without its password only holding the button on the device itself for 30 seconds removes a default configuration.")], true)],
@@ -541,7 +554,8 @@ async function exportDialog() {
       [t("Size"), mb(x.size)], [t("File"), x.filename]]),
     field(t("Export password (generated, shown only now)"), box("div", "pw-row", out, copy)),
     el("div", t("The password seals the file: the import checks that no file and no entry was changed. It is not stored anywhere – the file cannot be imported without it."), "warnbox"),
-    ackLabel],
+    x.native_backups ? storedKeys() : null,
+    ackLabel].filter(Boolean),
   [{text: t("Cancel")}, {text: t("Export"), kind: "primary", action: () => {
     // The server refuses the download of an expired export; a download through a link
     // cannot show that answer, so the dialog checks the time itself
@@ -551,6 +565,24 @@ async function exportDialog() {
       undefined, "exportIcon");
   }}], "exportIcon");
   ackGate(ack);
+}
+/** Section of the export dialog: the export carries device backups without their keys;
+ *  "Show stored keys" fetches the keys stored in this app (POST, never kept by the page)
+ *  and lists them like the result of a run (device · date, copy icon, "Copy all"). */
+function storedKeys() {
+  const show = el("button", t("Show stored keys"), "small"); show.type = "button";
+  const node = section(t("Keys of the device backups"),
+    el("p", t("The export carries device backups but not their keys. Without its key a device backup cannot be restored after an import."), "hint"),
+    show);
+  show.onclick = async () => {
+    show.disabled = true;
+    let keys;
+    try { keys = (await api("api/backups/keys", {})).keys; } catch (e) { show.disabled = false; toast(e.message, true); return; }
+    show.replaceWith(...(keys.length ? [...keyList(keys, k => `${k.device} · ${fmt(k.at)}`),
+      warnBox([t("The backups also contain the Wi-Fi passwords of the devices. Keep the keys and the files apart.")])]
+      : [el("p", t("No keys of device backups are stored in this app."), "hint")]));
+  };
+  return node;
 }
 /** Import step 1: export file and its password; the file is uploaded and checked
  *  completely (seal, every file) before anything is stored. A refused file brings back

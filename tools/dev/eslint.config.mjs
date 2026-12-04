@@ -22,8 +22,8 @@ const RECOMMENDED = [
 // Browser globals the UI uses (an unknown name is a no-undef error: add it here on purpose)
 const BROWSER = [
   "Blob", "Element", "Event", "File", "HTMLElement", "Intl", "MutationObserver", "NodeFilter", "Response", "URL", "addEventListener",
-  "clearTimeout", "document", "encodeURIComponent", "fetch", "getComputedStyle", "history", "innerHeight", "innerWidth",
-  "localStorage", "location", "matchMedia", "navigator", "parent", "screen", "setTimeout", "window",
+  "clearTimeout", "crypto", "document", "encodeURIComponent", "fetch", "getComputedStyle", "history", "innerHeight", "innerWidth",
+  "localStorage", "location", "matchMedia", "navigator", "parent", "screen", "sessionStorage", "setTimeout", "window",
 ];
 // HTML as text and code from text are never used: the DOM is built with el/box/textContent
 const NO_HTML = ["innerHTML", "outerHTML"].map(property => ({property, message: "Build the DOM with el/box and textContent."}));

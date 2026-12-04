@@ -252,6 +252,12 @@ const PASSWORD_HA = {enable: t("Also enter the password for this device in the H
   remove: t("Also remove the password for this device in the Home Assistant Shelly integration.")};
 const HA_AFTER_SET = t("After setting it, also enter the password for this device in the Home Assistant Shelly integration.");
 const NOT_STORED = t("Not stored in this app: the manager can no longer access this device (checks, installations, settings) until the password is stored.");
+// Longest password of a device (Gen2+; Gen1: 50) – also the rule of default configurations; the server
+// checks it again (credentials.validate_password: 1 to max characters, no control characters)
+export const PASSWORD_MAX = 128;
+const GEN1_PASSWORD_MAX = 50;
+/** Error text of a new password typed twice, or null (device passwords and default configurations). */
+export const newPasswordError = (password, again) => !password ? t("No password entered.") : password !== again ? t("The passwords do not match.") : null;
 // Gen1 user name: 1–50 printable ASCII characters without space or colon (the server checks it again)
 const USERNAME_RE = /^[\x21-\x39\x3b-\x7e]{1,50}$/;
 const USERNAME_INVALID = t("The user name must have 1–50 characters: letters, digits and symbols without spaces or colons");
@@ -288,7 +294,7 @@ export async function editPassword(d) {
  *  unread: why the protection could not be read (then only "forget" is offered). */
 function passwordDialog(d, title, unread) {
   const modes = unread ? ["forget"] : passwordModes(d);
-  const [pw, pw2] = [0, 0].map(() => input("password", {autocomplete: "new-password", maxLength: d.gen === 1 ? 50 : 128}));
+  const [pw, pw2] = [0, 0].map(() => input("password", {autocomplete: "new-password", maxLength: d.gen === 1 ? GEN1_PASSWORD_MAX : PASSWORD_MAX}));
   const pwField = field("", pw), pw2Field = field(t("Repeat password"), pw2);
   // Gen1: the user name for store and enable (prefilled with the stored one, else admin)
   const [user, userField] = usernameField(t("Username"), d.username || "admin");
@@ -332,8 +338,8 @@ function passwordDialog(d, title, unread) {
     radios, hint, userField, pwField, pw2Field, storage, error.line].filter(Boolean),
   [{text: t("Cancel")}, {text: t("Continue"), kind: "primary", action: () => {
     const mode = modeInput().value, m = PASSWORD_MODES[mode], password = pw.value;
-    if (m.input && !password) { error.show(t("No password entered.")); return; }
-    if (m.repeat && password !== pw2.value) { error.show(t("The passwords do not match.")); return; }
+    const wrong = m.input && newPasswordError(password, m.repeat ? pw2.value : password);
+    if (wrong) { error.show(wrong); return; }
     const username = userField.hidden ? undefined : user.value;
     if (username !== undefined && !USERNAME_RE.test(username)) { error.show(USERNAME_INVALID); return; }
     passwordConfirm(d, title, mode, m.input ? password : null, (mode !== "enable" && mode !== "change") || keep.checked, username);
@@ -380,7 +386,7 @@ function bulkStep(d, mode) {
 export function bulkPasswords() {
   const devices = [...((ui.state && ui.state.devices) || [])].sort((a, b) => collator.compare(a.name || "", b.name || ""));
   const modes = el("div", null, "modes"), list = el("div", null, "bulk-list"), storage = el("div");
-  const [pw, pw2] = [0, 0].map(() => input("password", {autocomplete: "new-password", maxLength: 128}));
+  const [pw, pw2] = [0, 0].map(() => input("password", {autocomplete: "new-password", maxLength: PASSWORD_MAX}));
   const pw2Field = field(t("Repeat password"), pw2), pwField = field("", pw);
   const [user, userField] = usernameField(t("Username (Gen1)"), "admin");
   const userHint = el("p", t("Gen1 devices whose password is changed keep their user name; Gen2+ devices always use “admin”."), "hint");
@@ -435,9 +441,11 @@ export function bulkPasswords() {
   [{text: t("Cancel")}, {text: t("Continue"), kind: "primary", action: () => {
     const m = mode(), set = m === "set", picked = chosen(), password = pw.value;
     if (!picked.length) { error.show(t("No device selected.")); return; }
-    if (!password) { error.show(t("No password entered.")); return; }
-    if (set && password !== pw2.value) { error.show(t("The passwords do not match.")); return; }
-    if (password.length > 50 && picked.some(d => d.gen === 1)) { error.show(t("Gen1 devices accept 1–50 characters – choose a shorter password or leave the Gen1 devices out.")); return; }
+    const wrong = newPasswordError(password, set ? pw2.value : password);
+    if (wrong) { error.show(wrong); return; }
+    if (password.length > GEN1_PASSWORD_MAX && picked.some(d => d.gen === 1)) {
+      error.show(t("Gen1 devices accept 1–50 characters – choose a shorter password or leave the Gen1 devices out.")); return;
+    }
     const username = userField.hidden ? undefined : user.value;
     if (username !== undefined && !USERNAME_RE.test(username)) { error.show(USERNAME_INVALID); return; }
     bulkConfirm(m, picked, password, !set || keep.checked, username);

@@ -11,17 +11,20 @@ import asyncio
 import json
 
 import data_paths
+import manager_backups
+import manager_checks
 import manager_core
 import pytest
 import shelly
 import shelly_backup
 import shelly_net
 from conftest import A, B, C
+from events import EventLog
 from fake_shelly import FakeShelly
 from helpers import make_manager, web_client
 from shelly import DeviceError, ShellyError
 
-NEW = "2.2.1"  # first firmware whose default configuration the app uses
+NEW = "2.2.0"  # first firmware whose default configuration the app uses
 SECRET = "Def-Config pass 42"  # password of the default configurations in these tests
 CERT_ONE = bytes(range(32))  # SHA-256 of the certificate an HTTPS test device presents
 
@@ -71,7 +74,7 @@ def target():
 
 
 async def checked_manager(net, shellys, **options):
-    """A checked manager: Kitchen (A) and Hall (B) run firmware 2.2.1 with default
+    """A checked manager: Kitchen (A) and Hall (B) run firmware 2.2.0 with default
     configurations, Garage (C) runs 1.4.0 (none)."""
     for device_id in (A, B):
         name, ip, _v, _o = net.devices[device_id]
@@ -164,11 +167,7 @@ async def test_device_error_after_the_restart_and_silence(one, monkeypatch):
         await shelly_backup.default_config_create(target(), SECRET, lambda _s: None)
 
 
-def test_password_rules_and_device_error_code():
-    assert shelly_backup.default_config_password(" a b ") == " a b "
-    for bad in (None, "", "x" * 129, "a\nb", 42):
-        with pytest.raises(ValueError, match="password of the default configuration"):
-            shelly_backup.default_config_password(bad)
+def test_status_view_and_device_error_code():
     assert shelly_backup.default_config_view({"exists": True, "created": 1.5e9, "error": "", "max_size": 100}) == {
         "exists": True, "created": 1_500_000_000, "error": None, "max_size": 100}
     assert shelly_backup.default_config_view(None) is None
@@ -306,6 +305,107 @@ async def test_stored_password_is_used_automatically_and_the_option_off_deletes_
     assert not mgr.default_config_passwords.entries
 
 
+async def test_password_rules_of_the_device_passwords(net, shellys):
+    """A typed password follows the rule of the Gen2+ device passwords (credentials.validate_password):
+    1 to 128 characters, spaces count, no control characters; refused before anything is reserved."""
+    mgr = await checked_manager(net, shellys, default_config_manage=True)
+    kitchen = fake(shellys, net, A)
+    for bad, text in (("", "1–128 characters"), ("x" * 129, "1–128 characters"), (42, "1–128 characters"),
+                      ("a\nb", "control characters"), ("a\x7fb", "control characters")):
+        with pytest.raises(ValueError, match=text):
+            mgr.reserve_default_config(A, bad, True, "alice")
+        assert mgr.default_config_job is None and mgr.device_busy(A) is None
+    assert (await set_default(mgr, A, password=" a b " + "x" * 123))["ok"] is True
+    assert kitchen.default_params == [{"password": " a b " + "x" * 123}]
+
+
+async def test_failed_restart_checks_the_device_after_a_wait(net, shellys, monkeypatch):
+    """The restart step fails (the device came back without a new default configuration): the
+    status is unknown, the device is released and at once reserved for a check ("waiting"),
+    then checked after DEFAULT_CONFIG_RECHECK_S – which reads the status again."""
+    monkeypatch.setattr(manager_backups, "DEFAULT_CONFIG_RECHECK_S", 0.2)
+    monkeypatch.setattr(shelly_backup, "NATIVE_WAIT_S", 0.05)
+    mgr = await checked_manager(net, shellys, default_config_manage=True)
+    kitchen = fake(shellys, net, A)
+    monkeypatch.setattr(kitchen, "restart", lambda: setattr(kitchen, "uptime", 0))  # restarts, stores nothing
+    checks = len([e for e in mgr.events.entries if e["kind"] == "check"])
+    mgr.reserve_default_config(A, SECRET, True, "alice")
+    task = asyncio.create_task(mgr.run_default_config())
+    job = await finished(mgr)
+    assert job["ok"] is False and job["step"] == "restart" and "no new default configuration" in job["error"]
+    assert mgr.default_config_view(A, mgr.devices[A])["exists"] is None
+    assert A not in mgr.restarting and mgr.device_checks.get(A) == "queued"
+    assert mgr.activity.get(A) == manager_core.ACTIVITY_WAITING
+    await task
+    assert A not in mgr.device_checks and A not in mgr.activity
+    assert mgr.default_config_view(A, mgr.devices[A])["exists"] is False
+    assert len([e for e in mgr.events.entries if e["kind"] == "check"]) == checks + 1
+
+
+async def test_scheduled_check_waits_for_the_check_after_a_failed_restart(net, shellys, monkeypatch):
+    """A scheduled check that falls due while only the check after a failed default
+    configuration is reserved (or runs) waits for it and then runs – it is not cancelled."""
+    monkeypatch.setattr(manager_backups, "DEFAULT_CONFIG_RECHECK_S", 0.3)
+    monkeypatch.setattr(manager_checks, "RECHECK_POLL_S", 0.02)
+    monkeypatch.setattr(shelly_backup, "NATIVE_WAIT_S", 0.05)
+    mgr = await checked_manager(net, shellys, default_config_manage=True)
+    kitchen = fake(shellys, net, A)
+    monkeypatch.setattr(kitchen, "restart", lambda: setattr(kitchen, "uptime", 0))  # restarts, stores nothing
+    mgr.reserve_default_config(A, SECRET, True, "alice")
+    task = asyncio.create_task(mgr.run_default_config())
+    await finished(mgr)
+    assert mgr.device_checks.get(A) == "queued" and A in mgr._rechecks
+    assert await asyncio.wait_for(mgr.scan(automatic=True), 10) is True
+    assert task.done() and not mgr._rechecks and not mgr.device_checks
+    checks = [e for e in mgr.events.entries if e["kind"] == "check"]
+    assert not any(e.get("skipped") for e in checks) and checks[-1]["trigger"] == "scheduled"
+    await task
+
+
+async def test_failed_request_is_not_checked_again(net, shellys, monkeypatch):
+    """A refusal before the restart (wrong password) changed nothing: no check follows."""
+    monkeypatch.setattr(manager_backups, "DEFAULT_CONFIG_RECHECK_S", 30)
+    mgr = await checked_manager(net, shellys, default_config_manage=True)
+    kitchen = fake(shellys, net, A)
+    kitchen.default_exists, kitchen.default_created, kitchen.default_password = True, 1_700_000_000, "Pw-first-77"
+    await mgr.check_device(A)
+    job = await asyncio.wait_for(set_default(mgr, A, password="Pw-guess-99"), 5)
+    assert job["ok"] is False and job["step"] == "request" and A not in mgr.device_checks
+
+
+async def test_log_kind_config_and_entries_of_the_former_kind(net, shellys, tmp_path):
+    """Default configurations are logged with the kind "config"; entries an earlier build
+    logged as "backup" get that kind when the log is read (the file is rewritten once)."""
+    mgr = await checked_manager(net, shellys, default_config_manage=True)
+    await set_default(mgr, A)
+    await mgr.remove_default_config(A, SECRET, "alice")
+    kinds = {(e["kind"], e["event"]) for e in mgr.events.entries if str(e.get("event", "")).startswith("default")}
+    assert kinds == {("config", "default_set"), ("config", "default_removed")}
+    path = tmp_path / "events.json"
+    rows = [{"id": "0123456789ab", "ts": 1_700_000_000, "kind": "backup", "event": "default_set", "device": "Kitchen"},
+            {"id": "0123456789ac", "ts": 1_700_000_001, "kind": "backup", "event": "stored", "device": "Kitchen"}]
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    log = EventLog(path, 100_000, 1000)
+    assert [e["kind"] for e in log.entries] == ["config", "backup"]
+    assert [json.loads(line)["kind"] for line in path.read_text().splitlines()] == ["config", "backup"]
+
+
+async def test_result_belongs_to_the_starting_browser(net, shellys):
+    """The random ID of the browser that started it is kept in the job (only that browser opens
+    the result by itself); a malformed ID is refused before anything is reserved."""
+    mgr = await checked_manager(net, shellys, default_config_manage=True)
+    for bad in ("x" * 32, "ab", 7, "A" * 32):
+        with pytest.raises(ValueError, match="browser"):
+            mgr.reserve_default_config(A, SECRET, True, "alice", bad)
+        assert mgr.default_config_job is None and mgr.device_busy(A) is None
+    client = "0123456789abcdef" * 2
+    mgr.reserve_default_config(A, SECRET, True, "alice", client)
+    await mgr.run_default_config()
+    assert mgr.public_state()["default_config_job"]["client"] == client
+    mgr.clear_default_config_job()
+    assert (await set_default(mgr, A))["client"] is None
+
+
 async def test_unknown_status_is_refused(net, shellys):
     """While the status was not read (failed read, unknown after a restart) neither setting
     nor replacing is offered: they differ in the password and the result."""
@@ -410,14 +510,16 @@ async def test_http_routes_csrf_no_store_and_no_password(net, shellys, caplog):
         assert (await c.post(url + "/remove", json=body)).status == 403
         assert (await c.post(url, json={**body, "confirm": False}, headers=hdr)).status == 400
         assert (await c.post(url, json={**body, "acknowledged": False}, headers=hdr)).status == 400
+        assert (await c.post(url, json={**body, "client": "not-an-id"}, headers=hdr)).status == 400
+        assert (await c.post(url, json={**body, "password": "x" * 129}, headers=hdr)).status == 400
         assert (await c.post(f"/api/devices/{C}/default-config", json=body, headers=hdr)).status == 409
-        r = await c.post(url, json=body, headers=hdr)
+        r = await c.post(url, json={**body, "client": "ab" * 16}, headers=hdr)
         assert r.status == 200 and r.headers["Cache-Control"] == "no-store" and SECRET not in await r.text()
         assert (await c.post(url, json=body, headers=hdr)).status == 409  # one at a time
         job = await finished(mgr)
         assert job["ok"] is True
         state = await (await c.get("/api/state")).text()
-        assert SECRET not in state and '"default_config_job"' in state
+        assert SECRET not in state and json.loads(state)["default_config_job"]["client"] == "ab" * 16
         assert (await c.post("/api/default-config/clear", json={})).status == 403
         assert (await c.post("/api/default-config/clear", json={}, headers=hdr)).status == 200
         assert mgr.default_config_job is None

@@ -2,8 +2,32 @@
 
 ## 3.15.0
 
-Release candidate. Shellys with firmware 2.2.1 or newer make complete device backups and
+Release candidate. Shellys with firmware 2.2.0 or newer make complete device backups and
 keep a default configuration; the Action column shows the icons you choose.
+
+Changes in rc2
+
+Added
+- Store export dialog: "Show stored keys" lists the keys of device backups with a copy
+  button per row and "Copy all" (not cached, never written to a file or the log).
+- Logs: default configurations log under their own kind "config" with its own filter;
+  passwords never appear.
+
+Changed
+- Device backups and default configurations need firmware 2.2.0 or newer (was 2.2.1).
+- Back up now for one device always shows the backup type; "Device backup" is greyed
+  out with its reason when the Shelly cannot make one, and the app backup is announced.
+- Restore with a stored key says that the stored key is used.
+- Default configuration: switching on "Store passwords of default configurations" asks
+  for confirmation; passwords follow the rules of device passwords.
+- Default configuration: if the restart step fails, the Shelly is checked again after
+  10 s; the result dialog opens only in the browser that started the change.
+
+Fixed
+- Device backups were always discarded as "not encrypted": the Shelly's archive keeps
+  its manifest unencrypted; all other entries must be encrypted (refusals are logged).
+- Device backups: a Shelly that falls back to an app backup no longer shows the device
+  backup steps (create, restart, wait, download) in the progress.
 
 Changes in rc1
 

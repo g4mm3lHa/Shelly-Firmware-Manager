@@ -42,6 +42,7 @@ from urllib.parse import urlsplit
 import aiohttp
 import data_paths
 import device_tls
+import manager_backups
 import schedule
 import shelly
 import shelly_cloud
@@ -57,6 +58,7 @@ from manager_core import (
     BATTERY_FROM_DEVICE,
     BATTERY_FROM_HA,
     BLOCK_BACKUP_RUN,
+    BLOCK_CHECKING,
     BLOCK_SCHEDULE,
     BLOCKER_TEXTS,
     CERT_STATE_CHANGED,
@@ -362,6 +364,8 @@ SCHEDULE_USER = "Schedule"
 # the check time of larger installations by roughly a factor of 4 while keeping
 # Wi-Fi and Home Assistant load low. Internal constant, not a setting.
 CHECK_PARALLEL = 4
+# Poll interval of a scheduled check that waits for the checks after a failed default configuration
+RECHECK_POLL_S = 0.5
 
 
 class Checks(Backups):
@@ -389,6 +393,8 @@ class Checks(Backups):
             if due:
                 self.schedule = {**self.schedule, "last_date": due.isoformat()}
         if not self._reserved("all"):
+            if automatic:
+                await self._wait_for_rechecks()
             try:
                 self.reserve_check("all")
             except ShellyError as err:
@@ -433,6 +439,16 @@ class Checks(Backups):
         if automatic:
             await self._notify_new_updates()
         return True
+
+    async def _wait_for_rechecks(self) -> None:
+        """A scheduled check that is due while the only work running is the check of devices
+        after a failed default configuration (_rechecks: waiting or being checked) waits for
+        those checks, at most manager_backups.RECHECK_WAIT_S, instead of being cancelled."""
+        deadline = time.monotonic() + manager_backups.RECHECK_WAIT_S
+        while time.monotonic() < deadline:
+            if self.scan_blocker() != BLOCK_CHECKING or not set(self.device_checks) <= self._rechecks:
+                return  # nothing to wait for, or other work runs (that cancels the check)
+            await asyncio.sleep(RECHECK_POLL_S)
 
     def _skip_scheduled(self, reason: str) -> None:
         """A scheduled check that cannot start (other work running) is cancelled –
@@ -537,6 +553,14 @@ class Checks(Backups):
             removed=removed,
         )
         return {"status": dev.get("status"), "error": failure}
+
+    async def _reserved_device_check(self, device_id: str, user: str) -> None:
+        """Run the reserved single check of a device (see Backups._recheck_after_restart);
+        its failures are logged by the check itself."""
+        try:
+            await self.check_device(device_id, user)
+        except (ShellyError, KeyError) as err:
+            log.info("Check of the device skipped: %s", err)
 
     async def _scan_all(self) -> tuple[list[str], list[str], list[str]]:
         """Check all Shelly main devices from the HA device registry.

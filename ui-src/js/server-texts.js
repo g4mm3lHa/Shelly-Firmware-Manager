@@ -54,12 +54,11 @@ const SERVER_TEXTS = [
   "A default configuration is being changed – please try again afterwards",
   "No default configuration is set on this Shelly",
   "Enter the password of the default configuration",
-  "Enter the password of the default configuration (1–128 characters)",
   "Restart and factory reset not acknowledged",
   "Not enough space on the device – nothing was changed ({error})",
   "The device could not store the default configuration ({error})",
   "The device restarted but reported no new default configuration",
-  "The status of the default configuration is not known yet – run “Check now” first",
+  "The status of the default configuration is not known yet – check first",
   "Not confirmed – the device did not come back within 2 minutes",
   // Installation
   "Backing up the settings before the installation",
@@ -122,6 +121,8 @@ const SERVER_TEXTS = [
   // Device passwords (answer of the server; the dialogs check the same before)
   "Gen1 devices accept 1–50 characters – choose a shorter password or leave the Gen1 devices out.",
   "The user name must have 1–50 characters: letters, digits and symbols without spaces or colons",
+  "Password must have 1–{limit} characters",
+  "Password must not contain control characters",
   "The Shelly reports the user name “{name}” instead of the one sent",
   // Access point form (answer of the server; the form checks the same before)
   "The password contains a character the Shelly cannot use: {char}",
