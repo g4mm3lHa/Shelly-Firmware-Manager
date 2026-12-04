@@ -737,7 +737,9 @@ class FirmwareStore(ManagerCore):
                     return found
                 with archive.open(member) as handle:
                     data = json.loads(handle.read(MAX_MANIFEST + 1)[:MAX_MANIFEST])
-        except (OSError, ValueError, zipfile.BadZipFile, RuntimeError, NotImplementedError):
+        except (
+            OSError, ValueError, zipfile.BadZipFile, RuntimeError, NotImplementedError, *store_transfer.UNPACK_ERRORS
+        ):
             return found
         if not isinstance(data, dict):
             return found

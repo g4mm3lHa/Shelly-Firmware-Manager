@@ -28,7 +28,7 @@ from typing import Any
 
 import aiohttp
 import data_paths
-from shelly import ShellyError, clip, parse_version
+from shelly import ShellyError, clip, parse_json, parse_version, usable_time
 from shelly_cloud import fetch_cloud_text
 from tls import CertificatePins
 
@@ -47,6 +47,7 @@ SECURITY_RE = re.compile(r"\b(security|vulnerab\w*|CVE-\d{4}-\d+)\b", re.IGNOREC
 HEADING_RE = re.compile(r"\[?v?(\d+\.\d+\.\d+(?:-[a-z]+\d*)?)\]?[\s-]*(\d{4}-\d{2}-\d{2})?")
 GEN1_ENTRY_RE = re.compile(r"^\*?\s*\[\s*([^\]]{1,80}?)\s*\]\s*(.*)$", re.DOTALL)
 SPACE_RE = re.compile(r"\s+")
+CODE_TAGS = ("script", "style")  # elements whose content is no changelog text
 
 
 def _clean(text: str) -> str:
@@ -63,12 +64,52 @@ def _entry(category: str | None, text: str, models: Iterable[str] = ()) -> dict[
     }
 
 
-class _Gen2Parser(HTMLParser):
+class _PageParser(HTMLParser):
+    """HTML parser that leaves out the content of <script> and <style> (no changelog
+    text): the subclasses get the other tags and text in start, end and text. The
+    standard parser reads such content as raw text up to its end tag, so no tag inside
+    it reaches start or end."""
+
+    def __init__(self) -> None:
+        """Start outside of script and style content."""
+        super().__init__(convert_charrefs=True)
+        self.code = False  # inside <script> or <style>
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        """Pass a start tag on, unless it opens script or style content."""
+        if tag in CODE_TAGS:
+            self.code = True
+        else:
+            self.start(tag, attrs)
+
+    def handle_endtag(self, tag: str) -> None:
+        """Pass an end tag on, unless it closes script or style content."""
+        if tag in CODE_TAGS:
+            self.code = False
+        else:
+            self.end(tag)
+
+    def handle_data(self, data: str) -> None:
+        """Pass text on, except the content of script and style."""
+        if not self.code:
+            self.text(data)
+
+    def start(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        """A start tag outside of script and style (see the subclasses)."""
+
+    def end(self, tag: str) -> None:
+        """An end tag outside of script and style (see the subclasses)."""
+
+    def text(self, data: str) -> None:
+        """Text outside of script and style (see the subclasses)."""
+
+
+class _Gen2Parser(_PageParser):
     """Collects versions, categories and list items of the Gen2+ changelog."""
 
     def __init__(self) -> None:
         """Start outside the article; only content after the <h1> is read."""
-        super().__init__(convert_charrefs=True)
+        super().__init__()
         self.versions: dict[str, dict[str, Any]] = {}
         self.active = False  # inside the changelog body
         self.capture: str | None = None  # "h2" | "h3" while reading a heading
@@ -77,7 +118,7 @@ class _Gen2Parser(HTMLParser):
         self.category: str | None = None
         self.items: list[tuple[list[str], set[str]]] = []  # stack of open <li>: (text parts, models)
 
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+    def start(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         """Track headings, list items and device links."""
         if tag == "h1":
             self.active = True
@@ -92,7 +133,7 @@ class _Gen2Parser(HTMLParser):
             if "/Devices/" in href:  # entry refers to a specific device model
                 self.items[-1][1].add(href.rstrip("/").rsplit("/", 1)[-1])
 
-    def handle_endtag(self, tag: str) -> None:
+    def end(self, tag: str) -> None:
         """Finish headings and list items."""
         if not self.active:
             return
@@ -120,7 +161,7 @@ class _Gen2Parser(HTMLParser):
                 if len(entries) < MAX_ENTRIES:
                     entries.append(_entry(self.category, text, models))
 
-    def handle_data(self, data: str) -> None:
+    def text(self, data: str) -> None:
         """Text of the open heading or list item."""
         if self.capture:
             self.buffer.append(data)
@@ -128,19 +169,19 @@ class _Gen2Parser(HTMLParser):
             self.items[-1][0].append(data)
 
 
-class _Gen1Parser(HTMLParser):
+class _Gen1Parser(_PageParser):
     """Reads the changelog table below <h2 id="changelog"> of the Gen1 docs."""
 
     def __init__(self) -> None:
         """Wait for the changelog heading, then read the first table."""
-        super().__init__(convert_charrefs=True)
+        super().__init__()
         self.versions: dict[str, dict[str, Any]] = {}
         self.state = "search"  # search -> heading -> table -> done
         self.cells: list[str] | None = None  # cells of the current row
         self.cell: list[str] | None = None  # text parts of the current cell
         self.version: str | None = None
 
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+    def start(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         """Find the heading, then track rows and cells of the table."""
         if self.state == "search" and tag == "h2" and dict(attrs).get("id") == "changelog":
             self.state = "heading"
@@ -151,7 +192,7 @@ class _Gen1Parser(HTMLParser):
         elif self.state == "table" and tag == "td" and self.cells is not None:
             self.cell = []
 
-    def handle_endtag(self, tag: str) -> None:
+    def end(self, tag: str) -> None:
         """Turn finished rows into entries; stop after the table."""
         if self.state != "table":
             return
@@ -184,19 +225,17 @@ class _Gen1Parser(HTMLParser):
         if len(entries) < MAX_ENTRIES:
             entries.append(_entry(scope, body, models))
 
-    def handle_data(self, data: str) -> None:
+    def text(self, data: str) -> None:
         """Text of the open cell."""
         if self.cell is not None:
             self.cell.append(data)
 
 
-_NO_CODE = re.compile(r"<(script|style)\b.*?</\1\s*>", re.DOTALL | re.IGNORECASE)
-
-
 def parse(gen: int, html: str) -> dict[str, dict[str, Any]]:
-    """Plain-text changelog {version: {"date", "entries"}} from the HTML page."""
+    """Plain-text changelog {version: {"date", "entries"}} from the HTML page (script and
+    style content is left out by the parser, see _PageParser)."""
     parser: _Gen1Parser | _Gen2Parser = _Gen1Parser() if gen == 1 else _Gen2Parser()
-    parser.feed(_NO_CODE.sub("", html))  # script/style content is not changelog text
+    parser.feed(html)
     parser.close()
     return parser.versions
 
@@ -235,7 +274,7 @@ class Changelogs:
         self.path = path
         self.data: dict[str, Any] = {}  # "1" | "2" -> {"fetched": ts, "versions": {...}}
         try:
-            data = json.loads(path.read_text())
+            data = parse_json(path.read_text(), finite=True)
             self.data = data if isinstance(data, dict) else {}
         except FileNotFoundError:
             pass
@@ -246,7 +285,7 @@ class Changelogs:
         """True if the page of gen was fetched less than CACHE_MIN_AGE_S ago: a
         version it does not list is not asked for again that soon."""
         stored = self.data.get(str(gen))
-        if not stored or not isinstance(stored.get("fetched"), int):
+        if not stored or not isinstance(stored.get("fetched"), int) or not usable_time(stored["fetched"]):
             return False
         age = now - int(stored["fetched"])
         return 0 <= age < CACHE_MIN_AGE_S  # negative: clock jumped back, do not trust it

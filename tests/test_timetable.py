@@ -132,6 +132,20 @@ def test_stored_schedules_are_checked():
     assert timetable.check_plan({"at": 1, "sha256": "x"}) and not timetable.check_plan({"at": "1", "sha256": "x"})
 
 
+def test_stored_times_must_be_finite_and_in_range():
+    """Schedules, scheduled installations: a stored time that is NaN, infinite, negative or
+    beyond any date (1e300) makes the entry damaged (dropped at the start), so no date
+    formatting of the Schedules tab or the device row can fail on it."""
+    good = {**timetable.validate(schedule_data(devices=[A]), {A}), "id": "a" * 12, "anchor": None,
+            "next": 1.0, "last": None}
+    for bad in [{"next": 1e300}, {"next": float("nan")}, {"next": -1}, {"last": {"at": float("inf")}}]:
+        with pytest.raises(ValueError):
+            timetable.check_stored({**good, **bad})
+    assert timetable.check_plan({"at": 1_900_000_000, "on": 1_800_000_000, "sha256": "x"})
+    for plan in [{"at": float("nan")}, {"at": 1e300}, {"at": 10**30}, {"at": 1, "on": float("inf")}, {"at": 1, "on": "x"}]:
+        assert not timetable.check_plan({"sha256": "x", **plan}), plan
+
+
 async def test_damaged_schedule_in_the_state_file_is_dropped(mgr, net):
     """A damaged schedule or scheduled installation in state.json is dropped with a
     warning; the app starts with the rest."""
@@ -718,3 +732,43 @@ async def test_schedules_survive_a_restart(mgr, net):
     again = make_manager(net)
     await again.start_timetable()
     assert again.schedules[0]["name"] == "Night restart" and again.schedules[0]["anchor"]
+
+
+async def test_plan_lapses_when_the_certificate_needs_a_review(mgr, net, updating):
+    """A certificate that needs the user's review at the time of a scheduled installation
+    (changed, not trusted or HTTPS switched off – "Install now" is refused then too): the
+    plan lapses with the reason, nothing is installed."""
+    await mgr.scan()
+    at = mgr.plan_install(A, mgr.devices[A]["sha256"], soon(), "alice")
+    dev = mgr.devices[A]
+    dev.update(origin="https://192.168.1.10:443", https_off={"at": 1})  # e.g. seen by a backup meanwhile
+    await run_jobs(mgr, at)
+    entry = mgr.events.entries[-1]
+    assert entry["event"] == "plan_lapsed" and entry["detail"] == "the certificate of the Shelly needs your review"
+    assert dev["version"] == "1.4.0" and "planned" not in dev and "was not started" in mgr.notified[-1][1]
+
+
+async def test_plan_kept_while_another_shelly_answers(mgr, net, updating):
+    """A check that finds another Shelly at the device's address leaves the plan on the
+    device; a check that reaches the device again before the time lets it run. Still
+    another Shelly at the time: the plan lapses with that reason, nothing is installed."""
+    await mgr.scan()
+    sha = mgr.devices[A]["sha256"]
+    at = mgr.plan_install(A, sha, soon(), "alice")
+    net.other_device[A] = {"mac": "FFFFFFFFFFFF"}
+    await mgr.check_device(A)
+    await asyncio.gather(*list(mgr._timetable_tasks))
+    assert mgr.devices[A]["planned"]["at"] == int(at)
+    net.other_device.clear()
+    await mgr.check_device(A)
+    await run_jobs(mgr, at)
+    assert mgr.devices[A]["version"] == "1.5.0"
+    net.devices[A] = (*net.devices[A][:2], "1.4.0", "1.5.0")
+    await mgr.check_device(A)
+    at = mgr.plan_install(A, mgr.devices[A]["sha256"], soon(), "alice")
+    net.other_device[A] = {"mac": "FFFFFFFFFFFF"}
+    await mgr.check_device(A)
+    await run_jobs(mgr, at)
+    entry = mgr.events.entries[-1]
+    assert entry["event"] == "plan_lapsed" and entry["detail"] == "another Shelly answers at the device's address"
+    assert mgr.devices[A]["version"] == "1.4.0"

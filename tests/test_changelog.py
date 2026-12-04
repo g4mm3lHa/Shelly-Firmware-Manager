@@ -27,6 +27,14 @@ def stored(s, gen, versions, age):
     s.data[str(gen)] = {"fetched": int(time.time()) - age, "versions": {v: {"entries": []} for v in versions}}
 
 
+def test_version_with_thousands_of_digits_is_skipped(store):
+    """A page that lists a version with thousands of digits: that version is skipped, the
+    others are found (no error that would end every check)."""
+    stored(store, 2, ["9" * 5000 + ".0.0", "1.5.0"], 0)
+    assert [v["version"] for v in store.between(2, "1.4.0", "1.5.0")] == ["1.5.0"]
+    assert store.version_entry(2, "1.5.0") is not None
+
+
 async def test_page_fetched_recently_is_not_requested_again(store):
     """Refresh is only called for a missing changelog; a page fetched less
     than an hour ago is not asked again (it may not list the version yet)."""

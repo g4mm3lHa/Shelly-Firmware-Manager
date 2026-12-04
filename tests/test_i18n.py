@@ -228,12 +228,14 @@ def _sent_texts() -> list[str]:
     diagnosis functions, of the answer functions (plain and with an answer) and the errors
     of the connection test – with every value of an f-string as "X"."""
     import credentials
+    import manager_backups
     import manager_checks
     import manager_core
     import manager_devices
     import manager_installs
     import manager_store
     import shelly
+    import shelly_backup
 
     texts = [
         *manager_checks.OFFER_MESSAGES.values(),
@@ -265,8 +267,29 @@ def _sent_texts() -> list[str]:
         manager_checks.HTTP_NOT_SAME,
         # Refusal of "store": Gen1 Basic Auth refuses user name and password as one pair
         manager_devices.GEN1_LOGIN_REJECTED,
+        # Another Shelly at the address of a known device, and an error of the Shelly update server
+        shelly.ANOTHER_SHELLY,
+        manager_backups.OTHER_SHELLY_NOT_STORED,
+        manager_checks.UPDATE_SERVER_ERROR.format(error="X"),
+        # Refusals of the Backups tab: a backup too deeply nested to compare, keys fetched once confirmed
+        manager_backups.TOO_DEEP,
+        manager_backups.NO_KEYS_WAITING,
+        # Refusals and ends of a restore (job error of the restore dialog)
+        manager_backups.SEALED_MISMATCH,
+        manager_backups.MODEL_UNKNOWN,
+        manager_backups.OTHER_MODEL.format(model="X"),
+        manager_backups.RESTORE_STOPPED,
+        # Limits of reading a device for a backup (detail of a device in the result of a run)
+        manager_backups.DEVICE_RUN_SLOW,
+        shelly_backup.SCRIPT_TOO_LARGE.format(size="X"),
+        shelly_backup.SCRIPTS_TOO_LARGE.format(size="X"),
+        shelly_backup.NATIVE_TOO_MANY_PARTS,
     ]
     app = ROOT / "shelly_firmware_manager" / "app"
+    # The lists a device may name too many entries of (each list a text of its own)
+    texts += [shelly_backup.TOO_MANY_LISTED.format(key=node.args[2].value, limit="X")
+              for node in ast.walk(ast.parse((app / "shelly_backup.py").read_text()))
+              if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "_listed"]
     # Refusals of "Install at" (timetable.install_time, 400 of the install route) and a password too long for
     # a Gen1 device among several
     install_time = next(node for node in ast.walk(ast.parse((app / "timetable.py").read_text()))

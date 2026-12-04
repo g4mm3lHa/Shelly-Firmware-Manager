@@ -223,8 +223,10 @@ class DeviceRoutes(Handlers):
         return web.json_response({"cancelled": True})
 
     async def wifi_signal(self, request: web.Request) -> web.StreamResponse:
-        """Wi-Fi signal of the device, read now (installation dialog)."""
+        """Wi-Fi signal of the device, read now (installation dialog). A POST with an empty
+        JSON object: the request contacts the Shelly, so it needs the CSRF token."""
         device_id = self.device_id_from(request)
+        await json_body(request)
         return web.json_response(await guarded(self.mgr.wifi_signal(device_id)))
 
     async def downgrades(self, request: web.Request) -> web.StreamResponse:

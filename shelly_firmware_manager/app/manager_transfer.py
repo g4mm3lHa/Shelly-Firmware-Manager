@@ -447,7 +447,8 @@ class Transfers(FirmwareStore):
     ) -> tuple[list[tuple[dict[str, Any], dict[str, Any], bool]], int]:
         """The backups of a checked import, opened with the key of the export password:
         ([(meta, data, kept)], number of files that cannot be read – skipped and
-        logged). Runs in a worker thread (reads and decrypts every file)."""
+        logged; also one nested too deeply to be handled). Runs in a worker thread (reads and
+        decrypts every file)."""
         checked = staged["checked"]
         opened = []
         for entry in wanted:
@@ -457,6 +458,8 @@ class Transfers(FirmwareStore):
                 opened.append((backup_store.clean_imported(meta, data), data, meta.get("kept") is True))
             except (ValueError, OSError, KeyError, zipfile.BadZipFile) as err:
                 log.warning("Backup %s of the import skipped: %s", entry["path"], err)
+            except RecursionError:
+                log.warning("Backup %s of the import skipped: its content is nested too deeply", entry["path"])
         return opened, len(wanted) - len(opened)
 
     async def _import_backups(self, staged: dict[str, Any]) -> tuple[int, int, int]:
@@ -464,15 +467,23 @@ class Transfers(FirmwareStore):
         stored yet, encrypted with the key of this app and marked as imported; a
         "Kept" mark comes with the backup. Reading and writing the files run in a
         worker thread, the index is written once. Returns (stored backups, backups
-        that could not be read, backups whose file could not be written)."""
+        that could not be read, backups whose file could not be written). A file whose
+        backup has the ID of another file of the import but other content is counted as
+        unreadable (its file would replace the other one)."""
         wanted = [e for e in staged["checked"]["backups"] if self.backups.get(e["id"]) is None]
         opened, unreadable = await asyncio.to_thread(self._read_backups, staged, wanted)
-        new, seen = [], set()
+        new, seen, ids = [], set(), set()
         for clean, data, kept in opened:
             mark = (clean["mac"], clean["at"], clean["digest"])
-            if mark not in seen and not self.backups.known(clean):  # same device, time and content: stored already
-                seen.add(mark)
-                new.append((clean, data, kept))
+            if mark in seen or self.backups.known(clean):  # same device, time and content: stored already
+                continue
+            if clean["id"] in ids:
+                log.warning("Backup %s of the import skipped: another file of the import has its ID", clean["id"])
+                unreadable += 1
+                continue
+            seen.add(mark)
+            ids.add(clean["id"])
+            new.append((clean, data, kept))
         written = await asyncio.to_thread(self.backups.write_many, new)
         return len(self.backups.list_many(written)), unreadable, len(new) - len(written)
 

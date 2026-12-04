@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import Any
 
 import data_paths
-from shelly import clip
+from shelly import clip, parse_json, usable_time
 
 log = logging.getLogger("sfm.events")
 
@@ -79,9 +79,9 @@ def severity_of_entry(entry: dict[str, Any]) -> str:
 
 
 def _has_time(entry: dict[str, Any]) -> bool:
-    """True if the entry carries a numeric time "ts" (the retention compares it)."""
-    ts = entry.get("ts")
-    return isinstance(ts, (int, float)) and not isinstance(ts, bool)
+    """True if the entry carries a usable time "ts" (the retention compares it, the UI
+    shows it): finite and in range (usable_time)."""
+    return usable_time(entry.get("ts"))
 
 
 class EventLog:
@@ -105,7 +105,7 @@ class EventLog:
             text, rewrite = "", True
         if text.lstrip().startswith("["):  # JSON array of 3.0.0: convert once
             try:
-                data: Any = json.loads(text)
+                data: Any = parse_json(text, finite=True)
             except ValueError as err:
                 log.warning("Log file unreadable, starting a new one: %s", err)
                 data = []
@@ -116,7 +116,7 @@ class EventLog:
             for raw in text.splitlines():
                 self._lines += 1
                 try:
-                    rows.append(json.loads(raw))
+                    rows.append(parse_json(raw, finite=True))
                 except ValueError:
                     rewrite = True  # damaged line: dropped by the next rewrite
         self.entries = [e for e in rows if isinstance(e, dict) and e.get("kind") in KINDS and _has_time(e)]

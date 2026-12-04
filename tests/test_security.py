@@ -4,8 +4,16 @@ UI app: strict CSP, no Server banner, 32 KB limit for JSON bodies, no secrets in
 settings view. Download server: only provided files, sandbox CSP, no other paths, no
 Server banner, no request bodies. No network: test servers on 127.0.0.1 only."""
 
+import asyncio
+import logging
+import re
+import sys
+import time
+
 import download_server
+import main
 import pytest
+from aiohttp.log import server_logger
 from aiohttp.test_utils import TestClient, TestServer
 from helpers import chunks, stage_import, stage_upload
 
@@ -53,6 +61,72 @@ async def test_download_server_serves_nothing_unprovided(dl, mgr):
     assert (await dl.post("/" + "a" * 64 + ".bin", data=b"x")).status in (405, 413)
     assert mgr.downloads == {}  # nothing recorded for unknown files
 
+
+
+async def _raw_request(port, data):
+    """Send raw bytes to 127.0.0.1:port and read the answer until the server closes."""
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    writer.write(data)
+    await writer.drain()
+    try:
+        return await asyncio.wait_for(reader.read(), 5)
+    finally:
+        writer.close()
+
+
+async def test_invalid_http_requests_are_logged_once_per_client(dl, caplog):
+    """Download server (and UI port): a request aiohttp's HTTP parser refuses gets its 400
+    from aiohttp, but leaves no error with traceback in the log: the first one of a client
+    is one warning naming the parser error, the next ones in the window are only counted.
+    The filter is the one main installs on aiohttp's server log."""
+    installed = [f for f in server_logger.filters if isinstance(f, download_server.ParserErrorLog)]
+    assert len(installed) == 1
+    parser_log = installed[0]
+    parser_log.rejects.clients.clear()  # no window left from another test
+    bad = b"GET /x HTTP/1.1\r\nHost: a\r\nBroken header line\r\n\r\n"
+    with caplog.at_level(logging.DEBUG):
+        for _ in range(3):
+            assert (await _raw_request(dl.server.port, bad)).split(b"\r\n")[0].endswith(b" 400 Bad Request")
+    assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1 and warnings[0].startswith("Invalid HTTP request rejected: ")
+    assert warnings[0].endswith(" from 127.0.0.1")
+    assert parser_log.rejects.clients["127.0.0.1"][1] == 2  # counted for the next warning
+
+
+def test_parser_error_log_lets_other_records_pass():
+    """Download server: records of aiohttp's server log without a parser error pass the filter."""
+    parser_log = download_server.ParserErrorLog()
+    try:
+        raise ValueError("handler error")
+    except ValueError:
+        record = logging.LogRecord("aiohttp.server", logging.ERROR, "", 0, "Error handling request from %s",
+                                   ("10.0.0.5",), sys.exc_info())
+    assert parser_log.filter(record) is True
+    plain = logging.LogRecord("aiohttp.server", logging.WARNING, "", 0, "text", None, None)
+    assert parser_log.filter(plain) is True and parser_log.rejects.clients == {}
+
+
+async def test_idle_connections_to_the_download_server_are_closed(mgr, monkeypatch):
+    """Download server: a connection that stays idle after an answer is closed after the
+    keep-alive limit of the site (main.DOWNLOAD_KEEPALIVE_S, 30 s; shortened here)."""
+    assert main.DOWNLOAD_KEEPALIVE_S == 30
+    runner = await main.start_site(download_server.build_download_app(mgr), 0, 0.2)
+    try:
+        port = runner.addresses[0][1]
+        reader, writer = await asyncio.open_connection("127.0.0.1", port)
+        writer.write(b"GET /index.html HTTP/1.1\r\nHost: a\r\n\r\n")
+        await writer.drain()
+        head = await reader.readuntil(b"\r\n\r\n")
+        assert head.startswith(b"HTTP/1.1 404")
+        length = int(re.search(rb"Content-Length: (\d+)", head).group(1))
+        await reader.readexactly(length)
+        started = time.monotonic()
+        assert await asyncio.wait_for(reader.read(), 5) == b""  # closed by the server
+        assert time.monotonic() - started < 3
+        writer.close()
+    finally:
+        await runner.cleanup()
 
 
 async def test_refusals_carry_the_security_headers(client, mgr):

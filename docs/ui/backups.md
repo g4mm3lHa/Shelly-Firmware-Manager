@@ -44,7 +44,8 @@ as the UI change). Read when you change the Backups tab, a backup dialog or the 
   stored with a gap or battery device asleep, red not stored). One device: check line
   with spinner, then a success message. The tab button is greyed out with the reason
   during the full check, a schedule run or a restore (`backup_blocker`); during a backup
-  run it opens that run (F9 a, approved 2026-11-29).
+  run it opens that run (F9 a, approved 2026-11-29), and after a run whose keys of device
+  backups are not saved yet it opens that result with the keys.
 - **Back up now with areas (3.12.0, C1 8 c, approved 2026-11-24):** third choice "Areas"
   as in the schedule dialog, resolved to the devices when the run starts.
 - **Log (F9 a, approved 2026-11-23):** "Back up now" for several devices writes one log
@@ -54,7 +55,9 @@ as the UI change). Read when you change the Backups tab, a backup dialog or the 
   device from its row or dialog keeps its own entry.
 - **Running in the background:** a dialog of a run or restore may be closed; a bar above
   the cards names it with "Show" (running) or "Show result" (finished, until the result
-  was closed).
+  was closed). While keys of device backups wait to be saved, the bar of the finished run
+  says so ("… – the keys of the device backups are not saved yet.") and "Show result"
+  shows them again (also after a reload or from another browser tab).
 - **Delete:** "Delete backup?" with the red trash icon, Cancel / red Delete.
 
 ## Restore (3.11.0, mockups `3.11.0-backups`, approved 2026-11-22)
@@ -106,9 +109,16 @@ as the UI change). Read when you change the Backups tab, a backup dialog or the 
   reason, and its result keeps the yellow line (BEFUNDE-rc1 F2). Result "n of m devices backed up (x device backups, y app
   backups)". Keys not stored: section "Keys of the device backups" with one row per device
   (name, key, copy icon), "Copy all" top right above the list with the copy icon (lines
-  "Device: key"), yellow box (shown only now, Wi-Fi passwords inside, keep apart, the
-  setting); the dialog closes (also X and Escape) only after the tick "I have saved the
-  key(s)". Keys stored: one line that says so.
+  "Device: key"), yellow box (kept only until the tick below, not stored, lost when the
+  app restarts; Wi-Fi passwords inside, keep apart, the setting); the dialog closes (also X and Escape) only after the tick "I have saved the
+  key(s)"; a close by the browser itself (Escape pressed again and again, the back gesture)
+  opens it again. Only that close lets the server forget the keys; until then they can be
+  fetched again and no new run starts (refusal names the result of the run). Fetching the
+  keys fails: red message "The keys of the device backups could not be fetched: …" with a
+  hint that they stay until confirmed, "Close" (keeps the run and its keys) and blue "Try
+  again"; once the keys were confirmed elsewhere (another tab) or the app restarted (answer
+  409), the yellow message says that no keys are waiting, without that hint and with
+  "Close" only. Keys stored: one line that says so.
 - **Show key:** while keys are stored, a key icon per device backup opens "Key of the
   device backup": hidden key, "Show" fetches it (POST, no-store), copy icon, yellow box
   (whoever has key and file reads everything; not in the log).
@@ -140,7 +150,12 @@ as the UI change). Read when you change the Backups tab, a backup dialog or the 
   else a required key field). Red box (file system erased, ALL replaced,
   immediate restart; app backup "Before restore" first, no restart) with the required tick
   "I know the device is erased and restarts at once"; red "Restore" enabled after it.
-  Progress: Before restore, upload, restore, waiting for the device.
+  Progress: Before restore, upload, restore, waiting for the device. Result in three kinds:
+  restored (green, line "Restart": the device restarted and answers again; yellow for
+  another device of the model), not confirmed (yellow "…sent, but no restart of the device
+  was detected – check the device.", line "Restart": no restart detected; red "…written,
+  but the device did not answer again." when it never answered) and not restored (red "…not
+  restored – the restore command did not reach the device.", line "Restore").
 
 ## German (F17)
 Backups, Jetzt sichern, Wiederherstellen, Anlass, Behalten, Vor Update, Kein Backup.

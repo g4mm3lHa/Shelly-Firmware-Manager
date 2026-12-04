@@ -53,13 +53,13 @@ import secrets
 import time
 import zlib
 from collections import deque
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from pathlib import Path
 from typing import Any
 
 import data_paths
 import shelly_backup
-from shelly import clip, parse_json
+from shelly import parse_json, plain
 
 log = logging.getLogger("sfm.backups")
 # Files whose tag is checked per step of the check after the start (then the event loop runs on)
@@ -306,8 +306,8 @@ def clean_meta(meta: dict[str, Any]) -> dict[str, Any]:
     }
     if gen == 1 and parts.get("partial") is True:
         clean["parts"]["partial"] = True  # the actions of the device could not be read
-    for key, limit in ENTRY_TEXT.items():
-        clean[key] = clip(meta.get(key), limit) or None if isinstance(meta.get(key), str) else None
+    for key, limit in ENTRY_TEXT.items():  # labels reach log lines and the activity log: cleaned like plain
+        clean[key] = plain(meta.get(key), limit) or None if isinstance(meta.get(key), str) else None
     return clean
 
 
@@ -327,7 +327,7 @@ def clean_imported(meta: dict[str, Any], data: dict[str, Any]) -> dict[str, Any]
         return clean
     try:
         clean["digest"] = shelly_backup.digest(clean["gen"], data)
-    except (TypeError, ValueError, KeyError, AttributeError):
+    except (TypeError, ValueError, KeyError, AttributeError, RecursionError):
         raise BackupError("Damaged backup file: content incomplete") from None
     return clean
 
@@ -435,10 +435,12 @@ class BackupStore:
         (or all files, if the index is unreadable) are read and opened now. The tag of
         every listed file is checked against the key afterwards (verify_pending, nothing
         is decrypted): a file it does not fit, or a listed file that cannot be read, is
-        then taken off the list, counted in the warning and keeps its row (_hidden)."""
+        then taken off the list, counted in the warning and keeps its row (_hidden). An
+        index that is no JSON (also one nested too deeply, see parse_json) counts as
+        unreadable."""
         listed: dict[str, dict[str, Any]] = {}
         try:
-            stored = json.loads((self.folder / INDEX).read_text())
+            stored = parse_json((self.folder / INDEX).read_text(), finite=True)
             rows = stored.get("backups") if isinstance(stored, dict) else None
             for row in rows if isinstance(rows, list) else []:
                 if isinstance(row, dict) and isinstance(row.get("id"), str) and ID_RE.fullmatch(row["id"]):
@@ -658,13 +660,14 @@ class BackupStore:
         self._save()
         return entry
 
-    def prune(self, mac: object, keep: int, spare: str | None = None) -> list[dict[str, Any]]:
+    def prune(self, mac: object, keep: int, spare: Collection[str] = ()) -> list[dict[str, Any]]:
         """Apply the retention to one device: of its backups that are not marked as
-        kept only the newest `keep` stay. The backup with the ID `spare` (the one being
-        restored) still counts but is not removed now; the next backup of the device
-        applies the rule to it. Returns the removed entries (oldest last)."""
+        kept only the newest `keep` stay. The backups with an ID in `spare` (the one just
+        stored, the one being restored) still count but are not removed now; the next
+        backup of the device applies the rule to them. Returns the removed entries
+        (oldest last)."""
         counted = [e for e in self.of(mac) if not e["kept"]]
-        removed = [e for e in counted[max(keep, 1) :] if e["id"] != spare]
+        removed = [e for e in counted[max(keep, 1) :] if e["id"] not in spare]
         for entry in removed:
             with contextlib.suppress(OSError):
                 self._path(entry["id"]).unlink(missing_ok=True)

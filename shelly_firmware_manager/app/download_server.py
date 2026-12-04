@@ -24,6 +24,7 @@ from pathlib import Path
 import data_paths
 from aiohttp import web
 from aiohttp.abc import AbstractStreamWriter
+from aiohttp.http_exceptions import HttpProcessingError
 from aiohttp.typedefs import Handler
 from manager import Manager
 from shelly_cloud import FW_NAME_RE
@@ -40,6 +41,11 @@ CONTENT_RANGE_RE = re.compile(r"^bytes (\d+)-(\d+)/(\d+)$")  # Content-Range of 
 
 TEST_ANSWER = "Shelly Firmware Manager: connection test\n"  # body of the test address
 
+# Warnings of RejectLog: first rejection of a client in a window, and the count of the others
+DOWNLOAD_TEXTS = ("Download rejected: %s from %s", "%d more rejected download request(s) from %s since %s")
+# The same for requests aiohttp's HTTP parser refuses (ParserErrorLog; on both servers)
+INVALID_TEXTS = ("Invalid HTTP request rejected: %s from %s", "%d more invalid HTTP request(s) from %s since %s")
+
 
 class RejectLog:
     """Limits the warnings for rejected requests, so a LAN client cannot fill the app
@@ -47,8 +53,10 @@ class RejectLog:
     are only counted and named in the next warning after the window. Bounded memory:
     at most REJECT_MAX_CLIENTS addresses, beyond that one shared counter."""
 
-    def __init__(self) -> None:
-        """Start with no tracked client."""
+    def __init__(self, texts: tuple[str, str] = DOWNLOAD_TEXTS) -> None:
+        """Start with no tracked client. texts: the two warnings (first rejection: name and
+        address; after the window: count, address and start time of the window)."""
+        self.first, self.more = texts
         self.clients: dict[str, list[float]] = {}  # address -> [window start (wall clock), suppressed]
 
     def rejected(self, name: str, client: str, now: float | None = None) -> None:
@@ -63,7 +71,7 @@ class RejectLog:
             entry[1] += 1
             return
         self.clients[key] = [now, 0]
-        log.warning("Download rejected: %s from %s", name[:80], client)
+        log.warning(self.first, name[:80], client)
 
     def _expire(self, now: float) -> None:
         """Drop the addresses whose window has ended; their suppressed count is
@@ -73,7 +81,29 @@ class RejectLog:
                 del self.clients[key]
                 if count:
                     since = time.strftime("%H:%M", time.localtime(start))
-                    log.warning("%d more rejected download request(s) from %s since %s", count, key, since)
+                    log.warning(self.more, count, key, since)
+
+
+class ParserErrorLog(logging.Filter):
+    """Filter of aiohttp's server log (both servers): a request that aiohttp's HTTP parser
+    refuses (answered with 400 by aiohttp itself) would log an ERROR with a traceback for
+    every request. Such a record is dropped and counted in a RejectLog instead: one warning
+    per client address and window, naming the parser's error class. Other records pass."""
+
+    def __init__(self) -> None:
+        """Start with no counted client."""
+        super().__init__()
+        self.rejects = RejectLog(INVALID_TEXTS)
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        """False for the record of a refused HTTP request (counted), True for any other."""
+        error = record.exc_info[1] if record.exc_info else None
+        if not isinstance(error, HttpProcessingError):
+            return True
+        args = record.args if isinstance(record.args, tuple) else ()
+        client = str(args[0]) if args and args[0] else "?"
+        self.rejects.rejected(type(error).__name__, client)
+        return False
 
 
 HEADERS = {

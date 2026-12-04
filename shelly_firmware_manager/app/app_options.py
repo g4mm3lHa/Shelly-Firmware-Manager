@@ -16,6 +16,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 import data_paths
+from shelly import parse_json
 from shelly_net import is_lan_address
 from tls import is_shelly_host, parse_fingerprint
 
@@ -75,7 +76,8 @@ DEFAULTS = {
     "offer_after_days": 0,
     "backup_before_install": True,
     "backup_keep": 10,
-    # Device backups (native): keys not stored (shown once), one device restarted at a time
+    # Device backups (native): keys not stored (kept in memory until the result dialog confirms them
+    # as saved), one device restarted at a time
     "backup_keys_store": False,
     "backup_native_parallel": 1,
     # Default configurations: not managed (only shown), their passwords not stored
@@ -154,17 +156,30 @@ def download_host_problem(host: str) -> str | None:
 
 
 def download_base_problem(url: str) -> str | None:
-    """Why a stored download base URL is not allowed (message), else None.
+    """Why a download base URL is not allowed (message), else None: the whole rule of a save,
+    also for an address stored earlier (options saved by an older version can hold anything
+    the Supervisor accepted, and the settings file can be changed by hand).
 
-    The address rules only (printable ASCII without spaces, host allow-list); options
-    saved by an older version can hold anything the Supervisor accepted."""
-    if not url.isascii() or not url.isprintable() or " " in url:
+    Printable ASCII without spaces, at most 200 characters, http or https, a valid port, a
+    host by the allow-list (download_host_problem); no user name or password, query or
+    fragment: the file name is appended to this address and the address is shown in the UI
+    and the log."""
+    if not url.isascii() or not url.isprintable() or " " in url or len(url) > 200:
         return DOWNLOAD_BASE_FORMAT
     try:
-        host = urlsplit(url).hostname
+        parts = urlsplit(url)
+        host = parts.hostname
+        _ = parts.port  # raises ValueError for an invalid port
     except ValueError:
         return DOWNLOAD_BASE_FORMAT
-    return download_host_problem(host) if host else DOWNLOAD_BASE_FORMAT
+    if parts.scheme not in ("http", "https") or not host:
+        return DOWNLOAD_BASE_FORMAT
+    problem = download_host_problem(host)
+    if problem == DOWNLOAD_BASE_FORMAT:
+        return problem
+    if parts.username is not None or parts.password is not None or parts.query or parts.fragment:
+        return DOWNLOAD_BASE_PARTS
+    return problem
 
 
 def with_defaults(options: dict[str, Any]) -> dict[str, Any]:
@@ -202,22 +217,7 @@ def _validate(key: str, value: Any) -> Any:
             raise ValueError(f"{key}: one of {', '.join(CHOICES[key])} expected")
         return value
     if key == "download_base_url":
-        # Printable ASCII only, no spaces: nothing the Shelly or a log line could misread
-        text = value if isinstance(value, str) else ""
-        problem = download_base_problem(text)
-        if len(text) > 200 or problem == DOWNLOAD_BASE_FORMAT:
-            raise ValueError(DOWNLOAD_BASE_FORMAT)
-        parts = urlsplit(text)
-        if parts.scheme not in ("http", "https"):
-            raise ValueError(DOWNLOAD_BASE_FORMAT)
-        try:
-            _ = parts.port  # raises ValueError for an invalid port
-        except ValueError:
-            raise ValueError(DOWNLOAD_BASE_FORMAT) from None
-        # The file name is appended to this address and the address is shown in the UI
-        # and the log: nothing may follow the path, and it must not carry credentials
-        if parts.username is not None or parts.password is not None or parts.query or parts.fragment:
-            raise ValueError(DOWNLOAD_BASE_PARTS)
+        problem = download_base_problem(value if isinstance(value, str) else "")
         if problem:
             raise ValueError(problem)
         return value
@@ -316,12 +316,13 @@ def read_settings() -> tuple[dict[str, Any] | None, str | None]:
 
     Every value is checked as at the take-over (take_over): an invalid one (e.g. changed by
     hand) is left out, its default applies and the warning names it, until the Settings tab
-    is saved. A file that is no JSON object is kept as settings.damaged and None is returned,
+    is saved. A file that is no JSON object (also one nested too deeply) is kept as
+    settings.damaged and None is returned,
     so the app starts with the defaults instead of failing at every start (logged as error,
     warning for this run)."""
     path = data_paths.SETTINGS_FILE
     try:
-        data = json.loads(path.read_text())
+        data = parse_json(path.read_text(), finite=True)
     except FileNotFoundError:
         return None, None
     except (OSError, ValueError) as err:

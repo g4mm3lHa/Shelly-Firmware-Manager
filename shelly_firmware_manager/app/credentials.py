@@ -36,7 +36,7 @@ from typing import Any
 
 import backup_store
 import data_paths
-from shelly import AUTH_USER, DeviceAuth, ShellyError, gen2_ha1
+from shelly import AUTH_USER, DeviceAuth, ShellyError, gen2_ha1, parse_json
 
 log = logging.getLogger("sfm.credentials")
 
@@ -87,7 +87,7 @@ class Credentials:
         # tested against, normally the Shelly device ID
         self.entries: dict[str, dict[str, Any]] = {}
         try:
-            data = json.loads(path.read_text())
+            data = parse_json(path.read_text(), finite=True)
             if isinstance(data, dict):
                 self.entries = {k: v for k, v in data.items() if isinstance(v, dict)}
         except FileNotFoundError:
@@ -191,7 +191,7 @@ class BackupKeys:
         self._cipher = cipher
         self.entries: dict[str, str] = {}  # backup ID -> sealed key (base64)
         try:
-            data = json.loads(path.read_text())
+            data = parse_json(path.read_text(), finite=True)
             if isinstance(data, dict):
                 self.entries = {
                     k: v for k, v in data.items() if self.ID_RE.fullmatch(k) and isinstance(v, str)

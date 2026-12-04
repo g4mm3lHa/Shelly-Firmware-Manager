@@ -41,6 +41,7 @@ import secrets
 import struct
 import time
 import zipfile
+import zlib
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -94,7 +95,12 @@ ZIP_END = b"PK\x05\x06"  # signature of the end record of a ZIP
 
 ZIP64_LOCATOR = b"PK\x06\x07"  # signature that precedes the end record of a ZIP64 archive
 
+ZIP64_LOCATOR_SIZE = 20  # bytes of the ZIP64 locator, which sits right before the end record
+
 ZIP_END_SIZE = 22  # bytes of the end record without its comment (at most 65535 bytes)
+
+# Errors of zipfile while a damaged entry is unpacked (a broken deflate stream, a cut-off entry)
+UNPACK_ERRORS = (zlib.error, EOFError)
 
 # Generated export password: 5 groups of 4 characters without easily confused ones
 # (no 0/O, 1/I/L); 20 x log2(31), about 99 bit of entropy
@@ -126,18 +132,26 @@ def check_directory(path: Path) -> None:
     """Refuse a ZIP whose list of entries is larger than MAX_DIRECTORY – before
     zipfile reads that list into memory (a crafted archive can name millions of
     entries). ZIP64 archives are refused: their size fields live in another record,
-    and no file handled by this app needs them. Raises TransferError."""
+    and no file handled by this app needs them. The ZIP64 locator is read from the
+    20 bytes right before the end record (also when a long comment pushes it out of
+    the searched tail), and an end record with ZIP64 markers is refused as well.
+    Raises TransferError."""
     with path.open("rb") as handle:
         size = handle.seek(0, 2)
         tail = min(size, ZIP_END_SIZE + 65535)
-        handle.seek(size - tail)
+        start = size - tail
+        handle.seek(start)
         data = handle.read(tail)
-    pos = data.rfind(ZIP_END)
-    if pos < 0 or len(data) - pos < ZIP_END_SIZE:
-        raise TransferError("The file is no ZIP archive")
-    if data[max(pos - 20, 0) : pos].startswith(ZIP64_LOCATOR):
+        pos = data.rfind(ZIP_END)
+        if pos < 0 or len(data) - pos < ZIP_END_SIZE:
+            raise TransferError("The file is no ZIP archive")
+        end = start + pos
+        handle.seek(max(end - ZIP64_LOCATOR_SIZE, 0))
+        before = handle.read(min(end, ZIP64_LOCATOR_SIZE))
+    disk, start_disk, disk_entries, entries, directory_size, offset = struct.unpack_from("<4H2L", data, pos + 4)
+    markers = 0xFFFF in (disk, start_disk, disk_entries, entries) or 0xFFFFFFFF in (directory_size, offset)
+    if before.startswith(ZIP64_LOCATOR) or markers:
         raise TransferError("ZIP64 archives are not supported – pack the file as a normal ZIP")
-    (directory_size,) = struct.unpack_from("<L", data, pos + 12)
     if directory_size > MAX_DIRECTORY:
         raise TransferError("The ZIP archive lists too many files")
 
@@ -453,7 +467,9 @@ def read_export(path: Path, password: str, part: str = CONTENT_FIRMWARE) -> dict
                 _check_member(archive, prefix + entry["path"], entry)
     except TransferError:
         raise
-    except (OSError, ValueError, zipfile.BadZipFile, RuntimeError, NotImplementedError, KeyError) as err:
+    except (
+        OSError, ValueError, zipfile.BadZipFile, RuntimeError, NotImplementedError, KeyError, *UNPACK_ERRORS
+    ) as err:
         raise TransferError(f"The file is no readable firmware store export ({type(err).__name__})") from None
     exported = manifest.get("exported")
     return {
@@ -509,15 +525,19 @@ def _check_member(archive: zipfile.ZipFile, name: str, entry: dict[str, Any]) ->
 
 def extract_entry(path: Path, prefix: str, entry: dict[str, Any], target: Path) -> None:
     """Copy the file of a checked entry to target, verifying size and SHA-256 again
-    (the staged export could change between check and confirmation)."""
+    (the staged export could change between check and confirmation); a file that cannot
+    be unpacked any more raises TransferError as well."""
     digest, size = hashlib.sha256(), 0
-    with zipfile.ZipFile(path) as archive, archive.open(prefix + entry["path"]) as src, target.open("wb") as dst:
-        while chunk := src.read(READ_CHUNK):
-            size += len(chunk)
-            if size > entry["size"]:
-                break
-            digest.update(chunk)
-            dst.write(chunk)
+    try:
+        with zipfile.ZipFile(path) as archive, archive.open(prefix + entry["path"]) as src, target.open("wb") as dst:
+            while chunk := src.read(READ_CHUNK):
+                size += len(chunk)
+                if size > entry["size"]:
+                    break
+                digest.update(chunk)
+                dst.write(chunk)
+    except UNPACK_ERRORS:
+        size = -1
     if size != entry["size"] or not hmac.compare_digest(digest.hexdigest(), entry["sha256"]):
         target.unlink(missing_ok=True)
         raise TransferError(f"File changed since the check: {entry['path']}")
@@ -525,9 +545,13 @@ def extract_entry(path: Path, prefix: str, entry: dict[str, Any], target: Path) 
 
 def read_backup(path: Path, prefix: str, entry: dict[str, Any]) -> bytes:
     """Content of the file of a checked backup entry, verifying size and SHA-256
-    again (the staged export could change between check and confirmation)."""
-    with zipfile.ZipFile(path) as archive, archive.open(prefix + entry["path"]) as src:
-        content = src.read(entry["size"] + 1)
+    again (the staged export could change between check and confirmation); a file that
+    cannot be unpacked any more raises TransferError as well."""
+    try:
+        with zipfile.ZipFile(path) as archive, archive.open(prefix + entry["path"]) as src:
+            content = src.read(entry["size"] + 1)
+    except UNPACK_ERRORS:
+        content = b""
     if len(content) != entry["size"] or not hmac.compare_digest(hashlib.sha256(content).hexdigest(), entry["sha256"]):
         raise TransferError(f"File changed since the check: {entry['path']}")
     return content

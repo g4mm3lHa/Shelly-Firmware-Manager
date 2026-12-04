@@ -36,7 +36,6 @@ from manager_core import (
     BLOCKER_TEXTS,
     CERTIFICATE_ERRORS,
     DOWNLOAD_BASE_MESSAGES,
-    PENDING,
     STATUS_ASLEEP,
     STATUS_AVAILABLE,
     STATUS_CURRENT,
@@ -45,13 +44,14 @@ from manager_core import (
     STATUS_READY,
     STATUS_UNCLEAR,
     Device,
+    answers_other,
     holds_file,
     markdown_text,
     needs_review,
     section_of,
     unexpected_text,
 )
-from shelly import AuthError, DeviceAuth, ShellyError, error_text
+from shelly import ANOTHER_SHELLY, AuthError, DeviceAuth, ShellyError, error_text
 
 log = logging.getLogger("sfm.manager")
 
@@ -256,10 +256,12 @@ class Installs(Checks):
         downgrade (Gen2+ only): install the stored older version with this
         SHA-256 instead of the provided update. The confirmation flags are checked by
         the web UI; the same install path (pre-check, download server, OTA events,
-        verification of the exact target version) is used."""
+        verification of the exact target version) is used. A certificate that needs the
+        user's review (needs_review) starts nothing, as for "Install now"."""
         if (
             self.checking
             or self.download_base_issue
+            or needs_review(self.devices.get(device_id) or {})
             or device_id in self.installing
             or device_id in self.reloading
             or device_id in self.restoring
@@ -817,7 +819,7 @@ class Installs(Checks):
             if info is None:
                 restarted = True
             elif shelly.parse_version(info["version"]) == target:
-                return await self._confirm(device_id, dev, info), None  # restarted between two queries
+                return await self._confirm(device_id, dev, info)  # restarted between two queries
             else:
                 await self._wait_ota(ota, OTA_POLL_S, "closed")
                 restarted = ota["closed"].is_set()
@@ -837,7 +839,7 @@ class Installs(Checks):
                 continue
             reported = shelly.parse_version(info["version"])
             if reported == target:
-                return await self._confirm(device_id, dev, info), None
+                return await self._confirm(device_id, dev, info)
             if reported == old:
                 if await self._two_step_expected(device_id, dev, info["version"]):
                     return await self._await_second_pass(device_id, dev, ota, info["version"])
@@ -987,7 +989,7 @@ class Installs(Checks):
             reported = shelly.parse_version(info["version"])
             if reported == target:
                 log.info("%s: installed in two steps", dev["name"])
-                return await self._confirm(device_id, dev, info), None
+                return await self._confirm(device_id, dev, info)
             if reported != old:
                 return failed(ShellyError(
                     f"After the restart the Shelly reports {info['version']} instead of {dev['pending_version']}"
@@ -1055,8 +1057,13 @@ class Installs(Checks):
         if ota["failed"].is_set():
             raise shelly.OtaError(self._ota_error_text(ota["dev"], ota["error"]))
 
-    async def _confirm(self, device_id: str, dev: Device, info: dict[str, Any]) -> bool:
-        """The device reports the target version: installed."""
+    async def _confirm(self, device_id: str, dev: Device, info: dict[str, Any]) -> tuple[bool, str | None]:
+        """The device reports the target version: installed, (True, None) – only if it is the
+        device of the installation (its MAC address and generation, see answers_other);
+        another Shelly at the address leaves the result unconfirmed (ANOTHER_SHELLY as the
+        diagnosis) and the entry as it is."""
+        if answers_other(dev, info.get("gen"), info.get("mac")):
+            return self._unconfirmed(dev, ANOTHER_SHELLY)
         dev.update(
             info,
             status=STATUS_CURRENT,
@@ -1069,7 +1076,7 @@ class Installs(Checks):
         title = "Shelly downgraded" if dev.get("downgrade") else "Shelly updated"
         if device_id not in self.notify_muted:
             await self.notify(f"{title}: {dev['name']}", markdown_text(info["version"]), f"sfm_{device_id}")
-        return True
+        return True, None
 
     @staticmethod
     def _unconfirmed(dev: Device, diagnosis: str) -> tuple[bool, str | None]:
@@ -1111,7 +1118,7 @@ class Installs(Checks):
                 reported = shelly.parse_version(info["version"])
                 last_alive = time.monotonic()  # a valid answer: the device runs
                 if reported == target:
-                    return await self._confirm(device_id, dev, info), None
+                    return await self._confirm(device_id, dev, info)
                 # Neither old nor target: keep waiting (polling is unchanged), but the
                 # result can only be "unconfirmed" with this version as hint
                 unexpected = info["version"] if reported != old else None
@@ -1240,11 +1247,13 @@ class Installs(Checks):
     # ----------------------------------------------------------------------------- Download server support
 
     def may_download(self, name: str, client_ip: str) -> bool:
-        """May client_ip download the file name? Only provided files, optionally only to Shellys.
-        Rejected attempts on provided files are recorded for the installation diagnosis;
-        served downloads are counted by record_download (GET only)."""
-        # Only while an update is provided or being installed (not for a failed one)
-        owners = [d for d in self.devices.values() if d.get("status") in PENDING and d.get("file") == name]
+        """May client_ip download the file name? Only the file of a running installation
+        (the device is in installing: from its start to its result, also while a two-step
+        update waits for its second pass), optionally only to the installing Shellys. A
+        provided update that is not being installed is never served. Rejected attempts on
+        such files are recorded for the installation diagnosis; served downloads are counted
+        by record_download (GET only). The connection test has its own address (test_fetched)."""
+        owners = [d for i, d in self.devices.items() if i in self.installing and d.get("file") == name]
         if not owners:
             return False  # unknown file: record nothing
         allowed = not self.restrict_downloads or any(

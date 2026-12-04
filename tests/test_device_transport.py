@@ -8,7 +8,8 @@ size limit of an answer and the translation of HTTP and RPC errors. A device wit
 https origin over a local TLS server with a self-signed certificate: reached only with
 its pin, another certificate is "changed", no pin is "not trusted" before any
 connection, redirects stay refused. Last part: the Gen1 write-back of a backup restore
-over the same requests."""
+over the same requests, and the command of a device backup restore that never reaches
+the device or gets no answer."""
 
 import asyncio
 import base64
@@ -155,8 +156,35 @@ async def test_gen2_identity_from_shelly_alone(session):
         info = await shelly.device_info(session, dev.origin, lambda _gen: None, lambda *a: seen.append(a))
     assert info == {"auth_enabled": True, "gen": 2, "shelly_id": REALM, "type": "Plus1", "model": "SNSW-001X16EU",
                     "mac": "A8032AB12345", "version": "1.3.3", "build": "20240625-122918/1.3.3-gbdfd9b3"}
-    assert seen == [(2, REALM)]
+    assert seen == [(2, REALM, "A8032AB12345")]
     assert dev.requests == [("GET", "/shelly", None, None)]
+
+
+async def test_device_texts_reach_the_log_without_line_breaks(session):
+    """Type, model and MAC address of the device info and the text of an OTA event reach log
+    lines and the activity log: line breaks and bidi controls are removed (like plain)."""
+    answer = {**GEN2_INFO, "app": "Plus1\nFAKE", "model": "SNSW\u202e-001", "mac": "a8032ab12345\r"}
+    async with FakeDevice(password=PASSWORD, routes={"/shelly": answer}) as dev:
+        info = await shelly.device_info(session, dev.origin)
+    assert (info["type"], info["model"], info["mac"]) == ("Plus1FAKE", "SNSW-001", "A8032AB12345")
+    frame = {"method": "NotifyEvent", "params": {"events": [
+        {"component": "sys", "event": "ota_error", "msg": "failed\nINFO fake line"}]}}
+    assert shelly._ota_events(frame)[0]["msg"] == "failedINFO fake line"
+
+
+async def test_identity_refused_before_credentials(session):
+    """A caller that refuses the /shelly answer (on_identity raises, e.g. another MAC address)
+    stops device_info before the credentials are looked up: no second, signed request."""
+    short = {k: v for k, v in GEN2_INFO.items() if k != "fw_id"}
+    looked_up = []
+
+    def refuse(_gen, _sid, _mac):
+        raise shelly.OtherDeviceError(shelly.ANOTHER_SHELLY)
+
+    async with FakeDevice(password=PASSWORD, routes={"/shelly": short}) as dev:
+        with pytest.raises(shelly.OtherDeviceError):
+            await shelly.device_info(session, dev.origin, lambda gen: looked_up.append(gen), refuse)
+    assert not looked_up and dev.requests == [("GET", "/shelly", None, None)]
 
 
 async def test_gen2_digest_challenge_answered_once(session):
@@ -314,24 +342,25 @@ async def test_stored_ha1_of_another_device(session):
 
 
 FORMER = "shellymini1pmg3-a8032ab12345"  # the same device under the renamed 2.2.0 ID (same MAC suffix)
+MAC = "A8032AB12345"  # MAC address of GEN2_INFO as /shelly reports it (upper case)
 
 
 @pytest.mark.parametrize(("answer", "expected", "realm"), [
-    ({**GEN2_INFO, "auth_domain": REALM}, shelly.Protection(True, REALM, REALM), REALM),
-    ({**GEN2_INFO, "auth_domain": FORMER}, shelly.Protection(True, REALM, FORMER), FORMER),
-    ({**GEN2_INFO, "auth_en": False, "auth_domain": None}, shelly.Protection(False, REALM, None), REALM),
-    ({**GEN2_INFO, "auth_en": False, "auth_domain": FORMER}, shelly.Protection(False, REALM, FORMER), REALM),
+    ({**GEN2_INFO, "auth_domain": REALM}, shelly.Protection(True, REALM, REALM, 2, MAC), REALM),
+    ({**GEN2_INFO, "auth_domain": FORMER}, shelly.Protection(True, REALM, FORMER, 2, MAC), FORMER),
+    ({**GEN2_INFO, "auth_en": False, "auth_domain": None}, shelly.Protection(False, REALM, None, 2, MAC), REALM),
+    ({**GEN2_INFO, "auth_en": False, "auth_domain": FORMER}, shelly.Protection(False, REALM, FORMER, 2, MAC), REALM),
     ({**GEN2_INFO, "auth_domain": "a" * 51 + "-a8032ab12345"}, None, "a" * 51 + "-a8032ab12345"),  # 64 characters
     ({**GEN2_INFO, "auth_domain": "a" * 52 + "-a8032ab12345"}, None, REALM),  # 65: never shortened to fit
     ({**GEN2_INFO, "auth_domain": "shellymini1pmg3-a8032ab12346"}, None, REALM),  # another MAC
     ({**GEN2_INFO, "auth_domain": FORMER + "\n"}, None, REALM),
-    ({**GEN2_INFO, "auth_domain": 12}, shelly.Protection(True, REALM, None), REALM),
-    ({**GEN2_INFO, "id": "", "auth_domain": FORMER}, shelly.Protection(True, None, FORMER), None),
-    ({"type": "SHSW-1", "auth": True, "auth_domain": FORMER}, shelly.Protection(True), None),  # Gen1
+    ({**GEN2_INFO, "auth_domain": 12}, shelly.Protection(True, REALM, None, 2, MAC), REALM),
+    ({**GEN2_INFO, "id": "", "auth_domain": FORMER}, shelly.Protection(True, None, FORMER, 2, MAC), None),
+    ({"type": "SHSW-1", "auth": True, "auth_domain": FORMER}, shelly.Protection(True, gen=1), None),  # Gen1
 ])
 async def test_protection_status_reports_id_and_auth_domain(session, answer, expected, realm):
-    """/shelly gives the protection, the Gen2+ device ID (an empty one is None) and the
-    auth domain as sent; realm is the auth domain only for a valid one of the same MAC
+    """/shelly gives the protection, the Gen2+ device ID (an empty one is None), the
+    auth domain as sent, the generation and the MAC address (upper case); realm is the auth domain only for a valid one of the same MAC
     suffix while the protection is on, else the device ID."""
     async with FakeDevice(password=PASSWORD, routes={"/shelly": answer}) as dev:
         state = await shelly.protection_status(session, dev.origin)
@@ -775,6 +804,64 @@ async def test_gen1_restore_stops_when_the_password_is_refused(session):
         with pytest.raises(shelly.AuthError, match="rejected the password"):
             await shelly_backup.restore(target, backup, ["settings"], lambda _s: None)
     assert len([path for _m, path, _h, _b in dev.requests if "?" in path]) == 2  # one write and its retry
+
+
+@pytest.mark.parametrize("connects", [False, True], ids=["no-connection", "no-answer"])
+async def test_device_restore_command_without_connection_is_not_sent(session, monkeypatch, connects):
+    """Restore of a device backup over the real transport: a connection to the device that
+    is not made within the connection limit of DEVICE_TIMEOUT means Sys.RestoreBackup was
+    never sent (NATIVE_NOT_SENT, no wait); a connection without an answer within the time
+    limit is a sent command, the wait for the restart follows."""
+    limit = shelly.DEVICE_TIMEOUT
+    assert limit.total and limit.sock_connect and limit.sock_connect < limit.total
+    monkeypatch.setattr(shelly, "DEVICE_TIMEOUT", aiohttp.ClientTimeout(total=limit.total / 50,
+                                                                        sock_connect=limit.sock_connect / 50))
+    monkeypatch.setattr(shelly_backup, "RESTART_FIRST_S", 0)
+    monkeypatch.setattr(shelly_backup, "RESTART_POLL_S", 0.01)
+    monkeypatch.setattr(shelly_backup, "NATIVE_WAIT_S", 0.3)
+    held = []
+
+    async def silent(reader, writer):
+        held.append(writer)
+        await reader.read(65536)  # the request; no answer follows
+
+    async def never(*_args, **_kwargs):
+        await asyncio.sleep(60)  # the connection is never made (no socket is opened)
+
+    if not connects:
+        monkeypatch.setattr(aiohttp.connector.aiohappyeyeballs, "start_connection", never)
+    server = await asyncio.start_server(silent, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    steps = []
+    try:
+        target = shelly_backup.Target(session, 2, f"http://127.0.0.1:{port}", None)
+        outcome = await shelly_backup.native_restore(target, "k", steps.append)
+    finally:
+        for writer in held:
+            writer.close()
+        server.close()
+        await server.wait_closed()
+    if connects:
+        assert outcome == (shelly_backup.NATIVE_UNCONFIRMED, False) and steps == [shelly_backup.NATIVE_WAIT]
+    else:
+        assert outcome == (shelly_backup.NATIVE_NOT_SENT, True) and steps == [] and not held
+
+
+async def test_connection_timeout_names_only_the_origin(session, monkeypatch):
+    """A request whose connection is not made in time raises aiohttp's ConnectionTimeoutError
+    without the path or query: a Gen1 action written with credentials in its address never
+    reaches status messages or the event log."""
+    monkeypatch.setattr(shelly, "DEVICE_TIMEOUT", aiohttp.ClientTimeout(total=0.6, sock_connect=0.2))
+
+    async def never(*_args, **_kwargs):
+        await asyncio.sleep(60)  # the connection is never made (no socket is opened)
+
+    monkeypatch.setattr(aiohttp.connector.aiohappyeyeballs, "start_connection", never)
+    target = shelly_backup.Target(session, 1, "http://127.0.0.1:8099", None)
+    params = [("index", "0"), ("name", "btn_on_url"), ("urls[]", "http://admin:Secr3t@10.0.0.40/relay/0?turn=on")]
+    with pytest.raises(aiohttp.ConnectionTimeoutError) as caught:
+        await target.get("/settings/actions", params)
+    assert shelly.error_text(caught.value) == "Connection timeout to host http://127.0.0.1:8099"
 
 
 async def test_plain_http_identity_never_signs_in(session):

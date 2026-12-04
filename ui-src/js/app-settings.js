@@ -34,7 +34,7 @@ export const OPTION_FIELDS = [
   ["import_max_mb", "Max. import size (MB)", "number", "Largest file accepted by “Import store” and “Import backups”; 1–2048, default 100", STORAGE],
   ["backup_before_install", "Back up before every installation", "bool", "Stores the settings of a device right before an update or downgrade is installed on it; on by default", "Backups"],
   ["backup_keep", "Keep backups per device", "number", "The newest backups of each device are kept, older ones are removed automatically; a backup marked “Kept” stays. 1–50, default 10", "Backups"],
-  ["backup_keys_store", "Store keys of device backups", "bool", "Stores the key of every device backup (native) encrypted in this app, like the device passwords: device backups can then also run in schedules, and “Show key” shows a key again. Off: the key is shown once after the backup and stored nowhere. Off by default", "Backups"],
+  ["backup_keys_store", "Store keys of device backups", "bool", "Stores the key of every device backup (native) encrypted in this app, like the device passwords: device backups can then also run in schedules, and “Show key” shows a key again. Off: the key is shown in the result of the backup run until you confirm that you saved it, and stored nowhere. Off by default", "Backups"],
   ["backup_native_parallel", "Devices backed up at the same time (device backups)", "number", "Device backups (native) that run at the same time; each device restarts once. App backups are not limited by it. 1–5, default 1", "Backups"],
   ["default_config_manage", "Manage default configurations", "bool", "Offers “Default configuration” in the Devices tab for every Shelly that can keep one (firmware 2.2.0 and later): the Shelly keeps a copy of its whole setup, and a factory reset restores it. Off: a default configuration that is set is only shown. Off by default", "Backups"],
   ["default_config_passwords_store", "Store passwords of default configurations", "bool", "Stores the password of every default configuration set in this app encrypted, like the device passwords: replacing and removing then need no input. Needs “Manage default configurations”. Off by default", "Backups"],
@@ -269,7 +269,7 @@ function confirmKeys(control) {
         t("From now on the key of every device backup is stored encrypted in this app, like the device passwords. Device backups can then also run in schedules, and “Show key” shows a key again.")),
       warnBox([
         t("Anyone who can read the data of this app can decrypt the keys, and with a backup file read the whole device backup, including the Wi-Fi password."),
-        t("The keys of earlier device backups were shown once and are not stored; only new backups are covered.")])],
+        t("The keys of earlier device backups were shown in the result of their run and are not stored; only new backups are covered.")])],
     [{text: t("Cancel"), cancel: true, action: undo}, {text: t("Store keys"), kind: "primary", action: closeModal}], "key");
     return;
   }

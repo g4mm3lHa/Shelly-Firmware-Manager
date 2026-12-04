@@ -28,7 +28,8 @@ Security:
 - Values written to a device (name, NTP server, power-on action, AP/Bluetooth
   switch, password protection) are validated against strict patterns or the
   options the device itself reported. Gen1 passwords are sent as query
-  parameters (documented API); errors raised here never contain the URL.
+  parameters (documented API); errors raised here never contain the URL (a connection
+  timeout names the origin only).
 - Gen2+ installations use the device's RPC WebSocket at the same pinned origin
   (OtaChannel, ws:// or wss:// with the same pin): no redirects (one of an http origin
   to HTTPS/WSS raises HttpsRequiredError), frame size limit, SHA-256 Digest auth only.
@@ -41,13 +42,14 @@ import datetime
 import hashlib
 import hmac
 import json
+import math
 import re
 import secrets
 import unicodedata
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import TracebackType
-from typing import Any, Literal
+from typing import Any, Literal, TypeGuard
 
 import aiohttp
 import device_tls
@@ -60,7 +62,13 @@ BUILD_DATE_RE = re.compile(r"^(\d{4})(\d{2})(\d{2})-\d{6}(?:/|$)")
 _ERROR_LABEL_RE = re.compile(r"\b(?:message|url)=(?=['\"])")  # labels of aiohttp's ClientResponseError
 VERSION_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)(?:-(alpha|beta|rc)(\d+))?")
 
-DEVICE_TIMEOUT = aiohttp.ClientTimeout(total=15)
+# Time limit of one HTTP request to a device. The connection (TCP and TLS) has its own,
+# shorter limit: a request whose connection is not made in time raises aiohttp's
+# ConnectionTimeoutError (nothing was sent), any later timeout a plain TimeoutError
+DEVICE_TIMEOUT = aiohttp.ClientTimeout(total=15, sock_connect=10)
+# Latest time (epoch seconds, 3000-01-01 UTC) taken from a file of the app (usable_time):
+# far beyond any real time, well inside what datetime can show in every time zone
+TIME_MAX = 32_503_680_000
 MAX_DEVICE_BODY = 1024 * 1024  # upper limit for a device response
 AUTH_USER = "admin"  # fixed user name of Gen2+ devices, also the default user name of Gen1 devices
 DIGEST_PARAM_RE = re.compile(r'(\w+)=(?:"([^"]*)"|([^,\s]*))')
@@ -89,10 +97,23 @@ CERT_CHANGED = (
 # Message of a device that no longer answers over HTTPS (HttpsGoneError): a pinned one at a new
 # address, or HTTPS switched off on the device (nothing is sent to it over plain HTTP)
 HTTPS_GONE = "The Shelly no longer answers over HTTPS – nothing is sent over HTTP until you decide"
+# Message of an answer at the address of a known device from a device with another MAC address
+# or generation (OtherDeviceError): nothing else is sent to it and the known entry stays
+ANOTHER_SHELLY = "Another Shelly answers at this address"
 
 # Gen2+ RPC over WebSocket (used during an installation to receive the OTA events)
 OTA_WS_CONNECT_TIMEOUT = aiohttp.ClientTimeout(total=None, sock_connect=10)
+# Opening the WebSocket as a whole (TCP, TLS and the answer to the upgrade request), as long
+# as one HTTP request to a device (DEVICE_TIMEOUT): nothing is sent before, so the update
+# command then goes over HTTP
+OTA_WS_OPEN_S = 15
 OTA_WS_ANSWER_S = 15  # wait for the answer to Shelly.Update (and the auth round trip)
+# Longest wait for the next frame with a JSON object on an open WebSocket (binary frames and
+# invalid JSON do not end it). Above every limit the installation applies to a
+# silent device (no progress 60 s, 120 s with a weak Wi-Fi signal; restart 30 s; target version
+# 90 s after it; second pass of a two-step update 180 s): by then the installation has ended
+# or no longer follows the events, so this limit never cuts one that is still running
+OTA_WS_IDLE_S = 300
 MAX_WS_FRAME = 64 * 1024  # upper limit for one WebSocket frame from the device
 OTA_EVENTS = ("ota_begin", "ota_progress", "ota_success", "ota_error")
 WS_HA2_INPUT = "dummy_method:dummy_uri"  # fixed HA2 input of the WebSocket Digest auth
@@ -208,6 +229,12 @@ class HttpsGoneError(ShellyError):
     connection error (severity: error)."""
 
 
+class OtherDeviceError(ShellyError):
+    """The device that answers at the address of a known device reports another MAC address
+    or another generation: it is not that device. Nothing else (no credentials) is sent to it;
+    not a connection error (severity: error)."""
+
+
 class UnsupportedError(ShellyError):
     """The device does not provide the requested method/endpoint (not an outage)."""
 
@@ -267,13 +294,35 @@ def device_error(error: object) -> str:
     return f"{message} (code {code})" if message else f"code {code}"
 
 
-def parse_json(text: str | bytes) -> Any:
-    """json.loads for data from outside: a value nested too deeply raises a
-    RecursionError in json, which is turned into the ValueError of invalid JSON."""
+def parse_json(text: str | bytes, finite: bool = False) -> Any:
+    """json.loads for data from outside and for the app's own files below /data: a value
+    nested too deeply raises a RecursionError in json, which is turned into the ValueError
+    of invalid JSON. finite (the app's files): a number that is not finite (NaN, Infinity,
+    or too large for a float such as 1e999) is read as None, so it never reaches a
+    calculation or an answer of the API."""
     try:
+        if finite:
+            return json.loads(text, parse_constant=_no_number, parse_float=_finite_float)
         return json.loads(text)
     except RecursionError:
         raise ValueError("JSON nested too deeply") from None
+
+
+def _no_number(_text: str) -> None:
+    """NaN, Infinity and -Infinity of a file of the app: no number (see parse_json)."""
+
+
+def _finite_float(text: str) -> float | None:
+    """A decimal number of a file of the app; None if it is not finite (see parse_json)."""
+    value = float(text)
+    return value if math.isfinite(value) else None
+
+
+def usable_time(value: object) -> TypeGuard[float]:
+    """True for a time read from a file of the app that can be used as epoch seconds: a
+    number (not a bool) from 0 to TIME_MAX – never NaN, infinite or beyond what the date
+    functions accept."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= TIME_MAX
 
 
 def same_secret(given: object, expected: str) -> bool:
@@ -294,14 +343,18 @@ def parse_version(text: object) -> tuple[int, int, int, int, int]:
     """Comparable tuple from Shelly version strings.
 
     Gen1: '20230913-112003/v1.14.0-gcb84623', Gen2+: '1.4.4' or '1.5.0-beta2'.
-    Final versions rank higher than pre-releases of the same number.
+    Final versions rank higher than pre-releases of the same number. A text without a
+    version, or with a number too long to convert, raises ShellyError.
     """
     match = VERSION_RE.search(str(text or ""))
     if not match:
         raise ShellyError(f"Unknown version format: {clip(text, 80)!r}")
     major, minor, patch, pre, pre_num = match.groups()
     rank = {"alpha": 0, "beta": 1, "rc": 2}.get(pre, 3)
-    return int(major), int(minor), int(patch), rank, int(pre_num or 0)
+    try:
+        return int(major), int(minor), int(patch), rank, int(pre_num or 0)
+    except ValueError:  # a number with more digits than Python converts (thousands)
+        raise ShellyError(f"Unknown version format: {clip(text, 80)!r}") from None
 
 
 # --------------------------------------------------------------------------- Responses
@@ -448,6 +501,9 @@ async def _call(
     without one (raised before any connection), CertificateChangedError if the device
     presents another certificate.
 
+    A connection that is not made within the connection limit of DEVICE_TIMEOUT raises
+    aiohttp's ConnectionTimeoutError naming only the origin (never the path or query).
+
     With credentials (auth not None) an HTTP 429 means the device blocks sign-ins:
     to a request sent without credentials (the device's short block of new sign-ins)
     the request is sent once more without credentials after AUTH_BLOCK_WAIT_S; a 429
@@ -464,6 +520,10 @@ async def _call(
         return await _exchange(session, url, auth, body, pin)
     except aiohttp.ServerFingerprintMismatch as err:
         raise _certificate_changed(err) from None
+    except aiohttp.ConnectionTimeoutError:
+        # aiohttp names the whole URL, whose query can carry values written to the device
+        # (Gen1 passwords, action URLs with credentials): the same error with the origin only
+        raise aiohttp.ConnectionTimeoutError(f"Connection timeout to host {url.origin()}") from None
 
 
 async def _exchange(
@@ -569,16 +629,17 @@ async def device_info(
     session: aiohttp.ClientSession,
     origin: str,
     auth_for: Callable[[int], DeviceAuth | None] | None = None,
-    on_identity: Callable[[int, str | None], object] | None = None,
+    on_identity: Callable[[int, str | None, str], object] | None = None,
 ) -> dict[str, Any]:
     """Uniform device information for Gen1 and Gen2+.
 
     auth_for(gen) returns the credentials once the generation is known (/shelly
     itself never needs authentication). shelly_id is the Gen2+ device ID, which is
     the realm Shelly.SetAuth takes and normally also the Digest Auth realm (see
-    Protection for the exception). on_identity(gen, shelly_id) is called right after
-    /shelly – so a device whose password is missing or wrong is still identified
-    and a device password can be set for it.
+    Protection for the exception). on_identity(gen, shelly_id, mac) is called right
+    after /shelly and before auth_for – so a device whose password is missing or wrong
+    is still identified and a device password can be set for it, and a caller that
+    raises there (e.g. OtherDeviceError for another MAC address) sends no credentials.
 
     The Gen2+ /shelly answer already is Shelly.GetDeviceInfo (id, mac, model,
     gen, fw_id, ver, app, auth_en), so the second request is only made if a field
@@ -588,7 +649,7 @@ async def device_info(
     info = await _device_json(session, origin, "/shelly")
     gen = int_field(info, "gen", 1)
     if on_identity:
-        on_identity(gen, clip(info.get("id"), 64) if gen >= 2 else None)
+        on_identity(gen, plain(info.get("id"), 64) if gen >= 2 else None, plain(info.get("mac"), 32).upper())
     protected = info.get("auth_en" if gen >= 2 else "auth")
     protected = protected if isinstance(protected, bool) else None
     if gen >= 2 and not all(info.get(k) for k in ("app", "ver", "fw_id")):
@@ -613,15 +674,16 @@ def int_field(data: dict[str, Any], key: str, default: int) -> int:
 
 def _identity(info: dict[str, Any], gen: int, protected: bool | None) -> dict[str, Any]:
     """Uniform identity fields from a /shelly or Shelly.GetDeviceInfo answer
-    (raises KeyError/TypeError/ValueError if a required field is missing)."""
+    (raises KeyError/TypeError/ValueError if a required field is missing). The texts
+    are cleaned like plain: they reach log lines and the activity log."""
     if gen >= 2:
         return {
             "auth_enabled": protected,
             "gen": int(info["gen"]),
-            "shelly_id": clip(info.get("id"), 64),
-            "type": clip(info["app"], 64),
-            "model": clip(info.get("model"), 64),
-            "mac": clip(info.get("mac"), 32).upper(),
+            "shelly_id": plain(info.get("id"), 64),
+            "type": plain(info["app"], 64),
+            "model": plain(info.get("model"), 64),
+            "mac": plain(info.get("mac"), 32).upper(),
             "version": plain(info["ver"], 64),
             "build": plain(info["fw_id"], 128),
         }
@@ -629,9 +691,9 @@ def _identity(info: dict[str, Any], gen: int, protected: bool | None) -> dict[st
         "auth_enabled": protected,
         "gen": 1,
         "shelly_id": None,
-        "type": clip(info["type"], 64),
-        "model": clip(info["type"], 64),
-        "mac": clip(info.get("mac"), 32).upper(),
+        "type": plain(info["type"], 64),
+        "model": plain(info["type"], 64),
+        "mac": plain(info.get("mac"), 32).upper(),
         "version": plain(info["fw"], 128),
         "build": plain(info["fw"], 128),
     }
@@ -710,9 +772,10 @@ class OtaChannel:
             headers=self.headers, trust_env=False, timeout=OTA_WS_CONNECT_TIMEOUT, trace_configs=[trace]
         )
         try:
-            self.ws = await self.session.ws_connect(
-                self.url, timeout=aiohttp.ClientWSTimeout(ws_close=5), max_msg_size=MAX_WS_FRAME, ssl=self.ssl
-            )
+            async with asyncio.timeout(OTA_WS_OPEN_S):  # a device that never answers the upgrade
+                self.ws = await self.session.ws_connect(
+                    self.url, timeout=aiohttp.ClientWSTimeout(ws_close=5), max_msg_size=MAX_WS_FRAME, ssl=self.ssl
+                )
         except aiohttp.ServerFingerprintMismatch as err:
             await self.session.close()
             raise _certificate_changed(err) from None
@@ -798,12 +861,14 @@ class OtaChannel:
 
     async def _answer(self, frame_id: int) -> dict[str, Any] | None:
         """Answer frame with frame_id; OTA events arriving meanwhile are kept.
-        None if no answer arrives within OTA_WS_ANSWER_S or the connection ends."""
+        None if no answer arrives within OTA_WS_ANSWER_S or the connection ends (the
+        limit covers the whole wait, also a flood of frames that are no JSON object)."""
         loop = asyncio.get_running_loop()
         deadline = loop.time() + OTA_WS_ANSWER_S
         while (left := deadline - loop.time()) > 0:
             try:
-                frame = await self._receive(left)
+                async with asyncio.timeout(left):
+                    frame = await self._receive()
             except TimeoutError:
                 return None
             if frame is None:
@@ -813,10 +878,11 @@ class OtaChannel:
             self._early.extend(_ota_events(frame))
         return None
 
-    async def _receive(self, wait: float | None = None) -> dict[str, Any] | None:
-        """Next JSON object frame; None when the connection is closed."""
+    async def _receive(self) -> dict[str, Any] | None:
+        """Next JSON object frame; None when the connection is closed. The callers
+        limit the whole call (asyncio.timeout): other frames do not end the wait."""
         while True:
-            msg = await self._socket().receive(timeout=wait)
+            msg = await self._socket().receive()
             if msg.type != aiohttp.WSMsgType.TEXT:
                 if msg.type in (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSING, aiohttp.WSMsgType.CLOSED,
                                 aiohttp.WSMsgType.ERROR):
@@ -830,10 +896,15 @@ class OtaChannel:
                 return frame
 
     async def events(self) -> AsyncIterator[dict[str, Any]]:
-        """OTA events of the device until the connection ends (device restart)."""
+        """OTA events of the device until the connection ends (device restart).
+        TimeoutError if no JSON object frame arrives within OTA_WS_IDLE_S."""
         while self._early:
             yield self._early.pop(0)
-        while (frame := await self._receive()) is not None:
+        while True:
+            async with asyncio.timeout(OTA_WS_IDLE_S):
+                frame = await self._receive()
+            if frame is None:
+                return
             for event in _ota_events(frame):
                 yield event
 
@@ -848,11 +919,14 @@ def _ota_events(frame: dict[str, Any]) -> list[dict[str, Any]]:
         if not isinstance(event, dict) or event.get("component") != "sys" or event.get("event") not in OTA_EVENTS:
             continue
         progress = event.get("progress_percent")
-        if isinstance(progress, bool) or not isinstance(progress, (int, float)):
+        if (
+            isinstance(progress, bool) or not isinstance(progress, (int, float))
+            or (isinstance(progress, float) and not math.isfinite(progress))  # NaN or 1e999: no percentage
+        ):
             progress = None
         else:
             progress = max(0, min(100, int(progress)))
-        result.append({"event": event["event"], "msg": clip(event.get("msg"), 200), "progress": progress})
+        result.append({"event": event["event"], "msg": plain(event.get("msg"), 200), "progress": progress})
     return result
 
 
@@ -1445,11 +1519,15 @@ class Protection:
     null without a password) exactly as the device sent it – never shortened, checked
     by realm before it is used. It normally equals device_id; firmware 2.2.0 renamed
     the ID of the 1PM Mini Gen3/Gen4, and a password set during that time stays bound
-    to the 2.2.0 ID after 2.2.1 restored the former one."""
+    to the 2.2.0 ID after 2.2.1 restored the former one. gen and mac: the generation
+    and MAC address the answer reports (None when not known), compared with the known
+    device before anything else is sent to it."""
 
     enabled: bool | None
     device_id: str | None = None
     auth_domain: str | None = None
+    gen: int | None = None
+    mac: str | None = None
 
     @property
     def realm(self) -> str | None:
@@ -1489,18 +1567,22 @@ class Protection:
 async def protection_status(session: aiohttp.ClientSession, origin: str) -> Protection:
     """Password protection as reported by /shelly (no authentication needed), with
     the Gen2+ device ID and auth domain of the same answer (see Protection). An empty
-    device ID becomes None, so it never replaces a known one."""
+    device ID becomes None, so it never replaces a known one; so does an empty MAC
+    address (its generation and MAC address, see Protection)."""
     info = await _device_json(session, origin, "/shelly")
     gen = int_field(info, "gen", 1)
     value = info.get("auth_en" if gen >= 2 else "auth")
     enabled = value if isinstance(value, bool) else None
+    mac = plain(info.get("mac"), 32).upper() or None
     if gen < 2:
-        return Protection(enabled)
+        return Protection(enabled, gen=gen, mac=mac)
     domain = info.get("auth_domain")
     return Protection(
         enabled,
         clip(info.get("id"), 64) or None,
         domain if isinstance(domain, str) else None,
+        gen,
+        mac,
     )
 
 
