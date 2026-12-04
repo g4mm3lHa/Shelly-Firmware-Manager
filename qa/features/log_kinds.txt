@@ -1382,7 +1382,7 @@ div.log key=00000000003a
       "Success"
     div
       div
-        "First start: firmware store import skipped"
+        "First start: import skipped"
   span.user
     "demo"
   button.icon.red.log-del aria=Delete entry
@@ -1391,7 +1391,7 @@ div.log key=00000000003a
 | 05:21
 | First start
 | Success
-| First start: firmware store import skipped
+| First start: import skipped
 | demo
 ## entry
 div.log key=00000000003b
@@ -4226,14 +4226,14 @@ div.log-m key=00000000003a
           "demo"
     div.log-details
       div
-        "First start: firmware store import skipped"
+        "First start: import skipped"
 -- text
 | 05:21
 | First start
 | Success
 | Import skipped
 | demo
-| First start: firmware store import skipped
+| First start: import skipped
 ## entry
 div.log-m key=00000000003b
   div.log-head

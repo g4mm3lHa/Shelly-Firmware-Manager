@@ -282,7 +282,7 @@ function hiddenKey(b, buttonText) {
 }
 /** Keys of device backups as rows with a copy icon each; label(k) names a row ("Copy all"
  *  above the rows copies the lines "label: key"); without label one key without a name.
- *  Used by the result of a run and by the store export (keys stored in this app). */
+ *  Used by the result of a run and by the backup export (keys stored in this app). */
 export function keyList(keys, label) {
   const rows = keys.map(k => box("div", "bk-key", label ? el("div", label(k), "bk-keyname") : null,
     box("div", "bk-pwrow", ...keyCopy(k.key, t("Key of {name}", {name: label ? label(k) : k.device})))));

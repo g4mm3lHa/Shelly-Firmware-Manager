@@ -37,7 +37,7 @@ as the UI change). Read when you change a dialog, the toolbar, card heads or too
   error about the entries of a form step stays in that step, below its content (red text,
   announced), and every entry stays as typed or chosen: a check before sending (no file,
   no password, passwords differ, no device) and a refusal of the sent entries (upload,
-  store import, backup import, schedule, upload values, NTP server, power-on action).
+  store import, backup import (one backup or the backup store), schedule, upload values, NTP server, power-on action).
   An upload or import that was refused shows the step again with the chosen file and
   the password. Errors after a confirmation step keep the error dialog of rule (c).
 - **Tables in dialogs (2026-11-22, F1, U7):** plain tables, left-aligned, on every width
@@ -153,7 +153,7 @@ as the UI change). Read when you change a dialog, the toolbar, card heads or too
   approved 2026-11-29).
 - **"Check now" (F9 a, approved 2026-11-29):** greyed out with the reason as tooltip while
   the server names one (`scan_blocker`: first-start question, a check, installations, a
-  schedule run, a store import, a reload, a restore); the API refuses by the same rule.
+  schedule run, a store or backup import, a reload, a restore); the API refuses by the same rule.
 - **Line under the header pills (live test rc2, approved 2026-11-23):** only for
   installations, a device info reload, a restore and storage errors; never for a check
   (a single check shows "Checking …" in its row, a full check its progress line) or a
@@ -170,7 +170,7 @@ as the UI change). Read when you change a dialog, the toolbar, card heads or too
   keeps "…" without space (SHA). Buttons carry no "…" (a dialog may follow). "Save" for
   settings, "Store" for keeping something in this app ("Test & store").
 - **Icons in buttons (T8):** before the text ("Upload firmware", "Export store", "Import
-  store", "Device passwords").
+  store", "Export backups", "Import backups", "Device passwords").
 - **Controls:** fields and selects with the strong line colour on every width (at least
   3:1, mockup `M6`); buttons are tonal and cards and phone tiles have no line (design E4
   below). Heights (U10): desktop

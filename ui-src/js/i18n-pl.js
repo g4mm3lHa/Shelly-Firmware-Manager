@@ -4,13 +4,17 @@
 export default {
   "(about {mb} MB each)": "(ok. {mb} MB każdy)",
   "+ {n} kept": "+ {n} zachowanych",
+  "1 already stored": "1 już zapisana",
+  "1 backup left out": "1 kopia zapasowa pominięta",
   "1 backup of 1 device": "1 kopia zapasowa 1 urządzenia",
   "1 backup of 1 device is stored ({size}), encrypted.": "1 kopia zapasowa 1 urządzenia jest zapisana ({size}), zaszyfrowana.",
   "1 conflict – the stored files were kept": "1 konflikt – zapisane pliki zostały zachowane",
+  "1 damaged backup left out (see the log)": "1 uszkodzona kopia zapasowa pominięta (zobacz dziennik)",
   "1 day ago": "1 dzień temu",
   "1 device": "1 urządzenie",
   "1 device backup": "1 kopia zapasowa urządzenia",
   "1 file · {size} stored": "1 plik · zapisano {size}",
+  "1 firmware file left out": "1 plik firmware pominięty",
   "1 installed version: {parts}.": "1 zainstalowana wersja: {parts}.",
   "1 more Shelly has no certificate read yet – check it again or open it on its own.":
     "1 kolejny Shelly nie ma jeszcze odczytanego certyfikatu – sprawdź go ponownie lub otwórz osobno.",
@@ -170,6 +174,7 @@ export default {
   "Backup of {name} stored ({details}).": "Zapisano kopię zapasową {name} ({details}).",
   "Backup of {time}": "Kopia zapasowa z {time}",
   "Backup run finished: {done} of {total} devices.": "Zakończono wykonywanie kopii zapasowych: urządzeń {done} z {total}.",
+  "Backup store": "Magazyn kopii zapasowych",
   "Backup type": "Typ kopii zapasowej",
   "Backup “Before restore”": "Kopia zapasowa „Przed przywróceniem”",
   "Backup “Before update” · {time}": "Kopia zapasowa „Przed aktualizacją” · {time}",
@@ -245,6 +250,8 @@ export default {
   "Checks the address, port {port} and the answer time. No automatic new attempt.":
     "Sprawdza adres, port {port} i czas odpowiedzi. Bez automatycznej ponownej próby.",
   "Choose a device": "Wybierz urządzenie",
+  "Choose a file created by “Export backups” of this app (or an “Export store” file of an earlier version that holds backups) and enter its export password. The file is checked completely before anything is stored.":
+    "Wybierz plik utworzony przez „Eksportuj kopie zapasowe” tej aplikacji (lub plik „Eksportuj magazyn” z wcześniejszej wersji, który zawiera kopie zapasowe) i wpisz jego hasło eksportu. Plik jest w całości sprawdzany, zanim cokolwiek zostanie zapisane.",
   "Choose a file created by “Export store” of this app and enter its export password. The file is checked completely before anything is stored.": "Wybierz plik utworzony przez „Eksportuj magazyn” tej aplikacji i wpisz jego hasło eksportu. Plik jest w całości sprawdzany, zanim cokolwiek zostanie zapisane.",
   "Choose the device to restore the device backup to": "Wybierz urządzenie, na którym przywrócić kopię urządzenia",
   "Click to replace or remove it": "Kliknij, aby ją zastąpić lub usunąć",
@@ -434,6 +441,8 @@ export default {
   "Every": "Co",
   "Every day · {time}": "Codziennie · {time}",
   "Every file is stored as “Imported”, whatever the export says about its source. An imported file is used for an update only once the Shelly update server offers exactly this file (same SHA-256, Gen2+ only); it then counts as downloaded. While Shelly cannot be reached, imported files are offered only for a manual installation at your own risk.": "Każdy plik jest zapisywany jako „Zaimportowany”, niezależnie od tego, co eksport mówi o jego źródle. Zaimportowany plik jest używany do aktualizacji dopiero wtedy, gdy serwer aktualizacji Shelly oferuje dokładnie ten plik (ten sam SHA-256, tylko Gen2+); wtedy liczy się jako pobrany. Gdy Shelly jest nieosiągalny, zaimportowane pliki są oferowane tylko do ręcznej instalacji na własne ryzyko.",
+  "Every new backup is stored encrypted with the key of this app and marked “Imported”; a backup marked “Kept” in the export stays kept. Backups already stored are left as they are, nothing is changed on the devices.":
+    "Każda nowa kopia zapasowa jest zapisywana zaszyfrowana kluczem tej aplikacji i oznaczana jako „Zaimportowana”; kopia oznaczona w eksporcie jako „Zachowana” pozostaje zachowana. Już zapisane kopie pozostają bez zmian, na urządzeniach nic się nie zmienia.",
   "Every run is written to the log; Home Assistant notifies only about errors. A run the app misses is skipped.": "Każdy przebieg jest zapisywany w dzienniku; Home Assistant powiadamia tylko o błędach. Przebieg, który aplikacja pominie, zostaje pominięty.",
   "Every {days} days · {time}": "Co {days} dni · {time}",
   "Every {n} days": "Co {n} dni",
@@ -444,6 +453,7 @@ export default {
     "Oczekiwane po przywróceniu ustawień fabrycznych lub gdy HTTPS został wyłączony na Shelly. Jeśli nie zrobiłeś żadnej z tych rzeczy, ktoś może ingerować w twoją sieć.",
   "Expected SHA-256": "Oczekiwany SHA-256",
   "Export": "Eksportuj",
+  "Export backups": "Eksportuj kopie zapasowe",
   "Export expired – please start it again.": "Eksport wygasł – uruchom go ponownie.",
   "Export file (.zip, max. {max} MB – see “Max. import size”)": "Plik eksportu (.zip, maks. {max} MB – zobacz „Maks. rozmiar importu”)",
   "Export firmware store": "Eksportuj magazyn firmware",
@@ -568,11 +578,18 @@ export default {
   "Ignored": "Ignorowane",
   "Ignored in Home Assistant": "Ignorowane w Home Assistant",
   "Import": "Importuj",
+  "Import 1 backup": "Importuj 1 kopię zapasową",
   "Import 1 file": "Importuj 1 plik",
   "Import backup": "Importuj kopię zapasową",
+  "Import backups": "Importuj kopie zapasowe",
   "Import firmware store": "Importuj magazyn firmware",
   "Import only a store you exported yourself. The password proves that the file was not changed after the export – it does not prove who created it. A file from someone else can contain manipulated firmware.": "Importuj tylko magazyn, który sam wyeksportowałeś. Hasło dowodzi, że plik nie został zmieniony po eksporcie – nie tego, kto go utworzył. Plik od kogoś innego może zawierać zmanipulowany firmware.",
+  "Import only backups you exported yourself. The password proves that the file was not changed after the export – it does not prove who created it. A file from someone else can contain manipulated settings, scripts or webhooks.":
+    "Importuj tylko kopie zapasowe, które sam wyeksportowałeś. Hasło dowodzi, że plik nie został zmieniony po eksporcie – nie tego, kto go utworzył. Plik od kogoś innego może zawierać zmanipulowane ustawienia, skrypty lub webhooki.",
+  "Import only files you exported yourself. The password proves that a file was not changed after the export – it does not prove who created it. A file from someone else can contain manipulated firmware or settings.":
+    "Importuj tylko pliki, które sam wyeksportowałeś. Hasło dowodzi, że plik nie został zmieniony po eksporcie – nie tego, kto go utworzył. Plik od kogoś innego może zawierać zmanipulowany firmware lub ustawienia.",
   "Import store": "Importuj magazyn",
+  "Import {n} backups": "Importuj kopie zapasowe: {n}",
   "Import {n} files": "Importuj pliki: {n}",
   "Imported": "Zaimportowane",
   "Imported (not confirmed by the Shelly update server)": "Zaimportowane (niepotwierdzone przez serwer aktualizacji Shelly)",
@@ -657,7 +674,8 @@ export default {
   "Known offer installed": "Znana oferta zainstalowana",
   "LAN IP address of Home Assistant + the host port above, e.g. http://192.168.1.20:8098 (no host name; IP addresses only in private networks). Required for installations": "Adres IP Home Assistant w sieci LAN + port hosta powyżej, np. http://192.168.1.20:8098 (bez nazwy hosta; adresy IP tylko z sieci prywatnych). Wymagane do instalacji",
   "Language": "Język",
-  "Largest file accepted by “Import store” (Settings → Firmware & Storage); 1–2048, default 100": "Największy plik akceptowany przez „Importuj magazyn” (Ustawienia → Firmware i pamięć); 1–2048, domyślnie 100",
+  "Largest file accepted by “Import store” and “Import backups”; 1–2048, default 100":
+    "Największy plik akceptowany przez „Importuj magazyn” i „Importuj kopie zapasowe”; 1–2048, domyślnie 100",
   "Last attempt": "Ostatnia próba",
   "Last backup": "Ostatnia kopia zapasowa",
   "Last check": "Ostatnie sprawdzenie",
@@ -697,10 +715,14 @@ export default {
   "Model-specific": "Zależne od modelu",
   "Mon": "pon",
   "More options": "Więcej opcji",
-  "Move the complete firmware store to another Home Assistant instance: export it as one ZIP file (sealed with a password) and import it there. The backups of the device settings are part of the export. Device passwords are not exported.": "Przenieś cały magazyn firmware do innej instancji Home Assistant: wyeksportuj go jako jeden plik ZIP (zapieczętowany hasłem) i zaimportuj tam. Kopie zapasowe ustawień urządzeń są częścią eksportu. Hasła urządzeń nie są eksportowane.",
+  "Move all backups of the device settings (app and device backups, with their marks) to another Home Assistant instance: export them as one ZIP file (sealed with a password) and import them there. The keys of device backups are not exported.":
+    "Przenieś wszystkie kopie zapasowe ustawień urządzeń (kopie aplikacji i urządzeń, z ich oznaczeniami) do innej instancji Home Assistant: wyeksportuj je jako jeden plik ZIP (zapieczętowany hasłem) i zaimportuj tam. Klucze kopii urządzeń nie są eksportowane.",
+  "Move the complete firmware store to another Home Assistant instance: export it as one ZIP file (sealed with a password) and import it there. The backups have their own export in the card “Backups”; device passwords are not exported.":
+    "Przenieś cały magazyn firmware do innej instancji Home Assistant: wyeksportuj go jako jeden plik ZIP (zapieczętowany hasłem) i zaimportuj tam. Kopie zapasowe mają własny eksport w karcie „Kopie zapasowe”; hasła urządzeń nie są eksportowane.",
   "Move {name} down": "Przesuń {name} w dół",
   "Move {name} up": "Przesuń {name} w górę",
-  "Moving from another Home Assistant instance? Import its exported firmware store first: the stored versions (also older ones Shelly no longer offers) and uploads are then available at once.": "Przenosisz się z innej instancji Home Assistant? Najpierw zaimportuj jej wyeksportowany magazyn firmware: zapisane wersje (także starsze, których Shelly już nie oferuje) i przesłane pliki są wtedy od razu dostępne.",
+  "Moving from another Home Assistant instance? Import its exported firmware store and backups first: the stored versions (also older ones Shelly no longer offers), the uploads and the backups of the device settings are then available at once.":
+    "Przenosisz się z innej instancji Home Assistant? Najpierw zaimportuj jej wyeksportowany magazyn firmware i kopie zapasowe: zapisane wersje (także starsze, których Shelly już nie oferuje), przesłane pliki i kopie zapasowe ustawień urządzeń są wtedy od razu dostępne.",
   "Name": "Nazwa",
   "Needed later to replace or remove the default configuration.": "Potrzebne później do zastąpienia lub usunięcia konfiguracji domyślnej.",
   "Network and access": "Sieć i dostęp",
@@ -728,7 +750,9 @@ export default {
   "No Bluetooth": "Bez Bluetooth",
   "No changelog entries between the installed and the target version.": "Brak wpisów changelogu między zainstalowaną a docelową wersją.",
   "No changelog stored – it is stored by a check that provides this firmware": "Brak zapisanego changelogu – zapisuje go sprawdzenie, które oferuje ten firmware",
-  "No check runs until you choose: import a firmware store from another Home Assistant instance, or skip it.": "Żadne sprawdzenie nie jest uruchamiane, dopóki nie wybierzesz: zaimportuj magazyn firmware z innej instancji Home Assistant albo pomiń.",
+  "No check runs until you choose: import a firmware store or backups from another Home Assistant instance, or skip it.":
+    "Żadne sprawdzenie nie jest uruchamiane, dopóki nie wybierzesz: zaimportuj magazyn firmware lub kopie zapasowe z innej instancji Home Assistant albo pomiń.",
+  "No check runs until you close this dialog.": "Żadne sprawdzenie nie jest uruchamiane, dopóki nie zamkniesz tego okna.",
   "No cloud": "Bez chmury",
   "No connection to {url}: connection error (Shelly code {codes})": "Brak połączenia z {url}: błąd połączenia (kod Shelly {codes})",
   "No connection to {url}: timeout after {seconds} s (Shelly code {codes})": "Brak połączenia z {url}: przekroczono limit czasu po {seconds} s (kod Shelly {codes})",
@@ -782,8 +806,10 @@ export default {
   "Not available on Gen1: enabling the access point turns off the Wi-Fi client mode, the device would leave your network.": "Niedostępne w Gen1: włączenie punktu dostępu wyłącza tryb klienta Wi-Fi, urządzenie opuściłoby Twoją sieć.",
   "Not available – {reason}": "Niedostępne – {reason}",
   "Not before the first-start question is answered": "Dopiero po odpowiedzi na pytanie przy pierwszym uruchomieniu",
-  "Not before the first-start question is answered (import a firmware store or skip it)": "Dopiero po odpowiedzi na pytanie przy pierwszym uruchomieniu (zaimportuj magazyn firmware lub pomiń)",
-  "Not before the first-start question is answered: import a firmware store or skip it": "Dopiero po odpowiedzi na pytanie przy pierwszym uruchomieniu: zaimportuj magazyn firmware lub pomiń",
+  "Not before the first-start question is answered (import a firmware store or backups, or skip it)":
+    "Dopiero po odpowiedzi na pytanie przy pierwszym uruchomieniu (zaimportuj magazyn firmware lub kopie zapasowe albo pomiń)",
+  "Not before the first-start question is answered: import a firmware store or backups, or skip it":
+    "Dopiero po odpowiedzi na pytanie przy pierwszym uruchomieniu: zaimportuj magazyn firmware lub kopie zapasowe albo pomiń",
   "Not Checked": "Niesprawdzone",
   "Not checked": "Niesprawdzone",
   "Not compared: counters that change with every update (sys.cfg_rev).": "Nie porównano: liczniki zmieniające się przy każdej aktualizacji (sys.cfg_rev).",
@@ -1018,7 +1044,10 @@ export default {
   "Schedules · {n}": "Harmonogramy · {n}",
   "Scripts": "Skrypty",
   "Scripts and webhook addresses in a backup can contain secrets (tokens, keys). Keep the file and the password apart.": "Skrypty i adresy webhooków w kopii zapasowej mogą zawierać sekrety (tokeny, klucze). Przechowuj plik i hasło osobno.",
+  "Seal and all {n} backups checked – nothing was changed since the export.":
+    "Pieczęć i wszystkie kopie zapasowe ({n}) sprawdzone – od eksportu nic nie zostało zmienione.",
   "Seal and all {n} files checked – nothing was changed since the export.": "Pieczęć i wszystkie pliki ({n}) sprawdzone – od eksportu nic nie zostało zmienione.",
+  "Seal and the backup checked – nothing was changed since the export.": "Pieczęć i kopia zapasowa sprawdzone – od eksportu nic nie zostało zmienione.",
   "Seal and the file checked – nothing was changed since the export.": "Pieczęć i plik sprawdzone – od eksportu nic nie zostało zmienione.",
   "Seal intact": "Pieczęć nienaruszona",
   "Search": "Szukaj",
@@ -1216,7 +1245,17 @@ export default {
   "The entry is removed from the activity log for good.": "Wpis zostanie trwale usunięty z dziennika aktywności.",
   "The export carries device backups but not their keys. Without its key a device backup cannot be restored after an import.":
     "Eksport zawiera kopie urządzeń, ale nie ich klucze. Bez klucza kopii urządzenia nie da się przywrócić po imporcie.",
+  "The export is being created – your browser downloads it in a moment. Damaged backups are left out (see the log).":
+    "Eksport jest tworzony – przeglądarka pobierze go za chwilę. Uszkodzone kopie zapasowe są pomijane (zobacz dziennik).",
   "The export is being created – your browser downloads it in a moment. Damaged stored files are left out (see the log).": "Eksport jest tworzony – przeglądarka pobierze go za chwilę. Uszkodzone zapisane pliki są pomijane (zobacz dziennik).",
+  "The file also holds 1 backup (export of an earlier version). It is not imported here – use “Import backups” in the card “Backups”.":
+    "Plik zawiera też 1 kopię zapasową (eksport wcześniejszej wersji). Nie jest ona tu importowana – użyj „Importuj kopie zapasowe” w karcie „Kopie zapasowe”.",
+  "The file also holds 1 firmware file (export of an earlier version). It is not imported here – use “Import store” in the card “Firmware & Storage”.":
+    "Plik zawiera też 1 plik firmware (eksport wcześniejszej wersji). Nie jest on tu importowany – użyj „Importuj magazyn” w karcie „Firmware i pamięć”.",
+  "The file also holds {n} backups (export of an earlier version). They are not imported here – use “Import backups” in the card “Backups”.":
+    "Plik zawiera też kopie zapasowe ({n}) (eksport wcześniejszej wersji). Nie są one tu importowane – użyj „Importuj kopie zapasowe” w karcie „Kopie zapasowe”.",
+  "The file also holds {n} firmware files (export of an earlier version). They are not imported here – use “Import store” in the card “Firmware & Storage”.":
+    "Plik zawiera też pliki firmware ({n}) (eksport wcześniejszej wersji). Nie są one tu importowane – użyj „Importuj magazyn” w karcie „Firmware i pamięć”.",
   "The file contains no readable firmware ID or version – please enter them.": "Plik nie zawiera czytelnego ID firmware ani wersji – wpisz je.",
   "The file is larger than the maximum import size ({max} MB). Raise “Max. import size” in the settings first.": "Plik jest większy niż maksymalny rozmiar importu ({max} MB). Najpierw zwiększ „Maks. rozmiar importu” w ustawieniach.",
   "The file is not part of the firmware store; it is deleted for good.": "Plik nie należy do magazynu firmware; zostanie trwale usunięty.",
@@ -1427,7 +1466,7 @@ export default {
   "Webhooks": "Webhooki",
   "Websocket debug log": "Dziennik debugowania websocket",
   "Wed": "śr",
-  "Welcome – import a firmware store?": "Witaj – zaimportować magazyn firmware?",
+  "Welcome – import a firmware store or backups?": "Witaj – zaimportować magazyn firmware lub kopie zapasowe?",
   "What changed in each version: open the": "Co zmieniło się w każdej wersji: otwórz",
   "What to restore": "Co przywrócić",
   "Where to update": "Gdzie aktualizować",
@@ -1447,7 +1486,8 @@ export default {
   "Wrong network settings can make the device unreachable – then only a reset at the device helps. Restore them only if the backup's network still exists.": "Błędne ustawienia sieci mogą sprawić, że urządzenie stanie się nieosiągalne – wtedy pomoże tylko reset na urządzeniu. Przywracaj je tylko, jeśli sieć z kopii zapasowej nadal istnieje.",
   "XXXX-XXXX-XXXX-XXXX-XXXX": "XXXX-XXXX-XXXX-XXXX-XXXX",
   "yes": "tak",
-  "You can also import later: Settings → Firmware & Storage.": "Możesz też zaimportować później: Ustawienia → Firmware i pamięć.",
+  "You can also import later: Settings → Firmware & Storage and Settings → Backups.":
+    "Możesz też zaimportować później: Ustawienia → Firmware i pamięć oraz Ustawienia → Kopie zapasowe.",
   "Your approval is stored for these files (SHA-256).": "Twoje zatwierdzenie jest zapisane dla tych plików (SHA-256).",
   "Your approval is stored for this file (SHA-256).": "Twoje zatwierdzenie jest zapisane dla tego pliku (SHA-256).",
   "Your browser downloads {file} in a moment.": "Przeglądarka pobierze {file} za chwilę.",
@@ -1500,9 +1540,11 @@ export default {
   "{n} action": "{n} akcja",
   "{n} actions": "Akcje: {n}",
   "{n} added": "Dodane: {n}",
+  "{n} already stored": "Już zapisane: {n}",
   "{n} asleep": "Uśpione: {n}",
   "{n} backup of device settings": "{n} kopia zapasowa ustawień urządzenia",
   "{n} backup of device settings imported": "{n} kopia zapasowa ustawień urządzenia zaimportowana",
+  "{n} backups left out": "Pominięte kopie zapasowe: {n}",
   "{n} backups of 1 device": "Kopie zapasowe 1 urządzenia: {n}",
   "{n} backups of 1 device are stored ({size}), encrypted.": "Kopie zapasowe 1 urządzenia ({n}) są zapisane ({size}), zaszyfrowane.",
   "{n} backups of device settings": "Kopie zapasowe ustawień urządzeń: {n}",
@@ -1513,6 +1555,7 @@ export default {
   "{n} changed": "Zmienione: {n}",
   "{n} changes": "Zmiany: {n}",
   "{n} conflicts – the stored files were kept": "Konflikty: {n} – zapisane pliki zostały zachowane",
+  "{n} damaged backups left out (see the log)": "Pominięte uszkodzone kopie zapasowe: {n} (zobacz dziennik)",
   "{n} days ago": "{n} dni temu",
   "{n} device backups": "Kopie urządzeń: {n}",
   "{n} devices": "Urządzenia: {n}",
@@ -1521,6 +1564,7 @@ export default {
   "{n} differences": "Różnice: {n}",
   "{n} downloaded at the next check": "Do pobrania przy następnym sprawdzeniu: {n}",
   "{n} files · {size} stored": "Pliki: {n} · zapisano {size}",
+  "{n} firmware files left out": "Pominięte pliki firmware: {n}",
   "{n} in the file · {new} new": "W pliku: {n} · nowe: {new}",
   "{n} installed versions: {parts}.": "Zainstalowane wersje ({n}): {parts}.",
   "{n} left out": "Pominięte: {n}",

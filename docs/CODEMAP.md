@@ -29,7 +29,7 @@ both servers in parallel (cancels checks/installations, saves the state), exit 0
 - `main.py`: start, servers, scheduler loop → `test_lifecycle.py`
 - `manager_core.py` (1): state, persistence, options, check slots → `test_check.py`, `test_options.py`, `test_state.py`, `test_ha_api.py`
 - `manager_store.py` (2): firmware store, downgrade → `test_firmware_store.py`
-- `manager_transfer.py` (3): upload, store export/import, transfers in parts → `test_firmware_store.py`, `test_store_transfer.py`
+- `manager_transfer.py` (3): upload, store export/import (firmware), backup export/import, transfers in parts → `test_firmware_store.py`, `test_store_transfer.py`, `test_backups.py`
 - `manager_devices.py` (4): device settings, passwords → `test_device_settings.py`
 - `manager_backups.py` (5): backups of device settings and device backups (native): store, keys, restore, download, import; default configurations → `test_backups.py`, `test_native_backups.py`, `test_default_config.py`
 - `manager_checks.py` (6): full and single checks, offers, device certificates (trust, Back to HTTP) → `test_check.py`, `test_offers.py`, `test_https_off.py`
@@ -37,13 +37,13 @@ both servers in parallel (cancels checks/installations, saves the state), exit 0
 - `manager_schedules.py` (8): scheduled installations, schedules and their runs → `test_timetable.py`
 - `manager.py` (9): `Manager`, `public_state` → `test_web.py`
 - `web_ui.py`: Ingress UI + JSON API: CSRF/size middleware, page, state, route table → `test_web.py`, `test_security.py`
-- `web_base.py`: shared parts of the handlers: `Handlers`, `json_body`, `confirmed_body` / `unconfirmed` ("Confirmation incomplete"), `guarded`, `translated`, `SECURITY_HEADERS` → `test_web.py`, `test_security.py`
+- `web_base.py`: shared parts of the handlers: `Handlers`, `json_body`, `confirmed_body` / `unconfirmed` ("Confirmation incomplete"), `guarded`, `translated`, `part_headers` (parts of a transfer), `send_export` (export download), `SECURITY_HEADERS` → `test_web.py`, `test_security.py`
 - `web_devices.py`, `web_firmware.py`, `web_backups.py`, `web_schedules.py`, `web_settings.py` (logs and settings): handlers per area → `test_web.py`, `test_security.py`, `test_backups.py`, `test_timetable.py`
 - `download_server.py`: LAN download server for the Shellys, address of the connection test → `test_security.py`, `test_diagnosis.py`
 - `shelly.py`: device access: errors and text helpers, authentication, requests, settings, OTA WebSocket → `test_device_settings.py`, `test_device_transport.py`, `test_guards.py`
 - `shelly_net.py`: device addresses: private networks only, origin pinning, host names → `test_guards.py`, `test_check.py`
 - `shelly_cloud.py`: manufacturer servers: offers, changelog pages, firmware downloads → `test_offers.py`, `test_guards.py`, `test_tls.py`
-- `store_transfer.py`: export/import archive (pure functions) → `test_store_transfer.py`
+- `store_transfer.py`: export/import archive of the firmware store and of the backups, combined files of earlier versions (pure functions) → `test_store_transfer.py`, `test_backups.py`
 - `backup_store.py`: encrypted backup files and their list (no device access) → `test_backups.py`, `test_native_backups.py`
 - `shelly_backup.py`: read, compare and restore the settings of one device; device backups (native), default configuration → `test_backups.py`, `test_native_backups.py`, `test_default_config.py`, `test_device_transport.py`
 - `schedule.py`: schedule, DST → `test_schedule.py`

@@ -1,31 +1,21 @@
 """Routes of the Firmware tab: the stored files, their changelog, download and delete,
-the manual upload, the store export/import and the first-start question.
+the manual upload, the store export/import (firmware only) and the first-start question.
 
 Upload and import bodies are binary (application/octet-stream, see web_ui.BINARY_ROUTES)
-and streamed to disk in parts of at most PART_MAX: Home Assistant Ingress refuses
-request bodies above 16 MiB. The export password is returned once and kept nowhere.
+and streamed to disk in parts of at most PART_MAX (web_base.part_headers): Home
+Assistant Ingress refuses request bodies above 16 MiB. The export password is returned
+once and kept nowhere.
 """
 
-import asyncio
 import re
 
 import data_paths
 from aiohttp import web
 from events import user_from
 from manager import Manager
-from manager_transfer import PART_MAX, TRANSFER_ID_RE
 from shelly import ShellyError
 from shelly_cloud import FW_NAME_RE, MAX_FW_SIZE
-from web_base import (
-    EXPORT_TOKEN_RE,
-    SECURITY_HEADERS,
-    UPLOAD_CHUNK,
-    Background,
-    Handlers,
-    guarded,
-    json_body,
-    translated,
-)
+from web_base import UPLOAD_CHUNK, Background, Handlers, guarded, json_body, part_headers, send_export, translated
 
 
 class FirmwareRoutes(Handlers):
@@ -87,35 +77,11 @@ class FirmwareRoutes(Handlers):
         )
         return web.json_response({"ok": True})
 
-    def part_headers(self, request: web.Request, limit: int, too_large: str) -> tuple[int, int, int, str | None]:
-        """Length, total size, offset and transfer ID of one part of a file sent in
-        parts (headers X-Upload-Total, X-Upload-Offset, X-Upload-Transfer; without
-        them the body is the whole file). Home Assistant Ingress refuses bodies above
-        16 MiB, so the UI sends larger files in parts of at most PART_MAX."""
-        length = request.content_length
-        if length is None:
-            raise web.HTTPLengthRequired(text="Content-Length required")
-        try:
-            total = int(request.headers.get("X-Upload-Total", length))
-            offset = int(request.headers.get("X-Upload-Offset", 0))
-        except ValueError:
-            raise web.HTTPBadRequest(text="Invalid part of the file transfer") from None
-        transfer = request.headers.get("X-Upload-Transfer")
-        if transfer is not None and not TRANSFER_ID_RE.fullmatch(transfer):
-            raise web.HTTPBadRequest(text="Invalid part of the file transfer")
-        if total > limit:
-            raise web.HTTPRequestEntityTooLarge(max_size=limit, actual_size=total, text=too_large)
-        if length > PART_MAX:
-            raise web.HTTPRequestEntityTooLarge(
-                max_size=PART_MAX, actual_size=length, text="Part of the file transfer too large"
-            )
-        return length, total, offset, transfer
-
     async def firmware_upload(self, request: web.Request) -> web.StreamResponse:
         """Step 1 of a manual upload: the raw file (or one part of it, see
         part_headers) as body, its name in the X-Filename header; at most 64 MiB in
         all. The body is streamed to disk and never read into memory as a whole."""
-        length, total, offset, transfer = self.part_headers(request, MAX_FW_SIZE, "Firmware larger than 64 MB")
+        length, total, offset, transfer = part_headers(request, MAX_FW_SIZE, "Firmware larger than 64 MB")
         filename = request.headers.get("X-Filename", "")[:200]
         result = await guarded(
             self.mgr.stage_upload_part(
@@ -150,37 +116,14 @@ class FirmwareRoutes(Handlers):
     async def store_export_download(self, request: web.Request) -> web.StreamResponse:
         """Step 2: the export ZIP as download (token from step 1, single use). The
         temporary file is deleted after sending, also when the transfer breaks."""
-        token = request.match_info["token"]
-        if not EXPORT_TOKEN_RE.fullmatch(token):
-            raise web.HTTPNotFound(text="Unknown export")
-        try:
-            path, filename = await self.mgr.build_export(token, self.app_version)
-        except ShellyError as err:
-            raise web.HTTPConflict(text=str(err)) from None
-        try:
-            response = web.StreamResponse(
-                headers={
-                    "Content-Type": "application/zip",
-                    "Content-Disposition": f'attachment; filename="{filename}"',
-                    "Content-Length": str(path.stat().st_size),
-                    **SECURITY_HEADERS,
-                }
-            )
-            await response.prepare(request)
-            with path.open("rb") as handle:
-                while chunk := await asyncio.to_thread(handle.read, UPLOAD_CHUNK * 8):
-                    await response.write(chunk)
-            await response.write_eof()
-            return response
-        finally:
-            path.unlink(missing_ok=True)
+        return await send_export(request, lambda token: self.mgr.build_export(token, self.app_version))
 
     async def store_import(self, request: web.Request) -> web.StreamResponse:
         """Step 1 of a store import: the export file (or one part of it, see
         part_headers) as body, streamed to disk; its size is limited by the option
         import_max_mb."""
         too_large = f"File larger than the maximum import size ({self.mgr.import_max // 1048576} MB, Settings)"
-        length, total, offset, transfer = self.part_headers(request, self.mgr.import_max, too_large)
+        length, total, offset, transfer = part_headers(request, self.mgr.import_max, too_large)
         return web.json_response(
             await guarded(
                 self.mgr.stage_import_part(request.content.iter_chunked(UPLOAD_CHUNK), length, total, offset, transfer)
@@ -195,11 +138,12 @@ class FirmwareRoutes(Handlers):
     async def store_import_confirm(self, request: web.Request) -> web.StreamResponse:
         """Step 3: store the checked import (new files, missing data) – only with the
         user's statement that they created the export or trust its source
-        ("acknowledged": true): a sealed export proves no origin."""
+        ("acknowledged": true): a sealed export proves no origin. "keep_first_start":
+        true (welcome dialog) leaves an open first-start question open."""
         body = await json_body(request)
         try:
             counts = await self.mgr.confirm_import(
-                body.get("token"), user_from(request.headers), body.get("acknowledged")
+                body.get("token"), user_from(request.headers), body.get("acknowledged"), body.get("keep_first_start")
             )
         except ValueError as err:
             raise web.HTTPBadRequest(text=str(err)) from None
@@ -213,7 +157,8 @@ class FirmwareRoutes(Handlers):
         return web.json_response({"ok": True})
 
     async def first_start_skip(self, request: web.Request) -> web.StreamResponse:
-        """First-start question of a fresh installation answered with "Skip"."""
+        """First-start question of a fresh installation answered with "Skip", or closed
+        after an import that kept it open."""
         await json_body(request)
         self.mgr.skip_first_start(user_from(request.headers))
         return web.json_response({"ok": True})

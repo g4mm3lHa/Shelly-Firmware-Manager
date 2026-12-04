@@ -112,9 +112,10 @@ as the UI change). Read when you change the Backups tab, a backup dialog or the 
 - **Show key:** while keys are stored, a key icon per device backup opens "Key of the
   device backup": hidden key, "Show" fetches it (POST, no-store), copy icon, yellow box
   (whoever has key and file reads everything; not in the log).
-- **Keys in the store export (BEFUNDE-rc1 A4):** the export carries device backups without
-  their keys; while the store holds device backups, the export dialog has section "Keys of the
-  device backups" (hint: without its key a device backup cannot be restored after an import) with
+- **Keys in the backup export (BEFUNDE-rc1 A4; moved from the store export to "Export
+  backups" in the card "Backups" of the Settings tab, BEFUNDE-rc2 A1):** the export carries
+  device backups without their keys; while it holds device backups, the backup export dialog
+  has section "Keys of the device backups" (hint: without its key a device backup cannot be restored after an import) with
   "Show stored keys": a click fetches every stored key (POST, no-store; log entry with the
   count only) and lists them like the result of a run (row "device · date", copy icon per
   row, "Copy all" above), then the yellow box about Wi-Fi passwords; none stored: "No keys of

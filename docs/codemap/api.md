@@ -4,7 +4,7 @@ Part of `docs/CODEMAP.md`; read when you change routes: the table and the middle
 `web_ui.py`, the handlers in the area modules `web_devices.py`, `web_firmware.py`, `web_backups.py`,
 `web_schedules.py`, `web_settings.py` (shared checks and error translation: `web_base.py`).
 
-**HTTP API (`web_ui.py`, Ingress only; writes need `X-CSRF-Token` + JSON ≤ 32 KB; binary bodies only on `BINARY_ROUTES` (upload, store import, backup import); every answer – also refusals of the middleware and the 500 for an unexpected error – carries `SECURITY_HEADERS`)**
+**HTTP API (`web_ui.py`, Ingress only; writes need `X-CSRF-Token` + JSON ≤ 32 KB; binary bodies only on `BINARY_ROUTES` (upload, store import, backup export import, backup file import), each part with its own CSRF token; every answer – also refusals of the middleware and the 500 for an unexpected error – carries `SECURITY_HEADERS`)**
 
 | Route | Handler → Manager |
 |---|---|
@@ -36,12 +36,12 @@ Part of `docs/CODEMAP.md`; read when you change routes: the table and the middle
 | `POST /api/devices/{id}/forget` | `forget_device` (Remove from list; `confirm`; removed devices only; 409 also while its certificate is being trusted) |
 | `GET /api/firmware` | `firmware_list` (per file `devices`: `id`, `name` of the devices it is provided for; `installed`: names of the devices running it; `changelog` flag), `store_size`, `free_space` |
 | `GET /api/firmware/{name}/changelog` | `firmware_changelog` (stored changelog of this file, no request) |
-| `POST /api/firmware/upload` | `stage_upload_part` (octet-stream, ≤ 64 MiB in all, streamed; parts ≤ 8 MiB with `X-Upload-Total`, `X-Upload-Offset`, `X-Upload-Transfer` – `part_headers`) |
-| `POST /api/firmware/export` | `prepare_export` (generated password returned once, token, `expires_in`, counts incl. `backups` and `native_backups` (device backups only); empty store and too little free space refused here) |
-| `GET /api/firmware/export/{token}` | `build_export` → ZIP stream (single use; temporary file deleted after sending) |
+| `POST /api/firmware/upload` | `stage_upload_part` (octet-stream, ≤ 64 MiB in all, streamed; parts ≤ 8 MiB with `X-Upload-Total`, `X-Upload-Offset`, `X-Upload-Transfer` – `web_base.part_headers`) |
+| `POST /api/firmware/export` | `prepare_export` (the firmware only: generated password returned once, token, `expires_in`, `filename`, counts `files`, `downloads`, `uploads`, `imports`, `size`; empty store and too little free space refused here) |
+| `GET /api/firmware/export/{token}` | `build_export` → ZIP stream (`web_base.send_export`: single use; temporary file deleted after sending) |
 | `POST /api/firmware/import` | `stage_import_part` (octet-stream, ≤ `import_max_mb` in all, parts like the upload) |
-| `POST /api/firmware/import/check` · `/confirm` · `/cancel` | `check_import` (`token`, `password`) · `confirm_import` (`acknowledged` required) · `cancel_import` |
-| `POST /api/first-start/skip` | `skip_first_start` |
+| `POST /api/firmware/import/check` · `/confirm` · `/cancel` | `check_import` (`token`, `password`; summary `files`, `size`, `new`, `same`, `conflict`, `backups_skipped` – backups of a combined file of earlier versions, left out; a backup export or a file without firmware: 400) · `confirm_import` (`acknowledged` required, `keep_first_start`; answer `{stored, updated, same, conflicts, backups_skipped}`) · `cancel_import` |
+| `POST /api/first-start/skip` | `skip_first_start` (Skip, or close the question after an import with `keep_first_start` – then no "skipped" log entry) |
 | `POST /api/schedules` · `/api/schedules/{sid}` | `create_schedule` · `update_schedule` (all user fields, `timetable.validate`; answer: the schedule as in the state) |
 | `POST /api/schedules/{sid}/delete` · `/run` | `delete_schedule` · `reserve_schedule_run` + `run_schedule_now` in the background (both `confirm`; unknown ID 404, run not possible 409 by `run_blocker`) |
 | `POST /api/firmware/upload/confirm` · `/cancel` | `confirm_upload` · `cancel_upload` |
@@ -52,7 +52,11 @@ Part of `docs/CODEMAP.md`; read when you change routes: the table and the middle
 | `POST /api/devices/{id}/after-update/seen` | `after_update_seen` ("Seen" in the comparison after an update; 409 without one) |
 | `POST /api/backups/run` · `/run/clear` | `reserve_backup_run` (by `backup_run_blocker`; `devices`: "all" or IDs; `type`: `app` (default) or `native`) + `run_backups` in the background · `clear_backup_run` |
 | `POST /api/backups/run/keys` | `take_run_keys`: keys of the device backups of the finished run (`{keys: [{id, device, key}]}`), handed out once; `Cache-Control: no-store`, never logged |
-| `POST /api/backups/keys` | `stored_backup_keys` ("Show stored keys" of the store export: `{keys: [{id, device, at, key}]}` by device name, newest first; empty while keys are not stored; logged with the count only); `Cache-Control: no-store` |
+| `POST /api/backups/keys` | `stored_backup_keys` ("Show stored keys" of the backup export: `{keys: [{id, device, at, key}]}` by device name, newest first; empty while keys are not stored; logged with the count only); `Cache-Control: no-store` |
+| `POST /api/backups/store/export` | `prepare_backup_store_export` (every backup, app and device backups with their marks, never a key: generated password returned once, token, `expires_in`, `filename`, `backups`, `native_backups` (device backups: the dialog offers "Show stored keys"), `size`; no backups and too little free space refused here) |
+| `GET /api/backups/store/export/{token}` | `build_backup_store_export` → ZIP stream (`web_base.send_export`, single use) |
+| `POST /api/backups/store/import` | `stage_backup_store_import_part` (octet-stream, ≤ `import_max_mb` in all, parts like the store import; own slot and transfer kind, shares `_import_lock`) |
+| `POST /api/backups/store/import/check` · `/confirm` · `/cancel` | `check_backup_store_import` (`token`, `password`; summary `{exported, backups, backups_new, files_skipped}` – firmware of a combined file of earlier versions, left out; a firmware export or a file without backups: 400) · `confirm_backup_store_import` (`acknowledged` required, `keep_first_start`; refused during a check; answer `{backups, same, damaged, files_skipped}`) · `cancel_backup_store_import` |
 | `POST /api/backups/{bid}/key` | `show_backup_key` ("Show key" while keys are stored; `{key}`; logged without the key); `Cache-Control: no-store` |
 | `POST /api/backups/{bid}/keep` · `/delete` | `keep_backup` (`kept`) · `delete_backup` (`confirm`) |
 | `POST /api/backups/{bid}/preview` | `preview_restore` (reads the device, changes nothing; `target`: device ID to restore to – a device backup also another listed device of its model; a device backup's answer lists `targets`; without `target` a refusal of its own device comes as `refusal` instead of an error) |
@@ -62,7 +66,7 @@ Part of `docs/CODEMAP.md`; read when you change routes: the table and the middle
 | `POST /api/devices/{id}/default-config` | `reserve_default_config` (`confirm`, `acknowledged`, `password` unless stored; 409 by `default_config_blocker`, option off, removed or unsupported device, status not known; a typed `password` wins over the stored one; 400 for a password the rule of the device passwords refuses (`credentials.validate_password`: 1–128 characters, no control characters) or a malformed `client`; `client`: random ID of the browser (32 hex digits), kept in `default_config_job` – only that browser opens the result by itself) + `run_default_config` in the background (`{started: true}`; progress in `default_config_job`); `Cache-Control: no-store`, the password never in an answer or the log |
 | `POST /api/devices/{id}/default-config/remove` | `remove_default_config` (`confirm`, `password` unless stored; no restart; answer `{default_config}` as in the state; device error → 409); `Cache-Control: no-store` |
 | `POST /api/default-config/clear` | `clear_default_config_job` (closes a finished result) |
-| `POST /api/backups/import/check` · `/confirm` · `/cancel` | `check_backup_import` (`token`, `password`) · `confirm_backup_import` · `cancel_backup_import` |
+| `POST /api/backups/import/check` · `/confirm` · `/cancel` | `check_backup_import` (`token`, `password`) · `confirm_backup_import` · `cancel_backup_import` (one backup file of a device – not the backup export of `/api/backups/store/*`) |
 | `GET /api/logs` | `events.list` |
 | `POST /api/logs/{id}/delete` · `/api/logs/clear` | `events.remove` · `events.clear` (`confirm`) |
 | `GET` · `POST /api/settings` | `read_host_port`, `options_view` (+ `installed_versions`, `host_port`, `host_port_known`) · `save_options` + restart, none if only `app_options.NO_RESTART` options changed (answer `restarting`; `host_port`: checked free, set via `POST /addons/self/options` `network`) |

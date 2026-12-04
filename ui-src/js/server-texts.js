@@ -32,7 +32,7 @@ const SERVER_TEXTS = [
   "The device is no longer in the device registry of Home Assistant",
   "Approval does not match the provided update (anymore)",
   "Not before the first-start question is answered",
-  "Not before the first-start question is answered: import a firmware store or skip it",
+  "Not before the first-start question is answered: import a firmware store or backups, or skip it",
   "Not possible now – {error}",
   "Firmware cannot be deleted during a check",
   // Device backups (native)

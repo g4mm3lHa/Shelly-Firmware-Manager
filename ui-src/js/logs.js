@@ -59,7 +59,8 @@ const RUN_RESULTS = {ok: "okc", unreachable: "bad", refused: "bad"};
 const BACKUP_REASONS = {manual: "manual", update: "before update", downgrade: "before downgrade", schedule: "schedule", restore: "before restore"};
 const BACKUP_EVENTS = {stored: "stored", failed: "failed", pruned: "removed", deleted: "deleted", restored: "restored",
   restore_failed: "restore failed", downloaded: "downloaded", imported: "imported", run: "run",
-  compared: "compared after the update", key_shown: "key shown", keys_shown: "keys shown", keys_deleted: "keys deleted"};
+  compared: "compared after the update", key_shown: "key shown", keys_shown: "keys shown", keys_deleted: "keys deleted",
+  store_exported: "exported", store_imported: "imported"};
 // Why a device of a run of device backups got an app backup instead
 const BACKUP_FALLBACKS = {gen1: "Gen 1", battery: "battery device", unsupported: "the device cannot do a device backup"};
 /** "app backup stored instead (Gen 1)" of a device of a run of device backups. */
@@ -86,7 +87,12 @@ function backupLine(e) {
       (e.not_applied ? ` · ${e.not_applied} not applied` : "");
     case "key_shown": return `${e.device}: key of the device ${of} shown`;
     case "keys_deleted": return `Stored keys of device backups deleted (${e.count}) – key storage switched off`;
-    case "keys_shown": return `Stored keys of device backups shown (${e.count}) – store export`;
+    case "keys_shown": return `Stored keys of device backups shown (${e.count}) – backup export`;
+    // Export and import of all backups (Settings → Backups), no device
+    case "store_exported": return `Backups exported · ${plural(e.backups ?? 0, "backup")}` +
+      (e.native_backups ? ` (${plural(e.native_backups, "device backup")})` : "") + (e.damaged ? ` · ${e.damaged} damaged left out` : "");
+    case "store_imported": return `Backups imported · ${e.backups ?? 0} new · ${e.same ?? 0} already stored` +
+      (e.damaged ? ` · ${e.damaged} damaged left out` : "") + (e.files_skipped ? ` · ${plural(e.files_skipped, "firmware file")} left out` : "");
     case "restore_failed": return `${e.device}: restoring the ${of}${fromDevice(e)} failed`;
     case "downloaded": return `${e.device}: ${of} downloaded`;
     case "imported": return `${e.device}: ${of} imported · ${fmtSize(e.size)} · ${backupParts(e.parts)}`;
@@ -237,16 +243,17 @@ const KINDS = {
   export: {label: "Store export",
     content: e => [el("div", `Firmware store exported · ${plural(e.files ?? 0, "file")} ` +
       `(${e.downloads ?? 0} downloaded, ${e.uploads ?? 0} uploaded, ${e.imports ?? 0} imported) · ${mb(e.size || 0)}`),
-    subLine(e.backups && `${plural(e.backups, "backup")} of device settings included`),
+    subLine(e.backups && `${plural(e.backups, "backup")} of device settings included`),   // entries of earlier versions
     e.damaged ? el("div", `${plural(e.damaged, "damaged stored file")} left out (SHA-256 no longer matches)`, "warnc") : null].filter(Boolean),
     summary: e => [`${plural(e.files ?? 0, "file")} exported`]},
   import: {label: "Store import",
     content: e => [el("div", `Firmware store imported · ${e.stored ?? 0} new · ${e.same ?? 0} already stored ` +
       `(${e.updated ?? 0} with data added) · ${plural(e.conflicts ?? 0, "conflict")}`),
-    subLine(e.backups && `${plural(e.backups, "backup")} of device settings imported`),
+    subLine(e.backups && `${plural(e.backups, "backup")} of device settings imported`),   // entries of earlier versions
+    subLine(e.backups_skipped && `${plural(e.backups_skipped, "backup")} of an earlier combined export left out`),
     subLine(e.conflicts_list?.length && `Conflicts – stored file kept: ${e.conflicts_list.join(", ")}`)].filter(Boolean),
     summary: e => [`${e.stored ?? 0} new · ${plural(e.conflicts ?? 0, "conflict")}`]},
-  setup: {label: "First start", content: () => [el("div", "First start: firmware store import skipped")], summary: () => ["Import skipped"]},
+  setup: {label: "First start", content: () => [el("div", "First start: import skipped")], summary: () => ["Import skipped"]},
   store: {label: "Firmware store",   // the list of the store was lost: files taken over from the disk
     content: e => [el("div", `Firmware store list was lost: ${adoptedLine(e)}`),
       ...(e.adopted || []).map(f => el("div", `${f.type} ${f.version} · ${sha(f)}`, "sub"))],
@@ -272,6 +279,8 @@ const KINDS = {
     summary: e => e.event === "run" ? [`Backup run · ${plural(e.devices ?? 0, "device")}`, e.result]
       : e.event === "keys_deleted" ? ["Stored keys of device backups deleted", `${e.count}`]
         : e.event === "keys_shown" ? ["Stored keys of device backups shown", `${e.count}`]
+        : e.event === "store_exported" ? [`${plural(e.backups ?? 0, "backup")} exported`]
+        : e.event === "store_imported" ? [`Backups imported · ${e.backups ?? 0} new`]
         : [`${e.device}: backup ${BACKUP_EVENTS[e.event] || e.event}`],
     tile: e => e.event === "run" && e.findings?.length ? [backupRunFindings(e)] : comparedOpens(e) ? [el("div", backupLine(e)), comparedDetails(e)] : null},
   config: {label: "Default configuration",   // default configurations of devices: set, replaced, removed, stored passwords deleted
