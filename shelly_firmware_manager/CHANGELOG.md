@@ -5,6 +5,24 @@
 Release candidate. Shellys with firmware 2.2.0 or newer make complete device backups and
 keep a default configuration; the Action column shows the icons you choose.
 
+Changes in rc6
+
+Changed
+- While the last check found another Shelly at the address, settings, Restart, Wi-Fi
+  signal, Reload Device Info, backups and the device password are unavailable.
+- Logs: the kinds "Store export" and "Store import" are "Firmware export" and "Firmware
+  import"; while an import stores its files, actions say "Import in progress".
+
+Fixed
+- Restore of a device backup reports "confirmed" only once the uptime shows a restart; a
+  lost answer counts as restart only if the uptime cannot be read.
+- Changelog pages with very deeply nested lists no longer hold up a check; the changelog
+  pages of a check have a time limit of 2 minutes.
+
+Security
+- Restore and its preview refuse another Shelly at the address (other MAC) before any
+  request with the device password is sent.
+
 Changes in rc5
 
 Changed

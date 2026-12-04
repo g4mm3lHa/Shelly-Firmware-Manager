@@ -53,17 +53,19 @@ const BLOCKER_TEXTS = {installing: () => t("Installation is running"), checking:
   removed: () => t("“Install at” is not possible: the device was removed from Home Assistant"),
   store_fallback: () => t("A stored version is offered without the answer of the Shelly update server – check the device again first"),
   first_start: () => t("Not before the first-start question is answered (import a firmware store or backups, or skip it)"),
-  store_import: () => t("Store import in progress"), backup_running: () => t("A backup run is in progress"),
+  store_import: () => t("Import in progress"), backup_running: () => t("A backup run is in progress"),
   certificate: (s, d) => httpsOff(d) ? t("HTTPS is switched off on the Shelly – decide on its own in the device's status")
-    : t("The certificate of the Shelly needs your review")};
+    : t("The certificate of the Shelly needs your review"),
+  other_shelly: () => t("Another Shelly answers at this address")};
 /** Text of a blocker code of the server ("" for none). */
 export function blockerText(code, d, s = ui.state || {}) {
   if (!code) return "";
   return BLOCKER_TEXTS[code] ? BLOCKER_TEXTS[code](s, d || {}) : code;
 }
 // Settings can be read and changed (also restart and password) while edit_blocker names
-// nothing: the device was reached and no installation, check, reload, restore or restart
-// runs on it; a greyed-out control names the reason in its tooltip
+// nothing: the device was reached, its last check found no other Shelly at its address and
+// no installation, check, reload, restore or restart runs on it; a greyed-out control names
+// the reason in its tooltip
 const editable = d => !d.edit_blocker;
 /** Tooltip line of a greyed-out settings control: the reason; "" while editable. */
 const blockedLine = d => d.edit_blocker ? "\n" + t("Not available – {reason}", {reason: blockerText(d.edit_blocker, d)}) : "";

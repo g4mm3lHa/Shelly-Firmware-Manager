@@ -848,6 +848,65 @@ async def test_device_restore_command_without_connection_is_not_sent(session, mo
         assert outcome == (shelly_backup.NATIVE_NOT_SENT, True) and steps == [] and not held
 
 
+def restore_device(restarts, disconnect, lost, uptime):
+    """Routes of a device for native_restore over HTTP. Sys.RestoreBackup is answered, or
+    with disconnect the connection closes without an answer (aiohttp: ServerDisconnectedError);
+    restarts: the command restarts the device (its uptime counts from then), else it keeps
+    running with an uptime of 100000 s. The first lost requests of /shelly after the command
+    fail with HTTP 500 (a restart, or a request lost on weak Wi-Fi). uptime False: Sys.GetStatus
+    asks for a password the app does not have (the restored setup carries another one)."""
+    loop = asyncio.get_running_loop()
+    state = {"since": None, "lost": lost}
+
+    def shelly_info(_request, _body):
+        if state["lost"]:
+            state["lost"] -= 1
+            return web.Response(status=500, text="Internal Server Error")
+        return GEN2_INFO
+
+    def answer(request, body):
+        if body["method"] == "Sys.RestoreBackup":
+            if restarts:
+                state["since"] = loop.time()
+            if disconnect:
+                request.transport.close()
+            return {"id": body["id"], "src": REALM, "result": None}
+        assert body["method"] == "Sys.GetStatus"
+        if uptime is False:
+            return web.Response(status=401, headers={"WWW-Authenticate": f'Digest qop="auth", realm="{REALM}", '
+                                                     'nonce="1", algorithm=SHA-256'})
+        seconds = 100000 if state["since"] is None else loop.time() - state["since"]
+        return {"id": body["id"], "src": REALM, "result": {"uptime": seconds, "backup": {}}}
+
+    return {"/shelly": shelly_info, "/rpc": answer}
+
+
+@pytest.mark.parametrize(("restarts", "disconnect", "lost", "uptime", "expected"), [
+    (False, False, 1, True, shelly_backup.NATIVE_UNCONFIRMED),   # one /shelly lost, the uptime shows no restart
+    (False, True, 0, True, shelly_backup.NATIVE_UNCONFIRMED),    # connection closed, the device kept running
+    (False, False, 1, False, shelly_backup.NATIVE_CONFIRMED),    # no uptime to tell: the lost answer counts
+    (True, True, 3, True, shelly_backup.NATIVE_CONFIRMED),       # restarted: away for a while, short uptime
+    (True, False, 0, True, shelly_backup.NATIVE_CONFIRMED),      # restarted, answers again at once
+    (True, True, 2, False, shelly_backup.NATIVE_CONFIRMED),      # restarted with another password
+], ids=["lost-request", "disconnected", "lost-request-no-uptime", "restart", "quick-restart",
+        "restart-new-password"])
+async def test_device_restore_is_confirmed_by_the_uptime_while_it_can_be_asked(
+        session, monkeypatch, restarts, disconnect, lost, uptime, expected):
+    """Restore of a device backup over the real transport: a /shelly request that fails once
+    or a connection that closes without an answer to Sys.RestoreBackup is no restart while
+    the device reports an uptime longer than the time since the command; only a short uptime
+    confirms it then. Once the uptime cannot be asked, such a sign counts as the restart."""
+    monkeypatch.setattr(shelly_backup, "RESTART_FIRST_S", 0)
+    monkeypatch.setattr(shelly_backup, "RESTART_POLL_S", 0.01)
+    monkeypatch.setattr(shelly_backup, "NATIVE_WAIT_S", 0.3)
+    async with FakeDevice(routes=restore_device(restarts, disconnect, lost, uptime)) as dev:
+        target = shelly_backup.Target(session, 2, dev.origin, None)
+        outcome = await shelly_backup.native_restore(target, "k", lambda _step: None)
+    assert outcome == (expected, True)
+    methods = [body["method"] for _m, path, _h, body in dev.requests if path == "/rpc"]
+    assert methods[0] == "Sys.RestoreBackup" and "Sys.GetStatus" in methods
+
+
 def upload_device(limit, status=413):
     """Device of a backup upload over HTTP: a request body above limit bytes is refused with
     status and no RPC error object (the real device sends no JSON then); otherwise

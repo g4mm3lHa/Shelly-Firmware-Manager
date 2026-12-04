@@ -127,7 +127,7 @@ const SERVER_TEXTS = [
   "A backup is being restored – please try again afterwards",
   "The Shelly is restarting – please try again in a moment",
   "Check in progress – please try again afterwards",
-  "Store import in progress – please try again in a moment",
+  "Import in progress – please try again in a moment",
   "A backup run is in progress – please wait",
   "Schedule “{name}” is running – please try again afterwards",
   "Device has not been checked successfully yet",

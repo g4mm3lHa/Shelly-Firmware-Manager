@@ -1,4 +1,4 @@
-"""Shared helpers of the test modules (plain functions, no fixtures)."""
+"""Shared helpers of the test modules (plain functions and a local test server, no fixtures)."""
 
 import asyncio
 import hashlib
@@ -11,6 +11,7 @@ import data_paths
 import manager
 import manager_core
 import web_ui
+from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from conftest import OPTIONS
 
@@ -89,3 +90,41 @@ async def stage_import(mgr, body, length):
     if "token" not in result:
         raise ValueError("Transfer incomplete")
     return result
+
+
+class OtherShelly:
+    """Another Shelly on a local HTTP server, for the address of a listed device: /shelly
+    answers info (a Gen2+ answer may leave out app, ver and fw_id, so that the real
+    shelly.device_info would ask Shelly.GetDeviceInfo); every other path asks for a password
+    like the real devices – Gen2+ with a Digest challenge in realm, Gen1 with Basic – and
+    never accepts one. requests: (method, path with query, Authorization header) of every
+    request; signed: those that carried credentials."""
+
+    def __init__(self, info, realm=None):
+        self.info, self.realm = info, realm
+        self.requests = []
+
+    @property
+    def signed(self):
+        return [r for r in self.requests if r[2] is not None]
+
+    async def handle(self, request):
+        self.requests.append((request.method, request.path_qs, request.headers.get("Authorization")))
+        if request.path == "/shelly":
+            return web.json_response(self.info)
+        if self.info.get("gen", 1) >= 2:
+            challenge = f'Digest qop="auth", realm="{self.realm}", nonce="1700000000", algorithm=SHA-256'
+        else:
+            challenge = 'Basic realm="shelly1"'
+        return web.Response(status=401, headers={"WWW-Authenticate": challenge})
+
+    async def __aenter__(self):
+        app = web.Application()
+        app.router.add_route("*", "/{tail:.*}", self.handle)
+        self.server = TestServer(app, host="127.0.0.1")
+        await self.server.start_server()
+        self.origin = str(self.server.make_url("")).rstrip("/")
+        return self
+
+    async def __aexit__(self, *_exc):
+        await self.server.close()

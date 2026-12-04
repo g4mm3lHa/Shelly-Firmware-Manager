@@ -242,13 +242,13 @@ const KINDS = {
   log: {label: "Log",
     content: e => [el("div", `Log cleared · ${plural(e.entries ?? 0, "entry", "entries")} deleted`)],
     summary: () => ["Log cleared"]},
-  export: {label: "Store export",
+  export: {label: "Firmware export",
     content: e => [el("div", `Firmware store exported · ${plural(e.files ?? 0, "file")} ` +
       `(${e.downloads ?? 0} downloaded, ${e.uploads ?? 0} uploaded, ${e.imports ?? 0} imported) · ${mb(e.size || 0)}`),
     subLine(e.backups && `${plural(e.backups, "backup")} of device settings included`),   // entries of earlier versions
     e.damaged ? el("div", `${plural(e.damaged, "damaged stored file")} left out (SHA-256 no longer matches)`, "warnc") : null].filter(Boolean),
     summary: e => [`${plural(e.files ?? 0, "file")} exported`]},
-  import: {label: "Store import",
+  import: {label: "Firmware import",
     content: e => [el("div", `Firmware store imported · ${e.stored ?? 0} new · ${e.same ?? 0} already stored ` +
       `(${e.updated ?? 0} with data added) · ${plural(e.conflicts ?? 0, "conflict")}`),
     subLine(e.backups && `${plural(e.backups, "backup")} of device settings imported`),   // entries of earlier versions

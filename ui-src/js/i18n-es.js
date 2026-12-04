@@ -593,6 +593,8 @@ export default {
   "Import backup": "Importar copia de seguridad",
   "Import backups": "Importar copias de seguridad",
   "Import firmware": "Importar firmware",
+  "Import in progress": "Importación en curso",
+  "Import in progress – please try again in a moment": "Importación en curso – vuelve a intentarlo en un momento",
   "Import only a store you exported yourself. The password proves that the file was not changed after the export – it does not prove who created it. A file from someone else can contain manipulated firmware.": "Importa solo un almacén que hayas exportado tú mismo. La contraseña demuestra que el archivo no se modificó tras la exportación – no quién lo creó. Un archivo de otra persona puede contener firmware manipulado.",
   "Import only backups you exported yourself. The password proves that the file was not changed after the export – it does not prove who created it. A file from someone else can contain manipulated settings, scripts or webhooks.":
     "Importa solo copias de seguridad que hayas exportado tú mismo. La contraseña demuestra que el archivo no se modificó tras la exportación – no quién lo creó. Un archivo de otra persona puede contener ajustes, scripts o webhooks manipulados.",
@@ -1141,8 +1143,6 @@ export default {
   "Storage error: {error}": "Error de almacenamiento: {error}",
   "Store": "Almacén",
   "Store existing password": "Almacenar la contraseña existente",
-  "Store import in progress": "Importación del almacén de firmware en curso",
-  "Store import in progress – please try again in a moment": "Importación del almacén de firmware en curso – vuelve a intentarlo en un momento",
   "Store in this app": "Almacenar en esta app",
   "Store keys": "Guardar las claves",
   "Store keys of device backups": "Guardar las claves de las copias del dispositivo",

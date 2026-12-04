@@ -566,7 +566,7 @@ async def test_no_check_starts_while_an_import_writes_its_files(mgr, net):
     import is storing its files."""
     mgr._import_storing = True
     for args in (("all",), ("device", A)):
-        with pytest.raises(ShellyError, match="Store import in progress"):
+        with pytest.raises(ShellyError, match="Import in progress"):
             mgr.reserve_check(*args)
     mgr._import_storing = False
     mgr.reserve_check("all")

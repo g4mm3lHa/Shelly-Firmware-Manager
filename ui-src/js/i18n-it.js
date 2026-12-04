@@ -591,6 +591,8 @@ export default {
   "Import backup": "Importa backup",
   "Import backups": "Importa backup",
   "Import firmware": "Importa firmware",
+  "Import in progress": "Importazione in corso",
+  "Import in progress – please try again in a moment": "Importazione in corso – riprova tra un momento",
   "Import only a store you exported yourself. The password proves that the file was not changed after the export – it does not prove who created it. A file from someone else can contain manipulated firmware.": "Importa solo un archivio che hai esportato tu stesso. La password dimostra che il file non è stato modificato dopo l'esportazione – non chi lo ha creato. Un file di qualcun altro può contenere firmware manipolato.",
   "Import only backups you exported yourself. The password proves that the file was not changed after the export – it does not prove who created it. A file from someone else can contain manipulated settings, scripts or webhooks.":
     "Importa solo backup che hai esportato tu stesso. La password dimostra che il file non è stato modificato dopo l'esportazione – non chi lo ha creato. Un file di qualcun altro può contenere impostazioni, script o webhook manipolati.",
@@ -1139,8 +1141,6 @@ export default {
   "Storage error: {error}": "Errore di archiviazione: {error}",
   "Store": "Archivio",
   "Store existing password": "Memorizza la password esistente",
-  "Store import in progress": "Importazione dell'archivio firmware in corso",
-  "Store import in progress – please try again in a moment": "Importazione dell'archivio firmware in corso – riprova tra un momento",
   "Store in this app": "Memorizza in questa app",
   "Store keys": "Memorizza le chiavi",
   "Store keys of device backups": "Memorizza le chiavi dei backup del dispositivo",

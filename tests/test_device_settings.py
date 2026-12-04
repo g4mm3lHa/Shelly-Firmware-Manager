@@ -6,12 +6,15 @@ import asyncio
 import json
 import re
 
+import aiohttp
 import data_paths
+import manager_core
 import manager_devices
 import pytest
 import shelly
 import shelly_cloud
 from conftest import A, B, C
+from helpers import OtherShelly
 from shelly import ShellyError
 
 
@@ -56,6 +59,59 @@ async def test_settings_refused_while_full_check_waits_for_the_server(mgr, net, 
     server.set()
     await task
     mgr._settings_device(B)  # allowed again
+
+
+@pytest.mark.parametrize("gen", [1, 2], ids=["gen1-basic", "gen2-digest"])
+async def test_nothing_goes_to_another_shelly_found_by_the_last_check(mgr, net, gen):
+    """The last check of a device found another Shelly at its address: reading and changing
+    the settings, Restart and the Wi-Fi signal are refused with that text (edit_blocker
+    other_shelly) before any request – over the real transport nothing reaches the other
+    Shelly, which asks for the stored password (Gen1 Basic, Gen2+ Digest in the realm of the
+    stored password). Without the blocker the same Restart would carry the password."""
+    await mgr.scan()
+    dev = mgr.devices[A]
+    dev["gen"] = gen
+    realm = "shelly-A" if gen >= 2 else None
+    mgr.credentials.store(A, mgr.credentials.candidate(gen, realm, "secret-pw"))
+    net.other_device[A] = {"mac": "FFFFFFFFFFFF", "gen": gen}
+    await mgr.check_device(A)
+    assert dev["message"] == shelly.ANOTHER_SHELLY and mgr.edit_blocker(A) == manager_core.BLOCK_OTHER_SHELLY
+    info = {"gen": gen, "id": realm, "mac": "FFFFFFFFFFFF", "type": "SHSW-1", "auth": True}
+    async with aiohttp.ClientSession() as session, OtherShelly(info, realm) as other:
+        mgr.session = session
+        dev["origin"] = other.origin
+        for action in (
+            lambda: mgr.refresh_settings(A),
+            lambda: mgr.change_settings(A, {"eco": True}, "u"),
+            lambda: mgr.restart_device(A),
+            lambda: mgr.wifi_signal(A),
+        ):
+            with pytest.raises(ShellyError, match=shelly.ANOTHER_SHELLY):
+                await action()
+        assert other.requests == []
+        dev["status"], dev["message"] = manager_core.STATUS_READY, None  # as after a check that found the device
+        with pytest.raises(shelly.AuthError):
+            await mgr.restart_device(A)
+    assert len(other.signed) == 1 and other.signed[0][2].startswith("Basic " if gen == 1 else "Digest ")
+
+
+async def test_stored_password_can_be_forgotten_while_another_shelly_answers(mgr, net):
+    """The last check found another Shelly at the address: the password dialog offers only
+    "forget" (the protection read is refused), and forgetting the stored password stays
+    possible – it sends nothing – while every action that reaches the device is refused."""
+    await mgr.scan()
+    mgr.credentials.store(A, mgr.credentials.candidate(2, "shelly-A", "secret-pw"))
+    net.other_device[A] = {"mac": "FFFFFFFFFFFF", "gen": 2}
+    await mgr.check_device(A)
+    assert mgr.edit_blocker(A) == manager_core.BLOCK_OTHER_SHELLY
+    with pytest.raises(ShellyError, match=shelly.ANOTHER_SHELLY):
+        await mgr.read_protection(A)
+    with pytest.raises(ShellyError, match=shelly.ANOTHER_SHELLY):
+        await mgr.set_device_password(A, "remove", confirm=True)
+    assert mgr.credentials.has_device_password(A)
+    await mgr.set_device_password(A, "forget", confirm=True, user="u")
+    assert not mgr.credentials.has_device_password(A)
+    assert mgr.events.entries[-1]["action"] == "forgotten"
 
 
 @pytest.fixture
