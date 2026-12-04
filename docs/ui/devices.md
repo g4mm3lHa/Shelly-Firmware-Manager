@@ -64,7 +64,8 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   the radio in the installation dialog is greyed out with the reason below the fields,
   the row menu shows the reason as a hint below "Install update"; the API refuses "at"
   with the same text (3.13.3, F2 a, approved 2026-11-29).
-  While a device is installed, checked, reloaded, restored or restarted its action icons,
+  While a device is installed, checked, reloaded, restored or restarted, or its last check
+  found another Shelly at its address (`other_shelly`), its action icons,
   the NTP cell, the pencil and Restart are greyed out with "Not available – <reason>" in
   the tooltip; the row menu greys out its entries with the reason below them. "Install
   now" of a scheduled installation follows the install rule (only the plan may block).

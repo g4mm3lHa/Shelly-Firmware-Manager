@@ -1357,10 +1357,11 @@ async def native_restore(target: Target, key: str | None, step: Callable[[str], 
     """Restore the uploaded device backup (Sys.RestoreBackup: the device erases its file
     system, writes the backup and restarts at once) and wait until it answers again (step
     NATIVE_WAIT). Returns (outcome, back): NATIVE_CONFIRMED once a restart is seen – the
-    device stopped answering (also the command itself: the connection closed without an
-    answer) and answers again, or it answers with an uptime shorter than the time since the
-    command was sent; a command without an answer in time counts as a restart only once the
-    uptime cannot be asked; NATIVE_UNCONFIRMED if no restart is detected within NATIVE_WAIT_S
+    device answers with an uptime shorter than the time since the command was sent; while the
+    uptime can be asked, nothing else counts. Only once it cannot be asked (e.g. the restored
+    setup has another password) does a sign of a restart stand in for it: the command went
+    without an answer in time, the connection closed without an answer, or the device stopped
+    answering for a while and answers again. NATIVE_UNCONFIRMED if no restart is detected within NATIVE_WAIT_S
     (back: whether the device answered at all); NATIVE_NOT_SENT if no connection to the
     device could be made for the command, also none within its connection limit (nothing was
     restored, no wait).
@@ -1375,7 +1376,7 @@ async def native_restore(target: Target, key: str | None, step: Callable[[str], 
     except (aiohttp.ClientConnectorError, aiohttp.ConnectionTimeoutError):
         return NATIVE_NOT_SENT, True  # no connection: the request never reached the device
     except aiohttp.ServerDisconnectedError:
-        gone = True  # sent, and the device closed the connection before its answer: it restarted
+        gone = True  # the connection closed before an answer: a restart, or only a stale keep-alive connection
     except TimeoutError:
         silent = True  # sent, no answer in time: a slow device answers with its uptime
     except (aiohttp.ClientError, OSError):
@@ -1390,12 +1391,10 @@ async def native_restore(target: Target, key: str | None, step: Callable[[str], 
         except STOP_ERRORS:
             raise  # e.g. another certificate after the restore: the device answers, but is not trusted
         except (TimeoutError, ShellyError, aiohttp.ClientError, OSError):
-            gone = True
+            gone = True  # a restart, or only one request lost (e.g. weak Wi-Fi): the uptime tells
             await asyncio.sleep(RESTART_POLL_S)
             continue
         answered = True
-        if gone:
-            return NATIVE_CONFIRMED, True
         if ask_uptime:
             try:
                 _created, _error, uptime = await _backup_status(target)
@@ -1406,8 +1405,8 @@ async def native_restore(target: Target, key: str | None, step: Callable[[str], 
             ask_uptime = uptime is not None
             if uptime is not None and uptime < time.monotonic() - sent + RESTART_POLL_S:
                 return NATIVE_CONFIRMED, True
-        if silent and not ask_uptime:
-            return NATIVE_CONFIRMED, True  # no uptime to tell: the unanswered command counts
+        if (gone or silent) and not ask_uptime:
+            return NATIVE_CONFIRMED, True  # no uptime to tell: the sign of a restart counts
         await asyncio.sleep(RESTART_POLL_S)
     return NATIVE_UNCONFIRMED, answered
 

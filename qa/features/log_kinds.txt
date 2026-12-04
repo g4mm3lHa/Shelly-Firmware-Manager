@@ -1232,7 +1232,7 @@ div.log key=000000000034
   span.num.sub
     "06:03"
   span.tag
-    "Store export"
+    "Firmware export"
   div.log-body
     span.tag.sev-success
       "Success"
@@ -1247,7 +1247,7 @@ div.log key=000000000034
     svg.svg
 -- text
 | 06:03
-| Store export
+| Firmware export
 | Success
 | Firmware store exported · 5 files (3 downloaded, 1 uploaded, 1 imported) · 9.0 MB
 | 4 backups of device settings included
@@ -1257,7 +1257,7 @@ div.log key=000000000035
   span.num.sub
     "05:56"
   span.tag
-    "Store export"
+    "Firmware export"
   div.log-body
     span.tag.sev-warning
       "Warning"
@@ -1272,7 +1272,7 @@ div.log key=000000000035
     svg.svg
 -- text
 | 05:56
-| Store export
+| Firmware export
 | Warning
 | Firmware store exported · 1 file (1 downloaded, 0 uploaded, 0 imported) · 1.0 MB
 | 2 damaged stored files left out (SHA-256 no longer matches)
@@ -1282,7 +1282,7 @@ div.log key=000000000036
   span.num.sub
     "05:49"
   span.tag
-    "Store export"
+    "Firmware export"
   div.log-body
     span.tag.sev-success
       "Success"
@@ -1295,7 +1295,7 @@ div.log key=000000000036
     svg.svg
 -- text
 | 05:49
-| Store export
+| Firmware export
 | Success
 | Firmware store exported · 0 files (0 downloaded, 0 uploaded, 0 imported) · 0.0 MB
 | demo
@@ -1304,7 +1304,7 @@ div.log key=000000000037
   span.num.sub
     "05:42"
   span.tag
-    "Store import"
+    "Firmware import"
   div.log-body
     span.tag.sev-success
       "Success"
@@ -1319,7 +1319,7 @@ div.log key=000000000037
     svg.svg
 -- text
 | 05:42
-| Store import
+| Firmware import
 | Success
 | Firmware store imported · 3 new · 2 already stored (1 with data added) · 0 conflicts
 | 2 backups of device settings imported
@@ -1329,7 +1329,7 @@ div.log key=000000000038
   span.num.sub
     "05:35"
   span.tag
-    "Store import"
+    "Firmware import"
   div.log-body
     span.tag.sev-warning
       "Warning"
@@ -1344,7 +1344,7 @@ div.log key=000000000038
     svg.svg
 -- text
 | 05:35
-| Store import
+| Firmware import
 | Warning
 | Firmware store imported · 1 new · 0 already stored (0 with data added) · 2 conflicts
 | Conflicts – stored file kept: Plus1 1.5.0, Mini1 1.2.0
@@ -1354,7 +1354,7 @@ div.log key=000000000039
   span.num.sub
     "05:28"
   span.tag
-    "Store import"
+    "Firmware import"
   div.log-body
     span.tag.sev-success
       "Success"
@@ -1367,7 +1367,7 @@ div.log key=000000000039
     svg.svg
 -- text
 | 05:28
-| Store import
+| Firmware import
 | Success
 | Firmware store imported · 0 new · 0 already stored (0 with data added) · 1 conflict
 | demo
@@ -4018,7 +4018,7 @@ div.log-m key=000000000034
     span.num.sub
       "06:03"
     span.tag
-      "Store export"
+      "Firmware export"
     span.tag.sev-success
       "Success"
     span.spacer
@@ -4039,7 +4039,7 @@ div.log-m key=000000000034
         "4 backups of device settings included"
 -- text
 | 06:03
-| Store export
+| Firmware export
 | Success
 | 5 files exported
 | demo
@@ -4051,7 +4051,7 @@ div.log-m key=000000000035
     span.num.sub
       "05:56"
     span.tag
-      "Store export"
+      "Firmware export"
     span.tag.sev-warning
       "Warning"
     span.spacer
@@ -4072,7 +4072,7 @@ div.log-m key=000000000035
         "2 damaged stored files left out (SHA-256 no longer matches)"
 -- text
 | 05:56
-| Store export
+| Firmware export
 | Warning
 | 1 file exported
 | demo
@@ -4084,7 +4084,7 @@ div.log-m key=000000000036
     span.num.sub
       "05:49"
     span.tag
-      "Store export"
+      "Firmware export"
     span.tag.sev-success
       "Success"
     span.spacer
@@ -4103,7 +4103,7 @@ div.log-m key=000000000036
         "Firmware store exported · 0 files (0 downloaded, 0 uploaded, 0 imported) · 0.0 MB"
 -- text
 | 05:49
-| Store export
+| Firmware export
 | Success
 | 0 files exported
 | demo
@@ -4114,7 +4114,7 @@ div.log-m key=000000000037
     span.num.sub
       "05:42"
     span.tag
-      "Store import"
+      "Firmware import"
     span.tag.sev-success
       "Success"
     span.spacer
@@ -4135,7 +4135,7 @@ div.log-m key=000000000037
         "2 backups of device settings imported"
 -- text
 | 05:42
-| Store import
+| Firmware import
 | Success
 | 3 new · 0 conflicts
 | demo
@@ -4147,7 +4147,7 @@ div.log-m key=000000000038
     span.num.sub
       "05:35"
     span.tag
-      "Store import"
+      "Firmware import"
     span.tag.sev-warning
       "Warning"
     span.spacer
@@ -4168,7 +4168,7 @@ div.log-m key=000000000038
         "Conflicts – stored file kept: Plus1 1.5.0, Mini1 1.2.0"
 -- text
 | 05:35
-| Store import
+| Firmware import
 | Warning
 | 1 new · 2 conflicts
 | demo
@@ -4180,7 +4180,7 @@ div.log-m key=000000000039
     span.num.sub
       "05:28"
     span.tag
-      "Store import"
+      "Firmware import"
     span.tag.sev-success
       "Success"
     span.spacer
@@ -4199,7 +4199,7 @@ div.log-m key=000000000039
         "Firmware store imported · 0 new · 0 already stored (0 with data added) · 1 conflict"
 -- text
 | 05:28
-| Store import
+| Firmware import
 | Success
 | 0 new · 1 conflict
 | demo

@@ -12,6 +12,7 @@ import time
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+import changelog
 import data_paths
 import device_tls
 import manager_checks
@@ -326,6 +327,29 @@ async def test_changelog_is_kept_with_the_firmware_and_requested_once(mgr, net):
     mgr.changelogs.data.clear()
     assert [v["version"] for v in mgr.changelog_for(A)] == ["1.5.0"]
     assert mgr.firmware_list()[0]["changelog"] is True  # list: flag only, the text is fetched on demand
+
+
+async def test_changelog_pages_have_a_time_limit_in_the_check(mgr, net, monkeypatch, caplog):
+    """A changelog page that is not read within CHANGELOG_TIMEOUT_S (here: never delivered)
+    does not hold the full check: it is logged like a failed page and the check finishes
+    without the changelog; the next check asks again."""
+    del mgr.changelogs.refresh  # the real page refresh
+    pages = []
+
+    async def never(_session, url, _pins, _max):
+        pages.append(url)
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(changelog, "fetch_cloud_text", never)
+    monkeypatch.setattr(manager_checks, "CHANGELOG_TIMEOUT_S", 0.05)
+    with caplog.at_level(logging.WARNING, logger="sfm.manager"):
+        await asyncio.wait_for(mgr.scan(), 5)
+    dev = mgr.devices[A]
+    assert dev["status"] == manager_core.STATUS_READY and "changelog" not in mgr.firmware[dev["file"]]
+    assert pages == [changelog.SOURCES[2]] and not mgr.checking and mgr.progress is None
+    assert any("Changelog not available: no page read within" in r.getMessage() for r in caplog.records)
+    await asyncio.wait_for(mgr.scan(), 5)
+    assert len(pages) == 2
 
 
 async def test_changelog_page_requested_only_for_provided_firmware_without_one(mgr, net):

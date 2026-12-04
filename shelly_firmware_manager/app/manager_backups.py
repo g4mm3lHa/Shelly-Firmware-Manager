@@ -148,6 +148,8 @@ TARGET_REMOVED = "Removed from Home Assistant – no backup is restored to it"
 TARGET_OTHER_MODEL = "This device is of another model – a device backup is restored only to a device of its model"
 TARGET_UNSUPPORTED = "This device cannot restore a device backup"
 TARGET_FOREIGN = "Another device answers at the address of this device – run “Check now”, then choose the device again"
+# Another device answers at the address of the device a running restore goes to (dialog, log)
+OTHER_NOT_RESTORED = "Another device answers at the address – nothing was restored"
 # Refusals of a default configuration (dialog, API)
 DEFAULT_CONFIG_OFF = (
     "Default configurations are not managed – switch on “Manage default configurations” (Settings → Backups)"
@@ -1572,6 +1574,21 @@ class Backups(DeviceSettings):
             "device_model": model,
         }
 
+    async def _restore_info(self, device_id: str, dev: Device, seen: list[str] | None = None) -> dict[str, Any]:
+        """device_info of the listed device a restore reads or writes. Another device at its
+        address (another MAC address than the known one or another generation, see
+        refuse_other) is refused with OtherDeviceError at its /shelly answer, before any
+        credentials are sent – also a device that leaves out the fields that would need
+        Shelly.GetDeviceInfo. seen: gets the MAC address the /shelly answer reported."""
+
+        def identity(gen: int, _shelly_id: str | None, mac: str) -> None:
+            """Note the reported MAC address, then refuse another device (see refuse_other)."""
+            if seen is not None:
+                seen.append(mac)
+            refuse_other(dev, gen, mac)
+
+        return await shelly.device_info(self.session, dev["origin"], self._auth_for(device_id), identity)
+
     async def preview_restore(self, backup_id: str, target: object = None) -> dict[str, Any]:
         """Step 1 of a restore: read the device and compare it with the backup.
         Nothing is changed. Returns {"backup", "device", "reachable", "error",
@@ -1590,8 +1607,9 @@ class Backups(DeviceSettings):
             "device": {"id": device_id, "name": dev.get("name"), "model": dev.get("model"), "gen": dev.get("gen")},
             "reachable": True,
         }
+        seen: list[str] = []  # MAC address of the /shelly answer
         try:
-            info = await shelly.device_info(self.session, dev["origin"], self._auth_for(device_id))
+            info = await self._restore_info(device_id, dev, seen)
             answer["device"]["version"] = info.get("version")
             answer["other"] = self._other_device(entry, info.get("mac"), info.get("model"))
             if answer["other"] is not None or int(info["gen"]) != entry["gen"]:
@@ -1600,6 +1618,12 @@ class Backups(DeviceSettings):
             _meta, data = self.backups.load(backup_id)
             target = shelly_backup.Target(self.session, entry["gen"], dev["origin"], self._auth(device_id, dev))
             current = await shelly_backup.read(target)
+        except OtherDeviceError:
+            # Refused at its /shelly answer (see _restore_info): both identities, its model is not read
+            mac = seen[-1] if seen else None
+            other = self._other_device(entry, mac, None)
+            answer["other"] = other or self._other_device({**entry, "mac": ""}, mac, None)  # another generation
+            return answer
         except (TimeoutError, aiohttp.ClientError, OSError, KeyError) as err:
             answer.update(reachable=False, error=_failure_text(err))
             return answer
@@ -1686,7 +1710,7 @@ class Backups(DeviceSettings):
         _entry, device_id, dev = self._restore_subject(entry["id"], target)
         answer["device"] = {"id": device_id, "name": dev.get("name"), "model": dev.get("model"), "gen": dev.get("gen")}
         try:
-            info = await shelly.device_info(self.session, dev["origin"], self._auth_for(device_id))
+            info = await self._restore_info(device_id, dev)
             answer["device"]["version"] = info.get("version")
             foreign = self._answers_other(dev, info)
             if not foreign and not self._same_model(entry, info):
@@ -1699,6 +1723,8 @@ class Backups(DeviceSettings):
                 answer["supported"] = capable and await shelly_backup.native_supported(target)
         except CERTIFICATE_ERRORS:
             raise  # as for an app backup: the certificate needs a review first (the API names it)
+        except OtherDeviceError:
+            raise ShellyError(TARGET_FOREIGN) from None  # refused at its /shelly answer (see _restore_info)
         except (TimeoutError, ShellyError, aiohttp.ClientError, OSError, KeyError, ValueError) as err:
             answer.update(reachable=False, error=_failure_text(err))
             return answer
@@ -1800,9 +1826,12 @@ class Backups(DeviceSettings):
             if job.get("kind") == backup_store.KIND_NATIVE:
                 await self._restore_native(device_id, dev, entry, job, step)
                 return
-            info = await shelly.device_info(self.session, dev["origin"], self._auth_for(device_id))
+            try:
+                info = await self._restore_info(device_id, dev)
+            except OtherDeviceError:
+                raise ShellyError(OTHER_NOT_RESTORED) from None  # refused at its /shelly answer
             if self._other_device(entry, info.get("mac"), info.get("model")) or int(info["gen"]) != entry["gen"]:
-                raise ShellyError("Another device answers at the address – nothing was restored")
+                raise ShellyError(OTHER_NOT_RESTORED)
             self._pin_accepted(dev)
             meta, data = self.backups.load(job["backup"])
             self._sealed_match(entry, meta)
@@ -1849,9 +1878,12 @@ class Backups(DeviceSettings):
         device (see shelly_backup.native_restore). The result {"native", "same_device",
         "outcome", "restart", "confirmed", "parts", "lost"} is kept in the job and logged (with
         the block size of the upload); errors are raised to run_restore."""
-        info = await shelly.device_info(self.session, dev["origin"], self._auth_for(device_id))
+        try:
+            info = await self._restore_info(device_id, dev)
+        except OtherDeviceError:
+            raise ShellyError(OTHER_NOT_RESTORED) from None  # refused at its /shelly answer (see _restore_info)
         if self._answers_other(dev, info):  # only the chosen device is restored, never one that took its address
-            raise ShellyError("Another device answers at the address – nothing was restored")
+            raise ShellyError(OTHER_NOT_RESTORED)
         if not self._same_model(entry, info):
             raise ShellyError("Another model answers at the address – nothing was restored")
         self._pin_accepted(dev)

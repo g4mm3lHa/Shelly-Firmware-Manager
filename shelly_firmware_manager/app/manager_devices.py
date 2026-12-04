@@ -17,6 +17,7 @@ from credentials import GEN2_FIXED_USER, MAX_GEN1_PASSWORD, max_password, valida
 from manager_core import (
     ACTIVITY_RELOADING,
     BATTERY_FROM_DEVICE,
+    BLOCK_OTHER_SHELLY,
     BLOCKER_TEXTS,
     CERT_TRUSTING,
     CERTIFICATE_ERRORS,
@@ -39,6 +40,7 @@ from shelly import (
     AuthError,
     DeviceAuth,
     HttpsRequiredError,
+    OtherDeviceError,
     ShellyError,
     clip,
     error_text,
@@ -126,12 +128,19 @@ class DeviceSettings(Transfers):
         dev["settings_at"] = int(time.time())
         return True
 
-    def _settings_device(self, device_id: str) -> Device:
+    def _settings_device(self, device_id: str, local: bool = False) -> Device:
         """Device whose settings may be read/changed now (edit_blocker: reachable; not
         installing, checked – in a full check also while it waits for the Shelly update
-        server or downloads its firmware –, reloading, restoring or restarting). Raises
-        ShellyError with the text of the reason otherwise."""
+        server or downloads its firmware –, reloading, restoring or restarting; its last check
+        found no other Shelly at its address). Raises ShellyError with the text of the reason
+        otherwise – OtherDeviceError (ANOTHER_SHELLY) for another Shelly, like the check.
+        local: nothing is sent to the device (forgetting the stored password), so another
+        Shelly at its address does not block it."""
         blocker = self.edit_blocker(device_id)
+        if blocker == BLOCK_OTHER_SHELLY and local:
+            return self.devices[device_id]
+        if blocker == BLOCK_OTHER_SHELLY:
+            raise OtherDeviceError(ANOTHER_SHELLY)
         if blocker:
             raise ShellyError(BLOCKER_TEXTS[blocker])
         return self.devices[device_id]
@@ -519,7 +528,7 @@ class DeviceSettings(Transfers):
             raise ValueError("Confirm that the new password is stored securely")
         if not isinstance(keep, bool) or (not keep and mode not in ("enable", "change")):
             raise ValueError("Invalid storage choice")
-        dev = self._settings_device(device_id)
+        dev = self._settings_device(device_id, local=mode == "forget")
         name = dev.get("name")
         if username is not None:
             validate_username(username)

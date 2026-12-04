@@ -591,6 +591,8 @@ export default {
   "Import backup": "Back-up importeren",
   "Import backups": "Back-ups importeren",
   "Import firmware": "Firmware importeren",
+  "Import in progress": "Import bezig",
+  "Import in progress – please try again in a moment": "Import bezig – probeer het zo meteen opnieuw",
   "Import only a store you exported yourself. The password proves that the file was not changed after the export – it does not prove who created it. A file from someone else can contain manipulated firmware.": "Importeer alleen een opslag die je zelf hebt geëxporteerd. Het wachtwoord bewijst dat het bestand na de export niet is gewijzigd – niet wie het heeft gemaakt. Een bestand van iemand anders kan gemanipuleerde firmware bevatten.",
   "Import only backups you exported yourself. The password proves that the file was not changed after the export – it does not prove who created it. A file from someone else can contain manipulated settings, scripts or webhooks.":
     "Importeer alleen back-ups die je zelf hebt geëxporteerd. Het wachtwoord bewijst dat het bestand na de export niet is gewijzigd – niet wie het heeft gemaakt. Een bestand van iemand anders kan gemanipuleerde instellingen, scripts of webhooks bevatten.",
@@ -1138,8 +1140,6 @@ export default {
   "Storage error: {error}": "Opslagfout: {error}",
   "Store": "Opslaan",
   "Store existing password": "Bestaand wachtwoord opslaan",
-  "Store import in progress": "Import van de firmwareopslag bezig",
-  "Store import in progress – please try again in a moment": "Import van de firmwareopslag bezig – probeer het zo meteen opnieuw",
   "Store in this app": "In deze app opslaan",
   "Store keys": "Sleutels opslaan",
   "Store keys of device backups": "Sleutels van apparaatback-ups opslaan",

@@ -26,7 +26,7 @@ from aiohttp.test_utils import TestServer
 from backup_store import BackupError
 from conftest import A, B, C
 from fake_shelly import NATIVE_KEY, FakeShelly, native_zip
-from helpers import make_manager, web_client
+from helpers import OtherShelly, make_manager, web_client
 from shelly import CertificateChangedError, ShellyError
 
 NEW = "2.2.0"  # first firmware with device backups the app uses
@@ -35,6 +35,7 @@ NEW = "2.2.0"  # first firmware with device backups the app uses
 # SHA-256 of the certificates an HTTPS test device presents (the second one: a changed certificate)
 CERT_ONE, CERT_TWO = bytes(range(32)), bytes(range(1, 33))
 HALL_HTTPS = "https://192.168.1.11:443"
+REAL_DEVICE_INFO = shelly.device_info  # the real one: the net fixture replaces it in every test
 
 
 class Shellys(dict):
@@ -581,6 +582,40 @@ async def test_restore_goes_only_to_the_chosen_device_not_to_another_one_at_its_
     assert mgr.restore_job["error"] == "Another device answers at the address – nothing was restored"
     assert other.restored == [] and not other.upload and not mgr.backups.of("AABBCC0000FF")
     assert mgr.events.entries[-1]["event"] == "restore_failed"
+
+
+async def test_restore_sends_no_credentials_to_another_device_that_leaves_out_its_firmware(net, shellys, monkeypatch):
+    """Another Gen2+ Shelly at the address of the device answers /shelly without app, ver and
+    fw_id (the device info would need Shelly.GetDeviceInfo, signed with the stored password)
+    and challenges in the realm of the stored password: over the real transport the previews
+    of an app backup and of a device backup and both restores stop at its /shelly answer –
+    the preview of the app backup names both MAC addresses, the one of the device backup
+    refuses the target, the restores fail – and no request carries credentials."""
+    mgr = await native_manager(net, shellys)
+    entry, keys = await make_native(mgr)
+    app = await mgr.backup_now(A, "alice")
+    mgr.credentials.store(A, mgr.credentials.candidate(2, "shelly-A", "secret-pw"))
+    info = {"id": "shelly-A", "mac": "AABBCC0000FF", "gen": 2, "model": "SNSW-001X16EU", "auth_en": True}
+    monkeypatch.setattr(shelly, "device_info", REAL_DEVICE_INFO)
+    async with aiohttp.ClientSession() as session, OtherShelly(info, realm="shelly-A") as other:
+        mgr.session = session
+        mgr.devices[A]["origin"] = other.origin
+        preview = await mgr.preview_restore(app["id"])
+        assert preview["other"]["device_mac"] == "AABBCC0000FF" and preview["other"]["backup_mac"] == "AABBCC00000A"
+        assert "parts" not in preview
+        preview = await mgr.preview_restore(entry["id"])
+        assert preview["refusal"] == manager_backups.TARGET_FOREIGN and "same_device" not in preview
+        with pytest.raises(ShellyError, match="Another device answers at the address of this device"):
+            await mgr.preview_restore(entry["id"], A)
+        for backup_id, options in ((app["id"], {}), (entry["id"], {"key": keys[0]["key"], "erase_acknowledged": True})):
+            mgr.clear_restore()
+            mgr.reserve_restore(backup_id, ["settings"] if not options else None, False if not options else None,
+                                "alice", **options)
+            await mgr.run_restore()
+            assert mgr.restore_job["error"] == manager_backups.OTHER_NOT_RESTORED
+            assert mgr.events.entries[-1]["event"] == "restore_failed"
+    assert other.requests and not other.signed and {path for _m, path, _h in other.requests} == {"/shelly"}
+    assert not mgr.backups.of("AABBCC0000FF")
 
 
 async def test_preview_names_a_refusal_of_the_own_device_with_the_choice(net, shellys):

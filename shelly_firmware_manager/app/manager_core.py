@@ -463,10 +463,11 @@ BLOCK_DOWNGRADE_GEN1 = "gen1"  # downgrades are offered for Gen2+ only
 BLOCK_DOWNGRADE_OFF = "off"  # the option "Allow downgrades" is off
 BLOCK_DOWNGRADE_FALLBACK = "store_fallback"  # a stored version is offered without the update server's answer
 BLOCK_REMOVED = "removed"  # removed from Home Assistant: no "Install at" (the plan would lapse at its time)
-BLOCK_STORE_IMPORT = "store_import"  # a store or backup import stores its files (text: "Store import in progress")
+BLOCK_STORE_IMPORT = "store_import"  # a store or backup import stores its files (text: "Import in progress")
 BLOCK_BACKUP_RUN = "backup_running"  # "Back up now" for several devices runs
 BLOCK_FIRST_START = "first_start"  # the first-start question (import a firmware store or backups?) is not answered
 BLOCK_CERTIFICATE = "certificate"  # certificate not trusted yet or changed, or HTTPS switched off (needs_review)
+BLOCK_OTHER_SHELLY = "other_shelly"  # the last check of the device found another Shelly at its address
 BLOCKER_TEXTS = {
     BLOCK_INSTALLING: "Installation in progress – please try again afterwards",
     BLOCK_CHECKING: "Device is being checked – please try again afterwards",
@@ -476,9 +477,10 @@ BLOCKER_TEXTS = {
     BLOCK_NOT_CHECKED: "Device has not been checked successfully yet",
     BLOCK_SCANNING: "Check in progress – please try again afterwards",
     BLOCK_REMOVED: "“Install at” is not possible: the device was removed from Home Assistant",
-    BLOCK_STORE_IMPORT: "Store import in progress – please try again in a moment",
+    BLOCK_STORE_IMPORT: "Import in progress – please try again in a moment",
     BLOCK_BACKUP_RUN: "A backup run is in progress – please wait",
     BLOCK_CERTIFICATE: "The certificate of the Shelly needs your review",
+    BLOCK_OTHER_SHELLY: ANOTHER_SHELLY,
 }
 
 PART_PREFIX = ".part-"  # temporary download files (see shelly_cloud._store)
@@ -1715,13 +1717,19 @@ class ManagerCore:
 
     def edit_blocker(self, device_id: str) -> str | None:
         """Why the settings of the device cannot be read or changed now (BLOCK_* code;
-        also restart, password and backup): device_busy, or the device was never
-        reached (no address or generation). None: possible."""
+        also restart, Wi-Fi signal, password, backup and default configuration): device_busy,
+        the device was never reached (no address or generation), or its last check found
+        another Shelly at its address (BLOCK_OTHER_SHELLY: no request goes there, so no stored
+        credentials either, until a check finds the device itself again). None: possible."""
         busy = self.device_busy(device_id)
         if busy:
             return busy
         dev = self.devices.get(device_id, {})
-        return None if dev.get("origin") and dev.get("gen") else BLOCK_NOT_CHECKED
+        if not (dev.get("origin") and dev.get("gen")):
+            return BLOCK_NOT_CHECKED
+        if dev.get("status") == STATUS_ERROR and dev.get("message") == ANOTHER_SHELLY:
+            return BLOCK_OTHER_SHELLY
+        return None
 
     def menu_blocker(self, device_id: str) -> str | None:
         """Why the device's own work (check, Reload Device Info, Offer update now, Remove

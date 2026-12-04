@@ -43,6 +43,9 @@ MAX_PAGE = 4 * 1024 * 1024  # the Gen1 page is ~1.2 MB (complete API reference)
 MAX_VERSIONS = 300
 MAX_ENTRIES = 300  # per version
 MAX_TEXT = 1000  # characters per entry
+# Open list items (<li>) the Gen2+ parser keeps apart: a deeper item adds its text to the
+# deepest kept one, so the text of nested lists is joined at most this often (linear time)
+MAX_LI_DEPTH = 8
 SECURITY_RE = re.compile(r"\b(security|vulnerab\w*|CVE-\d{4}-\d+)\b", re.IGNORECASE)
 HEADING_RE = re.compile(r"\[?v?(\d+\.\d+\.\d+(?:-[a-z]+\d*)?)\]?[\s-]*(\d{4}-\d{2}-\d{2})?")
 GEN1_ENTRY_RE = re.compile(r"^\*?\s*\[\s*([^\]]{1,80}?)\s*\]\s*(.*)$", re.DOTALL)
@@ -117,15 +120,19 @@ class _Gen2Parser(_PageParser):
         self.version: str | None = None  # current version or None (e.g. "Unreleased")
         self.category: str | None = None
         self.items: list[tuple[list[str], set[str]]] = []  # stack of open <li>: (text parts, models)
+        self.deep = 0  # open <li> below MAX_LI_DEPTH: their text belongs to the deepest kept item
 
     def start(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        """Track headings, list items and device links."""
+        """Track headings, list items (at most MAX_LI_DEPTH open ones) and device links."""
         if tag == "h1":
             self.active = True
         if not self.active:
             return
         if tag in ("h2", "h3"):
             self.capture, self.buffer = tag, []
+        elif tag == "li" and len(self.items) >= MAX_LI_DEPTH:
+            self.deep += 1
+            self.items[-1][0].append(" ")  # keeps the words of the deeper items apart
         elif tag == "li":
             self.items.append(([], set()))
         elif tag == "a" and self.items:
@@ -150,6 +157,8 @@ class _Gen2Parser(_PageParser):
             else:
                 self.category = text
             self.capture = None
+        elif tag == "li" and self.deep:
+            self.deep -= 1  # its text is already part of the deepest kept item
         elif tag == "li" and self.items:
             parts, models = self.items.pop()
             text = _clean("".join(parts))

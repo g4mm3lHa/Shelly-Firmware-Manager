@@ -95,7 +95,7 @@ async def test_app_wide_buttons_name_why_they_cannot_start(mgr):
     mgr._import_storing = True
     s = mgr.public_state()
     assert s["scan_blocker"] == s["run_blocker"] == manager_core.BLOCK_STORE_IMPORT and s["backup_blocker"] is None
-    with pytest.raises(shelly.ShellyError, match="Store import in progress"):
+    with pytest.raises(shelly.ShellyError, match="Import in progress"):
         mgr.reserve_check("all")
     mgr._import_storing = False
     mgr.progress = {"kind": "all", "total": 0, "done": 0, "errors": 0, "phase": "queued"}

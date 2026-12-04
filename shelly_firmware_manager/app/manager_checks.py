@@ -380,6 +380,9 @@ SCHEDULE_USER = "Schedule"
 CHECK_PARALLEL = 4
 # Poll interval of a scheduled check that waits for the checks after a failed default configuration
 RECHECK_POLL_S = 0.5
+# Longest time a check spends on the changelog pages (fetching both, 30 s each at most, and
+# parsing them); after it the check goes on without them, like after a failed page
+CHANGELOG_TIMEOUT_S = 120
 
 
 class Checks(Backups):
@@ -2064,7 +2067,8 @@ class Checks(Backups):
         devices has no changelog yet – once per check and generation, never with
         device data, and not again within an hour if the page does not list the
         version (see Changelogs.refresh). A stored changelog is never requested
-        again."""
+        again. The pages get CHANGELOG_TIMEOUT_S: a page not read by then is logged
+        like a failed one and the check goes on without it."""
         self._attach_changelogs()  # from the page fetched last: no request
         missing = set()
         for dev in devices:
@@ -2072,7 +2076,11 @@ class Checks(Backups):
             if meta is not None and "changelog" not in meta:
                 missing.add(1 if meta.get("gen") == 1 else 2)
         if missing:
-            await self.changelogs.refresh(self.session, missing, self.pins)
+            try:
+                async with asyncio.timeout(CHANGELOG_TIMEOUT_S):
+                    await self.changelogs.refresh(self.session, missing, self.pins)
+            except TimeoutError:
+                log.warning("Changelog not available: no page read within %d s", CHANGELOG_TIMEOUT_S)
             self._attach_changelogs()
 
     def _attach_changelogs(self) -> None:
