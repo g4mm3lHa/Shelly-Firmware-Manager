@@ -92,7 +92,7 @@ export async function api(path, body) {
 // Home Assistant Ingress refuses request bodies above 16 MiB: files are sent in parts
 // of at most this size (the server continues each part at the received size)
 const UPLOAD_PART = 8 * 1048576;
-/** Send a file as raw body in parts (firmware upload, store import – the only
+/** Send a file as raw body in parts (firmware upload, store and backup imports – the only
  *  non-JSON writes); onProgress(sentBytes, totalBytes) after every part. Returns the
  *  answer to the last part; errors throw with the server text. */
 export async function uploadFile(file, path = "api/firmware/upload", onProgress) {

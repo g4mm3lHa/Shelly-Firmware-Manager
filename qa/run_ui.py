@@ -15,8 +15,10 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 APP = ROOT / "shelly_firmware_manager" / "app"
+# 8808: the backups suite (it stores, deletes and restores backups) and the backup export/import
+# of store_transfer (it stores no backup: the file holds the stored ones)
 DEMOS = {8801: "idle", 8802: "busy", 8804: "missing", 8805: "features", 8806: "first", 8807: "public",
-         8808: "features"}  # 8808: used by the backups suite only (it stores, deletes and restores backups)
+         8808: "features"}
 
 
 def wait_for(port, timeout=30):

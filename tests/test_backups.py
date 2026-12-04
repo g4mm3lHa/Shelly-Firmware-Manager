@@ -1,17 +1,24 @@
 """Backups of device settings: the encrypted files (backup_store), reading, comparing
 and restoring on the device side (shelly_backup), the manager layer (manager_backups)
-with installation, schedules, download, import and store export, and the API.
+with installation, schedules, download, import, backup export and import (also of the
+combined store exports of earlier versions), and the API.
 
 No connection is opened: the Shellys are in-memory fakes (FakeShelly, FakeGen1)."""
 
 import asyncio
+import io
 import json
+import secrets
 import time
+import zipfile
 
 import backup_store
+import data_paths
+import helpers
 import manager_backups
 import manager_core
 import manager_installs
+import manager_transfer
 import pytest
 import shelly
 import shelly_backup
@@ -364,7 +371,8 @@ def test_password_copy_opens_with_the_password_only(tmp_path):
 # Files written by an earlier version of the app (format "SFMB1" of 3.11.0, format_version 1).
 # They must stay readable: a change of the construction, the header or the key derivation
 # fails here. FORMAT_KEY is the key of a stored file, FORMAT_PASSWORD the password of the
-# downloaded file and of the store export that carries it.
+# downloaded file and of the store export that carries it (a combined export without
+# "content", read by the backup import).
 FORMAT_KEY = bytes(range(32))
 
 FORMAT_PASSWORD = "ABCD-EFGH-JKMN-PQRS-TUVW"
@@ -436,7 +444,8 @@ EXPORT_FILE = bytes.fromhex(
 
 def test_files_of_earlier_versions_stay_readable(tmp_path):
     """A stored file opens with the key of the app, a downloaded file and a store export
-    with their password – byte for byte as an earlier version wrote them."""
+    with their password – byte for byte as an earlier version wrote them (the store export
+    through the backup import: it holds no firmware)."""
     assert backup_store.open_sealed(FORMAT_KEY, STORED_FILE, "wrong") == (FORMAT_META, FORMAT_DATA)
     header, _offset = backup_store.read_header(DOWNLOADED_FILE)
     salt = backup_store.password_salt(header)
@@ -445,13 +454,13 @@ def test_files_of_earlier_versions_stay_readable(tmp_path):
     assert meta == {**FORMAT_META, "kept": True, "exported": 1_800_000_100} and data == FORMAT_DATA
     path = tmp_path / "export.zip"
     path.write_bytes(EXPORT_FILE)
-    checked = store_transfer.read_export(path, FORMAT_PASSWORD)
-    assert checked["entries"] == [] and checked["key"] == key
-    assert [b["id"] for b in checked["backups"]] == [FORMAT_META["id"]]
+    checked = store_transfer.read_export(path, FORMAT_PASSWORD, store_transfer.CONTENT_BACKUPS)
+    assert checked["entries"] == [] and checked["key"] == key and checked["content"] is None
+    assert [b["id"] for b in checked["backups"]] == [FORMAT_META["id"]] and checked["skipped"] == 0
     content = store_transfer.read_backup(path, checked["prefix"], checked["backups"][0])
     assert content == DOWNLOADED_FILE
     with pytest.raises(store_transfer.TransferError, match="Wrong export password"):
-        store_transfer.read_export(path, "ABCD-EFGH-JKMN-PQRS-TUVX")
+        store_transfer.read_export(path, "ABCD-EFGH-JKMN-PQRS-TUVX", store_transfer.CONTENT_BACKUPS)
 
 
 # ---------------------------------------------------------------- Device side, Gen2+ (shelly_backup)
@@ -1191,38 +1200,444 @@ async def test_download_and_import_roundtrip(backed, net, shellys):
     assert device.config["switch:0"]["initial_state"] == "off"
 
 
-async def test_store_export_carries_the_backups(backed, net, shellys, tmp_path):
-    """The store export holds the backups encrypted with the key of the export
-    password; the import stores the ones that are missing (the "Kept" mark comes along)."""
+async def backup_export_bytes(mgr, user="alice"):
+    """Export every backup; returns (ZIP bytes, password, answer of the preparation)."""
+    prepared = await mgr.prepare_backup_store_export(user)
+    path, filename = await mgr.build_backup_store_export(prepared["token"], "3.15.0")
+    assert filename == prepared["filename"] and filename.startswith("shelly-backups-")
+    data = path.read_bytes()
+    path.unlink()
+    return data, prepared["password"], prepared
+
+
+async def stage_backups(mgr, data):
+    """Stage a backup export in one part (the route receives it in parts)."""
+    answer = await mgr.stage_backup_store_import_part(chunks(data), len(data), len(data), 0, None)
+    return answer["token"]
+
+
+def manifest_of(data):
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        return json.loads(archive.read("manifest.json")), set(archive.namelist())
+
+
+def combined_export(mgr, folder, password=FORMAT_PASSWORD):
+    """A store export as 3.11.0 up to 3.15.0-rc2 wrote it: the firmware and the backups in
+    one file, the manifest without "content" (sealed like those)."""
+    salt = secrets.token_bytes(backup_store.SALT_BYTES)
+    key = backup_store.derive_key(password, salt)
+    firmware, backups = folder / "fw.zip", folder / "bk.zip"
+    store_transfer.build_export(data_paths.FW_DIR, dict(mgr.firmware), key, salt, "3.14.2", firmware)
+    files, _ = mgr._export_backups([dict(e) for e in mgr.backups.entries], key, salt)
+    store_transfer.build_backup_export(files, key, salt, "3.14.2", backups)
+    out = io.BytesIO()
+    with zipfile.ZipFile(firmware) as fw, zipfile.ZipFile(backups) as bk, zipfile.ZipFile(out, "w") as dst:
+        body = {k: v for k, v in json.loads(fw.read("manifest.json")).items() if k not in ("seal", "content")}
+        body["backups"] = json.loads(bk.read("manifest.json"))["backups"]
+        dst.writestr("manifest.json", json.dumps({**body, "seal": store_transfer._seal(key, body)}))
+        for src in (fw, bk):
+            for name in src.namelist():
+                if name not in ("manifest.json", "SHA256SUMS.txt"):
+                    dst.writestr(name, src.read(name))
+    return out.getvalue()
+
+
+async def test_backup_export_carries_every_backup_and_nothing_else(backed, net, shellys, tmp_path):
+    """The backup export holds every backup (encrypted with the key of the export password,
+    marked "backups", no firmware); its import stores the ones that are missing, the "Kept"
+    mark comes along, the "Imported" mark is set. The store export holds no backup."""
     mgr = backed
     first = await mgr.backup_now(A, "alice")
     second = await mgr.backup_now(B, "alice")
     mgr.keep_backup(first["id"], True)
-    prepared = await mgr.prepare_export("alice")
-    assert prepared["backups"] == 2 and prepared["native_backups"] == 0  # app backups only: no section of keys
-    path, _name = await mgr.build_export(prepared["token"], "3.11.0")
-    raw = path.read_bytes()
-    assert b"Backups/AABBCC00000A/" in raw and b"auto-light" not in raw
-    assert mgr.events.entries[-1]["kind"] == "export" and mgr.events.entries[-1]["backups"] == 2
-    mgr.delete_backup(first["id"], True, "alice")
-    staged = await stage_import(mgr, chunks(raw), len(raw))
+    helpers.store(mgr, "Plus1", "1.3.0")
+    data, password, prepared = await backup_export_bytes(mgr)
+    assert prepared["backups"] == 2 and prepared["native_backups"] == 0 and prepared["size"] > 0
+    assert prepared["expires_in"] == manager_transfer.EXPORT_TTL_S and len(prepared["password"]) == 24
+    manifest, names = manifest_of(data)
+    assert manifest["content"] == "backups" and manifest["entries"] == [] and len(manifest["backups"]) == 2
+    assert all(n.startswith("Backups/") for n in names - {"manifest.json", "SHA256SUMS.txt"})
+    assert b"auto-light" not in data and password.encode() not in data
+    event = backup_events(mgr, "store_exported")[-1]
+    assert event["backups"] == 2 and event["native_backups"] == 0 and event["damaged"] == 0 and event["user"] == "alice"
+
+    store_prepared = await mgr.prepare_export("alice")
+    assert "backups" not in store_prepared and "native_backups" not in store_prepared
+    path, _name = await mgr.build_export(store_prepared["token"], "3.15.0")
+    firmware, names = manifest_of(path.read_bytes())
     path.unlink()
-    summary = await mgr.check_import(staged["token"], prepared["password"])
-    assert summary["backups"] == 2 and summary["backups_new"] == 1
-    counts = await mgr.confirm_import(staged["token"], "bob")
-    assert counts["backups"] == 1 and mgr.events.entries[-1]["backups"] == 1
+    assert firmware["content"] == "firmware" and "backups" not in firmware
+    assert not any(n.startswith("Backups/") for n in names)
+
+    mgr.delete_backup(first["id"], True, "alice")
+    token = await stage_backups(mgr, data)
+    summary = await mgr.check_backup_store_import(token, password.lower())
+    assert summary == {"exported": manifest["exported"], "backups": 2, "backups_new": 1, "files_skipped": 0}
+    with pytest.raises(ValueError, match="Confirmation incomplete"):
+        await mgr.confirm_backup_store_import(token, "bob", False)
+    counts = await mgr.confirm_backup_store_import(token, "bob", True)
+    assert counts == {"backups": 1, "same": 1, "damaged": 0, "files_skipped": 0}
+    assert backup_events(mgr, "store_imported")[-1]["backups"] == 1
     restored = mgr.backups.get(first["id"])
     assert restored["kept"] and restored["imported"] and restored["at"] == first["at"]
     assert not mgr.backups.get(second["id"])["imported"]
     assert mgr.backups.load(first["id"])[1]["scripts"][0]["code"] == SCRIPT
-    checked = store_transfer.read_export
+    assert not any(p.name.startswith(manager_transfer.BACKUP_IMPORT_PREFIX) for p in data_paths.FW_DIR.iterdir())
+    with pytest.raises(ShellyError, match="No pending import"):
+        await mgr.confirm_backup_store_import(token, "bob", True)
+    target = tmp_path / "x.zip"
+    target.write_bytes(data.replace(b"Backups/AABBCC00000A/", b"Backups/AABBCC00000X/"))
     with pytest.raises(store_transfer.TransferError):
-        target = tmp_path / "x.zip"
-        target.write_bytes(raw.replace(b"Backups/AABBCC00000A/", b"Backups/AABBCC00000X/"))
-        checked(target, store_transfer.normalize_password(prepared["password"]))
+        store_transfer.read_export(target, store_transfer.normalize_password(password), "backups")
+
+
+async def test_combined_export_of_earlier_versions_goes_through_both_imports(backed, net, shellys, tmp_path):
+    """A store export of 3.11.0 up to 3.15.0-rc2 (firmware and backups in one file): the
+    store import takes the firmware and names the backups it leaves out, the backup import
+    takes the backups and names the firmware it leaves out – neither stores the other part."""
+    mgr = backed
+    backup = await mgr.backup_now(A, "alice")
+    name, _sha = helpers.store(mgr, "Plus1", "1.3.0")
+    data = combined_export(mgr, tmp_path)
+    assert "content" not in manifest_of(data)[0]
+    mgr.delete_backup(backup["id"], True, "alice")
+    files = len(mgr.firmware)  # with the files the check downloaded
+    for stored in list(mgr.firmware):
+        (data_paths.FW_DIR / stored).unlink()
+    mgr.firmware.clear()
+
+    token = await stage_backups(mgr, data)
+    summary = await mgr.check_backup_store_import(token, FORMAT_PASSWORD)
+    assert summary["backups"] == 1 and summary["backups_new"] == 1 and summary["files_skipped"] == files
+    counts = await mgr.confirm_backup_store_import(token, "bob")
+    assert counts["backups"] == 1 and counts["files_skipped"] == files
+    assert mgr.backups.get(backup["id"])["imported"] and not mgr.firmware
+
+    mgr.delete_backup(backup["id"], True, "bob")
+    token = (await stage_import(mgr, chunks(data), len(data)))["token"]
+    summary = await mgr.check_import(token, FORMAT_PASSWORD)
+    assert len(summary["new"]) == files and summary["backups_skipped"] == 1
+    counts = await mgr.confirm_import(token, "bob")
+    assert counts["stored"] == files and counts["backups_skipped"] == 1
+    assert name in mgr.firmware and mgr.backups.get(backup["id"]) is None
+
+
+async def test_backup_import_leaves_the_firmware_of_a_combined_file_unread(backed, net, shellys, tmp_path, monkeypatch):
+    """The firmware of a combined file is neither hashed nor read by the backup import: a
+    changed firmware file does not matter, a changed backup does."""
+    mgr = backed
+    await mgr.backup_now(A, "alice")
+    helpers.store(mgr, "Plus1", "1.3.0")
+    path = tmp_path / "old.zip"
+    path.write_bytes(combined_export(mgr, tmp_path))
+    read = []
+    real = store_transfer._check_member
+
+    def check_member(archive, name, entry):
+        read.append(name)
+        real(archive, name, entry)
+
+    monkeypatch.setattr(store_transfer, "_check_member", check_member)
+    checked = store_transfer.read_export(path, FORMAT_PASSWORD, store_transfer.CONTENT_BACKUPS)
+    assert checked["entries"] == [] and checked["skipped"] == len(mgr.firmware) and len(checked["backups"]) == 1
+    assert read and all(n.startswith("Backups/") for n in read)
+
+
+async def test_each_import_refuses_the_other_kind_of_file(backed, net, shellys, tmp_path):
+    """A backup export in the store import, a firmware export in the backup import, and a
+    file whose own part is empty: refused with a clear message, nothing stored. A content
+    this version does not know is refused too."""
+    mgr = backed
+    await mgr.backup_now(A, "alice")
+    helpers.store(mgr, "Plus1", "1.3.0")
+    backups, backup_password, _ = await backup_export_bytes(mgr)
+    prepared = await mgr.prepare_export("alice")
+    path, _name = await mgr.build_export(prepared["token"], "3.15.0")
+    firmware = path.read_bytes()
+    path.unlink()
+    count, events = len(mgr.backups.entries), len(mgr.events.entries)
+
+    token = (await stage_import(mgr, chunks(backups), len(backups)))["token"]
+    with pytest.raises(store_transfer.TransferError, match="backups only – import it with “Import backups”"):
+        await mgr.check_import(token, backup_password)
+    with pytest.raises(ShellyError, match="not been checked"):
+        await mgr.confirm_import(token)
+    token = await stage_backups(mgr, firmware)
+    with pytest.raises(store_transfer.TransferError, match="firmware store only – import it with “Import store”"):
+        await mgr.check_backup_store_import(token, prepared["password"])
+    with pytest.raises(ShellyError, match="not been checked"):
+        await mgr.confirm_backup_store_import(token, "bob")
+    assert len(mgr.backups.entries) == count and len(mgr.events.entries) == events
+
+    old = tmp_path / "old.zip"  # 3.11.0: an empty firmware store with one backup
+    old.write_bytes(EXPORT_FILE)
+    with pytest.raises(store_transfer.TransferError, match="backups only – import it with “Import backups”"):
+        store_transfer.read_export(old, FORMAT_PASSWORD, store_transfer.CONTENT_FIRMWARE)
+    mgr.backups.entries.clear()
+    no_backups = combined_export(mgr, tmp_path)
+    old.write_bytes(no_backups)
+    with pytest.raises(store_transfer.TransferError, match="firmware store only – import it with “Import store”"):
+        store_transfer.read_export(old, FORMAT_PASSWORD, store_transfer.CONTENT_BACKUPS)
+    firmware = dict(mgr.firmware)
+    mgr.firmware.clear()
+    old.write_bytes(combined_export(mgr, tmp_path))  # neither part: nothing to point to
+    with pytest.raises(store_transfer.TransferError, match="holds no backups – nothing to import"):
+        store_transfer.read_export(old, FORMAT_PASSWORD, store_transfer.CONTENT_BACKUPS)
+    with pytest.raises(store_transfer.TransferError, match="holds no firmware – nothing to import"):
+        store_transfer.read_export(old, FORMAT_PASSWORD, store_transfer.CONTENT_FIRMWARE)
+    mgr.firmware.update(firmware)
+
+    def resealed(data, password, **changes):
+        manifest, _names = manifest_of(data)
+        body = {k: v for k, v in {**manifest, **changes}.items() if k != "seal"}
+        key = backup_store.derive_key(store_transfer.normalize_password(password), bytes.fromhex(body["kdf"]["salt"]))
+        out = io.BytesIO()
+        with zipfile.ZipFile(io.BytesIO(data)) as src, zipfile.ZipFile(out, "w") as dst:
+            for name in src.namelist():
+                content = src.read(name)
+                if name == "manifest.json":
+                    content = json.dumps({**body, "seal": store_transfer._seal(key, body)}).encode()
+                dst.writestr(name, content)
+        return out.getvalue()
+
+    old.write_bytes(resealed(backups, backup_password, content="settings"))
+    for part in store_transfer.CONTENTS[1:]:
+        with pytest.raises(store_transfer.TransferError, match="not supported"):
+            store_transfer.read_export(old, store_transfer.normalize_password(backup_password), part)
+
+
+async def test_backup_import_follows_the_rules_of_the_store_import(backed, net, shellys, monkeypatch):
+    """Refused during a check, one import at a time (shared with the store import), no
+    check starts while it stores, the slots of both imports are separate; a confirmed
+    backup import answers the first-start question unless the welcome dialog keeps it."""
+    mgr = backed
+    first = await mgr.backup_now(A, "alice")
+    data, password, _ = await backup_export_bytes(mgr)
+    mgr.delete_backup(first["id"], True, "alice")
+    helpers.store(mgr, "Plus1", "1.3.0")
+    store_prepared = await mgr.prepare_export("alice")
+    path, _name = await mgr.build_export(store_prepared["token"], "3.15.0")
+    firmware = path.read_bytes()
+    path.unlink()
+    store_token = (await stage_import(mgr, chunks(firmware), len(firmware)))["token"]
+
+    token = await stage_backups(mgr, data)
+    assert mgr._import.get(store_token) is not None  # a backup import never drops a staged store import
+    await mgr.check_backup_store_import(token, password)
+    assert (await mgr.check_import(store_token, store_prepared["password"]))["files"] == len(mgr.firmware)
+    monkeypatch.setattr(type(mgr), "checking", property(lambda self: getattr(self, "busy_for_test", False)))
+    mgr.busy_for_test = True
+    with pytest.raises(ShellyError, match="during a check"):
+        await mgr.confirm_backup_store_import(token, "bob")
+    mgr.busy_for_test = False
+    async with mgr._import_lock:
+        with pytest.raises(ShellyError, match="Another import"):
+            await mgr.confirm_backup_store_import(token, "bob")
+        with pytest.raises(ShellyError, match="Another import"):
+            await mgr.stage_backup_store_import_part(chunks(data), len(data), len(data), 0, None)
+        with pytest.raises(ShellyError, match="Another import"):
+            await mgr.check_backup_store_import(token, password)
+
+    storing = []
+    real = type(mgr)._import_backups
+
+    async def watched(self, staged):
+        storing.append(self._import_storing)  # blocks checks and schedule runs (reserve_check, run_blocker)
+        return await real(self, staged)
+
+    monkeypatch.setattr(type(mgr), "_import_backups", watched)
+    mgr.first_start_open = True
+    mgr.schedule_changed.clear()
+    counts = await mgr.confirm_backup_store_import(token, "bob", True, keep_first_start=True)
+    assert counts["backups"] == 1 and storing == [True] and mgr._import_storing is False
+    assert mgr.first_start_open and not mgr.schedule_changed.is_set()
+    await mgr.confirm_import(store_token, "bob")
+    assert not mgr.first_start_open and mgr.schedule_changed.is_set()  # the second import answers it
+    assert not [e for e in mgr.events.list() if e["kind"] == "setup"]
+
+    mgr.delete_backup(first["id"], True, "alice")
+    mgr.first_start_open = True
+    token = await stage_backups(mgr, data)
+    await mgr.check_backup_store_import(token, password)
+    mgr.cancel_backup_store_import("0" * 32)  # a wrong token drops nothing
+    await mgr.confirm_backup_store_import(token, "bob")
+    assert not mgr.first_start_open
+    token = await stage_backups(mgr, data)
+    mgr.cancel_backup_store_import(token)
+    with pytest.raises(ShellyError, match="No pending import"):
+        await mgr.check_backup_store_import(token, password)
+
+
+async def test_backup_export_and_import_limits(backed, net, shellys, monkeypatch):
+    """No backups: nothing to export; free disk space; single-use, expiring token; the
+    import arrives in parts within import_max_mb (an old combined file can be large) and
+    is refused above it, as no ZIP or without free disk space."""
+    mgr = backed
+    with pytest.raises(ShellyError, match="No backups stored"):
+        await mgr.prepare_backup_store_export()
+    await mgr.backup_now(A, "alice")
+    await mgr.backup_now(B, "alice")
+    prepared = await mgr.prepare_backup_store_export()
+    with pytest.raises(ShellyError, match="expired"):
+        await mgr.build_backup_store_export("0" * 32, "3.15.0")
+    path, _name = await mgr.build_backup_store_export(prepared["token"], "3.15.0")
+    data = path.read_bytes()
+    path.unlink()
+    with pytest.raises(ShellyError, match="expired"):
+        await mgr.build_backup_store_export(prepared["token"], "3.15.0")
+    monkeypatch.setattr(manager_transfer, "EXPORT_TTL_S", 0)
+    prepared = await mgr.prepare_backup_store_export()
+    with pytest.raises(ShellyError, match="expired"):
+        await mgr.build_backup_store_export(prepared["token"], "3.15.0")
+
+    monkeypatch.setattr(manager_transfer, "PART_MAX", 1024)
+    answers, transfer = [], None
+    for offset in range(0, len(data), 1024):
+        part = data[offset : offset + 1024]
+        answer = await mgr.stage_backup_store_import_part(chunks(part), len(part), len(data), offset, transfer)
+        transfer = answer.get("transfer")
+        answers.append(answer)
+    assert len(answers) > 2 and answers[0]["received"] == 1024 and "token" in answers[-1]
+    assert not mgr._receiving
+    with pytest.raises(ShellyError, match="interrupted"):
+        await mgr.stage_backup_store_import_part(chunks(data[1024:2048]), 1024, len(data), 1024, "0" * 32)
+    with pytest.raises(ValueError, match="Invalid part"):
+        await mgr.stage_backup_store_import_part(chunks(b"x" * 1025), 1025, len(data), 0, None)
+    mgr.import_max = 1000
+    with pytest.raises(ValueError, match="maximum import size"):
+        await mgr.stage_backup_store_import_part(chunks(b"x" * 1001), 1001, 1001, 0, None)
+    with pytest.raises(ValueError, match="no ZIP"):
+        await mgr.stage_backup_store_import_part(chunks(b"x" * 500), 500, 500, 0, None)
+    with pytest.raises(ValueError, match="Empty"):
+        await mgr.stage_backup_store_import_part(chunks(b""), 0, 0, 0, None)
+    monkeypatch.setattr(type(mgr), "_free_space", lambda _self: 0)
+    with pytest.raises(ShellyError, match="free disk space"):
+        await mgr.stage_backup_store_import_part(chunks(b"x" * 500), 500, 500, 0, None)
+    with pytest.raises(ShellyError, match="free disk space"):
+        await mgr.prepare_backup_store_export()
+    assert not any(p.name.startswith(manager_transfer.BACKUP_IMPORT_PREFIX) for p in data_paths.FW_DIR.iterdir())
+
+
+async def test_unreadable_backup_is_left_out_of_the_export(backed, net, shellys, monkeypatch):
+    """A stored backup that cannot be read is left out of the backup export (warning); the
+    log entry counts only the device backups the file holds."""
+    mgr = backed
+    first = await mgr.backup_now(A, "alice")
+    await mgr.backup_now(B, "alice")
+    for entry in mgr.backups.entries:  # both counted as device backups
+        entry["kind"] = backup_store.KIND_NATIVE
+    real = mgr.backups.sealed_copy
+
+    def sealed_copy(entry, key, salt):
+        if entry["id"] == first["id"]:
+            raise BackupError("damaged")
+        return real(entry, key, salt)
+
+    monkeypatch.setattr(mgr.backups, "sealed_copy", sealed_copy)
+    data, _password, _ = await backup_export_bytes(mgr)
+    assert len(manifest_of(data)[0]["backups"]) == 1
+    event = backup_events(mgr, "store_exported")[-1]
+    assert event["damaged"] == 1 and event["backups"] == 1 and event["severity"] == "warning"
+    assert event["native_backups"] == 1
+
+
+async def test_backup_import_counts_files_that_cannot_be_written(backed, net, shellys, monkeypatch):
+    """A backup whose file cannot be written at the import is counted as damaged (warning),
+    never as already stored."""
+    mgr = backed
+    first = await mgr.backup_now(A, "alice")
+    second = await mgr.backup_now(B, "alice")
+    data, password, _ = await backup_export_bytes(mgr)
+    mgr.delete_backup(first["id"], True, "alice")
+    mgr.delete_backup(second["id"], True, "alice")
+    real = mgr.backups._store_file
+
+    def store_file(meta, data, kept, imported):
+        if meta["id"] == first["id"]:
+            raise BackupError("The backup could not be written: disk full")
+        return real(meta, data, kept, imported)
+
+    monkeypatch.setattr(mgr.backups, "_store_file", store_file)
+    token = await stage_backups(mgr, data)
+    await mgr.check_backup_store_import(token, password)
+    counts = await mgr.confirm_backup_store_import(token, "bob")
+    assert counts == {"backups": 1, "same": 0, "damaged": 1, "files_skipped": 0}
+    assert [e["id"] for e in mgr.backups.entries] == [second["id"]]
+    assert backup_events(mgr, "store_imported")[-1]["severity"] == "warning"
 
 
 # ---------------------------------------------------------------- API
+
+
+async def test_http_backup_store_export_and_import(backed, net, shellys):
+    """Backup export (password once, single-use download with the security headers) and
+    import in parts – CSRF on every write and every part, binary parts only, the size
+    limits of import_max_mb and PART_MAX, acknowledged; the password and the settings
+    never appear in the state or the log."""
+    mgr = backed
+    await mgr.backup_now(A, "alice")
+    c = await web_client(mgr)
+    hdr = {"X-CSRF-Token": c.csrf}
+    binary = {**hdr, "Content-Type": "application/octet-stream"}
+    try:
+        assert (await c.post("/api/backups/store/export", json={})).status == 403
+        r = await c.post("/api/backups/store/export", json={}, headers=hdr)
+        prepared = await r.json()
+        assert r.status == 200 and prepared["backups"] == 1 and len(prepared["password"]) == 24
+        assert set(prepared) == {"token", "password", "backups", "native_backups", "size", "filename", "expires_in"}
+        assert (await c.get("/api/backups/store/export/zz")).status == 404
+        r = await c.get(f"/api/backups/store/export/{prepared['token']}")
+        data = await r.read()
+        assert r.status == 200 and r.headers["Content-Type"] == "application/zip"
+        assert prepared["filename"] in r.headers["Content-Disposition"] and "default-src 'none'" in r.headers[
+            "Content-Security-Policy"]
+        assert (await c.get(f"/api/backups/store/export/{prepared['token']}")).status == 409  # single use
+        mgr.delete_backup(mgr.backups.entries[0]["id"], True, "alice")
+
+        r = await c.post("/api/backups/store/import", data=data, headers={**binary, "X-CSRF-Token": "x"})
+        assert r.status == 403
+        r = await c.post("/api/backups/store/import", json={}, headers=hdr)
+        assert r.status == 415
+        half = len(data) // 2
+        first = {**binary, "X-Upload-Total": str(len(data)), "X-Upload-Offset": "0"}
+        r = await c.post("/api/backups/store/import", data=data[:half], headers=first)
+        transfer = (await r.json())["transfer"]
+        second = {**first, "X-Upload-Offset": str(half), "X-Upload-Transfer": transfer, "X-CSRF-Token": "x"}
+        assert (await c.post("/api/backups/store/import", data=data[half:], headers=second)).status == 403
+        second["X-CSRF-Token"] = c.csrf
+        r = await c.post("/api/backups/store/import", data=data[half:], headers=second)
+        assert r.status == 200, await r.text()
+        token = (await r.json())["token"]
+        r = await c.post("/api/backups/store/import/check", json={"token": token, "password": "wrong"}, headers=hdr)
+        assert r.status == 400 and "password" in await r.text()
+        r = await c.post(
+            "/api/backups/store/import/check", json={"token": token, "password": prepared["password"]}, headers=hdr
+        )
+        assert r.status == 200 and (await r.json())["backups_new"] == 1
+        r = await c.post("/api/backups/store/import/confirm", json={"token": token}, headers=hdr)
+        assert r.status == 400  # without "I created this export myself or I trust its source"
+        mgr.first_start_open = True  # welcome dialog: the question stays open for the other import
+        r = await c.post("/api/backups/store/import/confirm", json={"token": token, "acknowledged": True,
+                                                                    "keep_first_start": True}, headers=hdr)
+        assert r.status == 200 and (await r.json())["backups"] == 1 and mgr.first_start_open
+        assert (await c.post("/api/first-start/skip", json={}, headers=hdr)).status == 200
+        assert not mgr.first_start_open and not [e for e in mgr.events.list() if e["kind"] == "setup"]
+        blobs = json.dumps(mgr.public_state()) + json.dumps(mgr.events.list())
+        assert prepared["password"] not in blobs and "auto-light" not in blobs
+        r = await c.post("/api/backups/store/import/cancel", json={"token": token}, headers=hdr)
+        assert r.status == 200
+
+        mgr.import_max = 1000
+        big = {**binary, "X-Upload-Total": "1001"}
+        assert (await c.post("/api/backups/store/import", data=b"x" * 10, headers=big)).status == 413
+        mgr.import_max = 100 * 1024 * 1024
+        large = b"x" * (manager_transfer.PART_MAX + 1)
+        assert (await c.post("/api/backups/store/import", data=large, headers=binary)).status == 413
+        mgr.backups.entries.clear()
+        assert (await c.post("/api/backups/store/export", json={}, headers=hdr)).status == 409  # no backups
+    finally:
+        await c.close()
+
 
 
 async def test_http_backups(backed, net, shellys):

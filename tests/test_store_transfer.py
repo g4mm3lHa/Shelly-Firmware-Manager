@@ -15,7 +15,7 @@ import manager_core
 import manager_transfer
 import pytest
 import store_transfer
-from conftest import A
+from conftest import OPTIONS, A
 from helpers import chunks, stage_import, store
 from shelly import ShellyError
 from store_transfer import TransferError
@@ -165,7 +165,7 @@ async def test_same_and_conflicting_files(mgr, net):
     ]
     assert [e["version"] for e in summary["conflict"]] == ["1.4.0"]
     counts = await mgr.confirm_import(token)
-    assert counts == {"stored": 0, "updated": 1, "same": 1, "conflicts": 1, "backups": 0}
+    assert counts == {"stored": 0, "updated": 1, "same": 1, "conflicts": 1, "backups_skipped": 0}
     assert mgr.firmware[keep]["source"] == manager_core.SOURCE_UPLOAD and mgr.firmware[keep]["sha_checked"] is True
     assert mgr.firmware[keep]["changelog"]["entries"][0]["text"] == "Fix"
     assert other not in mgr.firmware and conflict in mgr.firmware  # stored file kept
@@ -382,6 +382,33 @@ async def test_first_start_question(mgr, net):
     await mgr.check_import(token, password)
     await mgr.confirm_import(token)
     assert not mgr.first_start_open and mgr.schedule_changed.is_set()
+
+
+async def test_welcome_dialog_keeps_the_question_open_for_the_other_import(mgr, net):
+    """An import of the welcome dialog ("keep_first_start") leaves the question open, so
+    no check starts before the other import; closing the dialog answers it without a
+    "skipped" entry. Without an import the same call is a Skip."""
+    store(mgr, "Plus1", "1.3.0")
+    data, password = await export_bytes(mgr)
+    forget_store(mgr)
+    mgr.first_start_open = True
+    mgr.schedule_changed.clear()
+    token = await stage(mgr, data)
+    await mgr.check_import(token, password)
+    assert (await mgr.confirm_import(token, "tester", True, keep_first_start=True))["stored"] == 1
+    assert mgr.first_start_open and not mgr.schedule_changed.is_set() and mgr.first_start_imported
+    with pytest.raises(ShellyError, match="first-start question"):
+        mgr.reserve_check("all")
+    restarted = type(mgr)(dict(OPTIONS), session=None, token="t")  # a restart before the dialog is closed
+    assert restarted.first_start_open and restarted.first_start_imported
+    restarted.skip_first_start("tester")
+    assert not [e for e in restarted.events.list() if e["kind"] == "setup"]
+    mgr.skip_first_start("tester")
+    assert not mgr.first_start_open and mgr.schedule_changed.is_set() and not mgr.first_start_imported
+    assert not [e for e in mgr.events.list() if e["kind"] == "setup"]
+    mgr.first_start_open = True
+    mgr.skip_first_start("tester")
+    assert [e["action"] for e in mgr.events.list() if e["kind"] == "setup"] == ["skipped"]
 
 
 def test_password_format_and_normalization():

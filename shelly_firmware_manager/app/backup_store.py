@@ -3,7 +3,7 @@
 One file per backup, `<id>.sfmb`, plus `index.json` (what the UI lists) and `key` (the
 key of this app, 32 random bytes, created at the first start; file mode 0600). A backup
 belongs to a device by its MAC address, so it survives a new device ID in Home
-Assistant and moves with a store export.
+Assistant and moves with a backup export.
 
 An existing key file is never overwritten: one of the wrong size is renamed to
 `key.damaged-<time>` before a new key is created, and one that cannot be read leaves the
@@ -35,7 +35,7 @@ would derive one named key per purpose.
 A file is only decrypted after its tag was verified; the unpacked size is limited.
 The index holds no settings, only what the lists show; a lost or damaged index is
 built again from the files. Backups that come from outside (import of a file or of a
-store export) get their digest computed from their content (see clean_imported).
+backup export) get their digest computed from their content (see clean_imported).
 
 No device or network access here (see shelly_backup and manager_backups). Scrypt blocks
 for a moment: callers derive password keys in a worker thread.
@@ -103,7 +103,7 @@ MAC_RE = re.compile(r"^[0-9A-F]{12}$")  # MAC address as a backup names its devi
 # schedule, or before another backup was restored
 REASONS = ("manual", "update", "downgrade", "schedule", "restore")
 
-# scrypt cost of a password key (backup files and store exports); only exactly these values are accepted
+# scrypt cost of a password key (backup files, store and backup exports); only exactly these values are accepted
 SCRYPT = {"n": 2**15, "r": 8, "p": 1}
 
 SCRYPT_MAXMEM = 64 * 1024 * 1024  # bytes; memory limit of the key derivation
@@ -139,8 +139,8 @@ def normalize_mac(value: object) -> str | None:
 
 
 def derive_key(password: str, salt: bytes) -> bytes:
-    """Key of a password (downloaded or exported backup, store export): scrypt with the
-    fixed cost SCRYPT (about 0.1 s)."""
+    """Key of a password (downloaded or exported backup, store or backup export): scrypt
+    with the fixed cost SCRYPT (about 0.1 s)."""
     return hashlib.scrypt(password.encode(), salt=salt, maxmem=SCRYPT_MAXMEM, dklen=KEY_BYTES, **SCRYPT)
 
 
@@ -312,7 +312,7 @@ def clean_meta(meta: dict[str, Any]) -> dict[str, Any]:
 
 
 def clean_imported(meta: dict[str, Any], data: dict[str, Any]) -> dict[str, Any]:
-    """clean_meta for a backup from outside (an imported file or store export): the
+    """clean_meta for a backup from outside (an imported file or backup export): the
     digest is computed from the content, never taken from the file (a wrong one would
     let a schedule take changed settings for unchanged), and a time more than
     MAX_AHEAD_S after now is refused (it would stay the newest backup for good)."""
@@ -601,7 +601,7 @@ class BackupStore:
         return entry
 
     def write_many(self, items: Sequence[tuple[dict[str, Any], dict[str, Any], bool]]) -> list[dict[str, Any]]:
-        """First half of storing many backups at once (store import): encrypt and write
+        """First half of storing many backups at once (backup import): encrypt and write
         the file of each (meta, data, kept), marked as imported. Blocking, for a worker
         thread: the list is neither read nor changed here. A file that cannot be
         written is skipped (logged). Returns the entries for list_many."""
@@ -675,10 +675,10 @@ class BackupStore:
 
     def sealed_copy(self, entry: dict[str, Any], key: bytes, salt: bytes) -> bytes:
         """A stored backup (its index entry, or a copy of it) as file content sealed with
-        a password key (download and store export); the key of this app is not part of
+        a password key (download and backup export); the key of this app is not part of
         it. The list is not read here: safe in a worker thread."""
         meta, data = self._open(entry["id"])
-        # "kept" travels with the file (a store import takes it over); "imported" is set by the importing app
+        # "kept" travels with the file (a backup import takes it over); "imported" is set by the importing app
         clean = {**clean_meta({**meta, "id": entry["id"]}), "exported": int(time.time()), "kept": entry["kept"] is True}
         return seal(key, clean, data, password_header(salt))
 

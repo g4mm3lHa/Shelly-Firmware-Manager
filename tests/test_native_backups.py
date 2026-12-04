@@ -379,8 +379,8 @@ async def test_stored_keys_show_key_and_switching_the_option_off(net, shellys):
         mgr.show_backup_key(bid, "alice")
 
 
-async def test_stored_keys_of_the_store_export(net, shellys):
-    """"Show stored keys" of the store export: every stored key of a device backup in the
+async def test_stored_keys_of_the_backup_export(net, shellys):
+    """"Show stored keys" of the backup export: every stored key of a device backup in the
     store by device name, newest first, logged with the count only; app backups, keys of
     deleted backups and keys while the option is off are never listed."""
     mgr = await native_manager(net, shellys, backup_keys_store=True)
@@ -398,8 +398,11 @@ async def test_stored_keys_of_the_store_export(net, shellys):
     shown = mgr.events.entries[-1]
     assert shown["event"] == "keys_shown" and shown["count"] == 3 and NATIVE_KEY not in json.dumps(mgr.events.entries)
     await mgr.backup_now(C, "alice")  # app backups (also the fallback of C) are no device backups
-    prepared = await mgr.prepare_export("alice")
+    prepared = await mgr.prepare_backup_store_export("alice")
     assert prepared["native_backups"] == 3 and prepared["backups"] == 5
+    path, _name = await mgr.build_backup_store_export(prepared["token"], "3.15.0")
+    assert NATIVE_KEY.encode() not in path.read_bytes()  # a key never travels with the export
+    path.unlink()
     mgr.delete_backup(hall["id"], True, "alice")
     assert [k["id"] for k in mgr.stored_backup_keys("alice")] == kitchen
     await mgr.save_options({"backup_keys_store": False}, "alice")

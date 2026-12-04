@@ -437,9 +437,9 @@ BLOCK_DOWNGRADE_GEN1 = "gen1"  # downgrades are offered for Gen2+ only
 BLOCK_DOWNGRADE_OFF = "off"  # the option "Allow downgrades" is off
 BLOCK_DOWNGRADE_FALLBACK = "store_fallback"  # a stored version is offered without the update server's answer
 BLOCK_REMOVED = "removed"  # removed from Home Assistant: no "Install at" (the plan would lapse at its time)
-BLOCK_STORE_IMPORT = "store_import"  # a store import writes its files to the firmware store
+BLOCK_STORE_IMPORT = "store_import"  # a store or backup import stores its files (text: "Store import in progress")
 BLOCK_BACKUP_RUN = "backup_running"  # "Back up now" for several devices runs
-BLOCK_FIRST_START = "first_start"  # the first-start question (import a firmware store?) is not answered
+BLOCK_FIRST_START = "first_start"  # the first-start question (import a firmware store or backups?) is not answered
 BLOCK_CERTIFICATE = "certificate"  # certificate not trusted yet or changed, or HTTPS switched off (needs_review)
 BLOCKER_TEXTS = {
     BLOCK_INSTALLING: "Installation in progress – please try again afterwards",
@@ -488,7 +488,7 @@ DOWNLOAD_BASE_MESSAGES = {
 }
 
 # No check before the first-start question is answered (fresh installation)
-FIRST_START_BLOCK = "Not before the first-start question is answered: import a firmware store or skip it"
+FIRST_START_BLOCK = "Not before the first-start question is answered: import a firmware store or backups, or skip it"
 
 
 def severity_of(err: BaseException) -> str:
@@ -748,7 +748,7 @@ class ManagerCore:
         self.beta_firmware = options.get("beta_firmware") is True
         # Host name column: look up host names at every check (off: no lookup, no column)
         self.resolve_host_names = options["resolve_host_names"] is True
-        self.import_max = int(options["import_max_mb"]) * 1024 * 1024  # bytes; largest store import
+        self.import_max = int(options["import_max_mb"]) * 1024 * 1024  # bytes; largest store or backup import
         # Gen2+: also store the version a device runs while Shelly still offers it (way back)
         self.keep_installed = options["keep_installed"] is True
         # A new version is offered only once it is this many days old (build date); 0 = at once
@@ -877,15 +877,22 @@ class ManagerCore:
         self._upload_lock = asyncio.Lock()  # one upload transfer at a time
         self._export = Pending()  # prepared store export (see prepare_export)
         self._import = Pending()  # staged store import (see stage_import_part)
-        self._import_lock = asyncio.Lock()  # one import transfer / check / confirmation at a time
-        self._import_storing = False  # confirm_import is writing its files to the store
-        # File transfers in parts (upload, import) that are not complete yet, by kind;
-        # memory only (see Transfers._receive_part)
+        self._backup_store_export = Pending()  # prepared backup export (see prepare_backup_store_export)
+        self._backup_store_import = Pending()  # staged backup import (see stage_backup_store_import_part)
+        # One import transfer / check / confirmation at a time (store and backup import alike)
+        self._import_lock = asyncio.Lock()
+        self._import_storing = False  # a store or backup import is storing its files
+        # File transfers in parts (upload, store and backup import) that are not complete
+        # yet, by kind; memory only (see Transfers._receive_part)
         self._receiving: dict[str, dict[str, Any]] = {}
         # First start of a fresh installation (no state.json): no check runs until the
         # user answered the import question (import a store or skip); persisted
         self.first_start_open = False
         self.first_start_notified = False  # the HA notification about the question was sent
+        # An import confirmed while the question stays open for the other import of the
+        # welcome dialog (see Transfers._answer_first_start); persisted with the question
+        # (missing in older states = no such import)
+        self.first_start_imported = False
         # Card "Getting started" of the Devices tab: shown on a fresh installation until
         # the user hides it; persisted (missing in older states = not shown)
         self.getting_started = False
@@ -1086,6 +1093,7 @@ class ManagerCore:
         self.schedules = self._stored_schedules(data.get("schedules"))
         self.first_start_open = data.get("first_start_open") is True
         self.first_start_notified = data.get("first_start_notified") is True
+        self.first_start_imported = self.first_start_open and data.get("first_start_imported") is True
         self.gen1_marking_due = data.get("gen1_imports_marked") is not True
         self.getting_started = data.get("getting_started") is True
         test = data.get("connection_test")
@@ -1146,6 +1154,7 @@ class ManagerCore:
             "schedules": self.schedules,
             "first_start_open": self.first_start_open,
             "first_start_notified": self.first_start_notified,
+            "first_start_imported": self.first_start_imported,
             "gen1_imports_marked": not self.gen1_marking_due,
             "getting_started": self.getting_started,
             "connection_test": self.connection_test,
@@ -1547,8 +1556,8 @@ class ManagerCore:
         Two quick requests (double tap, two browsers) can therefore never start the
         same check twice, and an approval arriving in between is refused.
         kind "all": only while nothing else runs (scan_blocker: no single-device check,
-        installation, Reload Device Info, restore, store import or run of a schedule). kind
-        "device": not during the full check or a store import, and not for a device that is
+        installation, Reload Device Info, restore, store or backup import or run of a schedule). kind
+        "device": not during the full check or a store or backup import, and not for a device that is
         being checked, installed, reloaded, restored or restarted from the app – other devices
         may be checked or installed at the same time; while a schedule runs only
         single-device checks start. Raises ShellyError otherwise."""
@@ -1590,7 +1599,7 @@ class ManagerCore:
     def scan_blocker(self) -> str | None:
         """Why a full check ("Check now") cannot start now (BLOCK_* code), else None – the
         rule of the button and of reserve_check: the first-start question, a running check, a
-        schedule run, a store import writing its files, Reload Device Info, a restore,
+        schedule run, a store or backup import storing its files, Reload Device Info, a restore,
         single-device checks, installations."""
         if self.first_start_open:
             return BLOCK_FIRST_START

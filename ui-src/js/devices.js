@@ -52,7 +52,7 @@ const BLOCKER_TEXTS = {installing: () => t("Installation is running"), checking:
   planned: (s, d) => t("Install at {time}", {time: d.planned ? d.planned.at_text : "–"}),
   removed: () => t("“Install at” is not possible: the device was removed from Home Assistant"),
   store_fallback: () => t("A stored version is offered without the answer of the Shelly update server – check the device again first"),
-  first_start: () => t("Not before the first-start question is answered (import a firmware store or skip it)"),
+  first_start: () => t("Not before the first-start question is answered (import a firmware store or backups, or skip it)"),
   store_import: () => t("Store import in progress"), backup_running: () => t("A backup run is in progress"),
   certificate: (s, d) => httpsOff(d) ? t("HTTPS is switched off on the Shelly – decide on its own in the device's status")
     : t("The certificate of the Shelly needs your review")};

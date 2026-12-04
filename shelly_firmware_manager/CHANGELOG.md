@@ -5,6 +5,20 @@
 Release candidate. Shellys with firmware 2.2.0 or newer make complete device backups and
 keep a default configuration; the Action column shows the icons you choose.
 
+Changes in rc3
+
+Added
+- Settings, card Backups: "Export backups" / "Import backups" move all backups (app and
+  device backups, with marks) as one sealed ZIP file with its own one-time password.
+- First start: the welcome dialog and the notice also offer "Import backups"; after one
+  import the other is offered, and checks start once you close the dialog.
+
+Changed
+- "Export store" holds the firmware only and "Import store" imports only firmware;
+  "Show stored keys" of device backups moved to the backup export dialog.
+- Export files of earlier versions (firmware and backups) work in both imports, each
+  takes only its own part; a file of the other kind is refused and nothing is stored.
+
 Changes in rc2
 
 Added

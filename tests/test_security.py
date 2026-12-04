@@ -91,7 +91,9 @@ async def test_non_ascii_tokens_of_transfers_are_unknown_tokens(client, mgr):
     unknown token (409), never an error of the comparison."""
     await stage_upload(mgr, chunks(b"u" * 5000), "fw.bin", 5000)
     await stage_import(mgr, chunks(b"PK\x05\x06" + b"\0" * 18), 22)
-    for path in ("/api/firmware/upload/confirm", "/api/firmware/import/check", "/api/firmware/import/confirm"):
+    await mgr.stage_backup_store_import_part(chunks(b"PK\x05\x06" + b"\0" * 18), 22, 22, 0, None)
+    for path in ("/api/firmware/upload/confirm", "/api/firmware/import/check", "/api/firmware/import/confirm",
+                 "/api/backups/store/import/check", "/api/backups/store/import/confirm"):
         answer = await client.post(path, json={"token": "ü" * 32, "type": "Plus1", "version": "1.0.0", "password": "x"},
                                    headers={"X-CSRF-Token": client.csrf})
         assert answer.status == 409, path

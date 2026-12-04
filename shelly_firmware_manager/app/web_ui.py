@@ -10,17 +10,17 @@ Protection layers:
    panel (panel_admin) are available to administrators only.
 2. Every write request – and every request that contacts a Shelly – needs a CSRF
    token (only visible in the delivered page) and Content-Type JSON. The only
-   exceptions to JSON are the firmware upload, the store import and the import of a
-   backup file: Content-Type application/octet-stream with their own limits (upload
-   64 MiB, import: option import_max_mb, both streamed to disk and sent in parts of
-   at most 8 MiB because Home Assistant Ingress refuses larger bodies; backup file:
-   4 MiB, kept in memory until it is imported); the 32 KB body limit stays for every
-   other request.
+   exceptions to JSON are the firmware upload, the store import, the backup import and
+   the import of a backup file: Content-Type application/octet-stream with their own
+   limits (upload 64 MiB, store and backup import: option import_max_mb, all three
+   streamed to disk and sent in parts of at most 8 MiB, each part with the CSRF token,
+   because Home Assistant Ingress refuses larger bodies; backup file: 4 MiB, kept in
+   memory until it is imported); the 32 KB body limit stays for every other request.
 3. Strict Content Security Policy; the frontend uses textContent only.
 4. Secrets are write-only: no endpoint ever returns a stored password or hash. The
    only passwords in an answer are newly generated ones, returned once and kept
-   nowhere: the export password (/api/firmware/export) and the password of a
-   downloaded backup (/api/backups/{bid}/download). The settings inside a backup
+   nowhere: the export passwords (/api/firmware/export, /api/backups/store/export) and
+   the password of a downloaded backup (/api/backups/{bid}/download). The settings inside a backup
    leave the app only as such an encrypted file – and as the list of differences of
    the restore dialog, which holds no password fields (they are no part of a backup;
    a secret written into a script or a webhook or action URL is, see shelly_backup).
@@ -63,8 +63,9 @@ INGRESS_PROXY_IP = "172.30.32.2"
 STATIC_DIR = Path(__file__).parent / "static"
 UPLOAD_ROUTE = "firmware-upload"  # routes that take a binary body: firmware upload …
 IMPORT_ROUTE = "store_import"  # … store import …
+BACKUP_STORE_IMPORT_ROUTE = "backup_store_import"  # … backup import (all backups, in parts) …
 BACKUP_IMPORT_ROUTE = "backup_import"  # … and the import of a backup file
-BINARY_ROUTES = (UPLOAD_ROUTE, IMPORT_ROUTE, BACKUP_IMPORT_ROUTE)
+BINARY_ROUTES = (UPLOAD_ROUTE, IMPORT_ROUTE, BACKUP_STORE_IMPORT_ROUTE, BACKUP_IMPORT_ROUTE)
 UPLOAD_TYPE = "application/octet-stream"
 
 # Static files requested with the current asset version (?v=...) may be cached by the
@@ -193,7 +194,7 @@ def build_ui_app(mgr: Manager, ingress_ip: str = INGRESS_PROXY_IP, app_version: 
     devices = DeviceRoutes(mgr, background, app_version)
     schedules = ScheduleRoutes(mgr, background)
     firmware = FirmwareRoutes(mgr, background, app_version)
-    backups = BackupRoutes(mgr, background)
+    backups = BackupRoutes(mgr, background, app_version)
     settings = SettingsRoutes(mgr, background)
 
     app = web.Application(middlewares=[security], client_max_size=32 * 1024)
@@ -249,6 +250,12 @@ def build_ui_app(mgr: Manager, ingress_ip: str = INGRESS_PROXY_IP, app_version: 
     app.router.add_post("/api/backups/run/keys", backups.backups_run_keys)
     app.router.add_post("/api/backups/keys", backups.backup_keys)
     app.router.add_post("/api/backups/restore/clear", backups.restore_clear)
+    app.router.add_post("/api/backups/store/export", backups.backup_store_export)
+    app.router.add_get("/api/backups/store/export/{token}", backups.backup_store_export_download)
+    app.router.add_post("/api/backups/store/import", backups.backup_store_import, name=BACKUP_STORE_IMPORT_ROUTE)
+    app.router.add_post("/api/backups/store/import/check", backups.backup_store_import_check)
+    app.router.add_post("/api/backups/store/import/confirm", backups.backup_store_import_confirm)
+    app.router.add_post("/api/backups/store/import/cancel", backups.backup_store_import_cancel)
     app.router.add_get("/api/backups/download/{token}", backups.backup_download_file)
     app.router.add_post("/api/backups/import/check", backups.backup_import_check)
     app.router.add_post("/api/backups/import/confirm", backups.backup_import_confirm)

@@ -25,6 +25,7 @@ Assistant). Version history: `CHANGELOG.md` (Changelog tab).
   - [Settings](#settings)
 - [Device passwords](#device-passwords)
 - [Moving the firmware store](#moving-the-firmware-store)
+  - [Moving the backups](#moving-the-backups)
 - [Gen1 firmware](#gen1-firmware)
 - [Troubleshooting](#troubleshooting)
 - [FAQ](#faq)
@@ -43,11 +44,13 @@ Assistant). Version history: `CHANGELOG.md` (Changelog tab).
 1. Install the app from the app store. Home Assistant downloads the ready-made image
    from `ghcr.io`, which takes a few seconds. Start the app and enable "Show in sidebar".
 2. Open the app. On a fresh installation it asks once whether to import a firmware
-   store from another Home Assistant instance (see
-   [Moving the firmware store](#moving-the-firmware-store)). Choose **Skip** if this is
-   your first instance. No check runs until you choose **Import store** or **Skip**; a
-   notice above the tabs and a Home Assistant notification remind you. Updates of the
-   app never ask.
+   store or backups from another Home Assistant instance (see
+   [Moving the firmware store](#moving-the-firmware-store) and
+   [Moving the backups](#moving-the-backups)): **Import store**, **Import backups** or
+   **Skip** (choose it if this is your first instance). No check runs before you import or
+   skip; a notice above the tabs and a Home Assistant notification remind you. After one
+   import the dialog offers the other one; checks start when you **Close** it. Updates of
+   the app never ask.
 3. Go to the **Settings** tab and set the **download base URL**: the LAN IP address of
    Home Assistant with port 8098, e.g. `http://192.168.1.20:8098` (see
    [Download base URL](#download-base-url)). Installations are disabled until it is set.
@@ -102,7 +105,7 @@ change it there or with **Host port** in the **Settings** tab.
 | Allow downgrades | off | on / off | Installing an older stored firmware on Gen2+ devices (see [Downgrade](#downgrade-gen2)). Stays off until you switch it on, also after an update of the app |
 | Offer beta firmware | off | on / off | Gen2+: also offers the beta versions of the Shelly update server; each needs an extra confirmation (see [Beta firmware](#beta-firmware)) |
 | Keep installed versions | on | on / off | Gen2+: also stores the firmware a device already runs while Shelly still offers it, so a downgrade stays possible after a bad update (see [Keep installed versions](#keep-installed-versions)) |
-| Max. import size (MB) | 100 | 1–2048 | Largest file accepted by **Import store** |
+| Max. import size (MB) | 100 | 1–2048 | Largest file accepted by **Import store** and **Import backups** |
 | Back up before every installation | on | on / off | Stores the settings of a device before every update and downgrade; if the backup fails, nothing is installed (see [Backups](#backups)) |
 | Keep backups per device | 10 | 1–50 | The newest backups of each device are kept, older ones are removed automatically; a backup marked “Kept” stays |
 | Store keys of device backups | off | on / off | Stores the key of every device backup (native) encrypted in this app: device backups can then run in schedules, and **Show key** shows a key again. Off: the key is shown once after the backup and stored nowhere. Switching it off deletes the stored keys and pauses the schedules of device backups (see [Device backups](#device-backups-native)) |
@@ -748,8 +751,8 @@ The download icon saves one backup as a file (`.sfmb`). The app generates a pass
 shows it once and seals the file with it – without the password the file cannot be
 imported. **Import backup** in the **Backups** dialog of a device takes such a file and
 its password; the file must come from this device. An imported backup is marked
-**Imported** and **Kept**; restoring it is a separate step. All backups are also part of
-the store export (see [Moving the firmware store](#moving-the-firmware-store)).
+**Imported** and **Kept**; restoring it is a separate step. All backups together move to
+another instance with **Export backups** (see [Moving the backups](#moving-the-backups)).
 
 Stored backups are encrypted with a key of this app. Key and backups are part of every
 Home Assistant backup of this app, which Home Assistant protects with its own encryption.
@@ -791,8 +794,8 @@ you tick **I have saved the key(s)**. The key is not stored and not written to t
 the setting on, the keys are stored encrypted in this app (`backup_keys.json`); **Show
 key** in the backup's row shows a key again (logged without the key). Switching it on
 covers only new backups. Switching it off deletes every stored key at once. The dialog of
-**Export store** lists every stored key on request (see [Moving the firmware
-store](#moving-the-firmware-store)).
+**Export backups** lists every stored key on request (see [Moving the
+backups](#moving-the-backups)).
 
 **Download** of a device backup saves the device's own file (`device-backup-…zip`), still
 encrypted with the device key – no password of this app. The dialog asks you to tick **I
@@ -900,11 +903,12 @@ default configurations** on by itself asks for a confirmation.
 ### Logs
 
 The activity log records checks, downloads, uploads, installations and downgrades,
-deleted firmware, setting and password changes on devices, store exports and imports,
+deleted firmware, setting and password changes on devices, exports and imports of the
+firmware store and of the backups,
 firmware files read back from the disk, devices removed from the list, held-back updates
 offered now, scheduled installations, schedule runs (with the devices left out), backups
 (stored, failed, restored, deleted, downloaded, imported, compared after an update, key of
-a device backup shown, stored keys shown in the export dialog – only their number –, stored
+a device backup shown, stored keys shown in the backup export dialog – only their number –, stored
 keys deleted), default configurations (kind **Default configuration** with its own filter: set
 or replaced, not set, removed, not removed, stored passwords of default configurations deleted),
 connection tests of the download server and
@@ -933,7 +937,8 @@ i-icon next to a setting shows its help (on touch devices with a tap). While you
 hint warns if the download base URL is a host name or not in your local network; while
 installations are disabled because of it, a notice above the tabs explains why. The card
 **Firmware & Storage** holds the export and import of the firmware store (see [Moving the
-firmware store](#moving-the-firmware-store)), the card **Device Passwords** sets
+firmware store](#moving-the-firmware-store)), the card **Backups** those of the backups
+(**Backup store**, see [Moving the backups](#moving-the-backups)), the card **Device Passwords** sets
 passwords on several devices at once (see [Device passwords](#device-passwords)). The
 card **Display** chooses the language of this page: **Same as Home Assistant** (default;
 English where no translation exists), English, Deutsch, Nederlands, Français, Italiano,
@@ -1031,9 +1036,9 @@ unprotected through your network.
 ## Moving the firmware store
 
 To move to another Home Assistant instance (or keep a copy), export the whole firmware
-store in the Settings tab → **Firmware & Storage** → **Export store**. The export also
-holds the [backups](#backups) of your device settings, encrypted with the export
-password; an import adds the ones that are not stored yet (marked **Imported**):
+store in the Settings tab → **Firmware & Storage** → **Export store**. The export holds
+the firmware only; the [backups](#backups) of your device settings have their own export
+(see [Moving the backups](#moving-the-backups)):
 
 - The app generates an **export password** and shows it once (copy icon; if the browser
   does not allow copying, the password is selected for copying by hand). Save it –
@@ -1046,12 +1051,7 @@ password; an import adds the ones that are not stored yet (marked **Imported**):
   end in `-upload`), plus `manifest.json` and `SHA256SUMS.txt`. An archive that was
   unpacked and packed again is accepted as long as no file changed.
 - Stored files whose SHA-256 no longer matches are left out (warning in the log).
-  Device passwords are never exported, nor are the stored keys of device backups and the
-  stored passwords of default configurations: an imported device backup needs the key you
-  saved yourself. While **Store keys of device backups** is on, **Show stored keys** in the
-  export dialog lists the stored key of every device backup (device and date, a copy button
-  per row and **Copy all**) so you can note them before the move – no file is written, and
-  the log records only how many keys were shown.
+  Device passwords are never exported.
 
 On the other instance: **Import store**, choose the file and enter the export
 password. The file is checked completely – seal, every file – before anything is
@@ -1071,13 +1071,56 @@ myself or I trust its source" – only then **Import** stores the new files:
 - A changelog that came with an import is replaced by the one from the Shelly
   documentation once Shelly confirms the file.
 - Conflict (same firmware ID and version, different file): the stored file is kept.
+- A file of **Export store** from an older version also holds backups. This import takes
+  only the firmware; the check and the result name the backups it leaves out – import
+  them with **Import backups**. A file of **Export backups** is refused (no firmware).
 
 The largest accepted file is set by **Max. import size (MB)**. Large files are sent in
 parts of 8 MB (Home Assistant refuses single requests above 16 MB); the dialog shows
 the progress. The import also needs
 about twice the file size of free disk space. Not possible during a check. The import is
 logged with user and counts. Uninstalling the app in Home Assistant removes its private
-storage including the firmware store – export it first if you want to keep it.
+storage including the firmware store and the backups – export both first (**Export store**
+and **Export backups**) if you want to keep them.
+
+### Moving the backups
+
+**Export backups** in the Settings tab → **Backups** → **Backup store** writes all stored
+backups of your device settings into one ZIP file: app backups and device backups, with
+their marks. It works like the export of the firmware store, with its own password:
+
+- The app generates an **export password** for this export and shows it once. **Export**
+  is enabled after "I have saved the password"; the browser downloads one ZIP file.
+- The password seals the file like a store export, and each backup in it
+  (`Backups/<MAC>/<id>.sfmb`) is encrypted with it. Without the password the file cannot
+  be imported. Backups that cannot be read are left out (warning in the log).
+- Device passwords are never exported, nor are the stored keys of device backups and the
+  stored passwords of default configurations: an imported device backup needs the key you
+  saved yourself.
+- While **Store keys of device backups** is on and the export holds device backups, **Show
+  stored keys** in the export dialog lists the stored key of every device backup (device
+  and date, a copy button per row and **Copy all**). Note them before the move – no file is
+  written, and the log records only how many keys were shown.
+
+On the other instance: **Import backups**, choose the file and enter its export password.
+The file is checked completely – seal, every backup – before anything is stored; then the
+result shows how many backups the file holds and how many are new. Tick "I created this
+export myself or I trust its source" – only then **Import** stores the new backups:
+
+- Each new backup is stored encrypted with the key of this app and marked **Imported**; a
+  backup marked **Kept** in the export stays kept. Backups already stored are left as they
+  are, and nothing is changed on the devices.
+- A backup that cannot be read (e.g. its time lies in the future) is left out; the result
+  counts it and the app log names it.
+- A file of **Export store** from an older version holds firmware and backups. This import
+  takes only the backups and names the firmware files it leaves out. A file of the current
+  **Export store** is refused (no backups).
+
+The largest accepted file is set by **Max. import size (MB)**, since an older combined file
+can be large. The file is sent in parts of 8 MB and needs about its size of free disk space.
+Not possible during a check or while another import runs; no check or schedule run starts
+while the backups are stored. Export and import are logged with user and counts (filter
+**Backups** in the Logs tab).
 
 ## Gen1 firmware
 
@@ -1209,11 +1252,16 @@ Gen2+ firmware is downloaded over HTTPS only.
 | … not applied (result of a restore) | The device refused a value or does not know the setting (other firmware). The result names each one; set it in the Shelly's own web interface if needed. The state before is stored as backup **Before restore** |
 | The device did not answer again after the restore | Usually restored network settings that no longer fit. Check the device in your network; if it stays away, reset it at the device and set it up again |
 | Wrong password, or the file was changed since the download | The password does not belong to this backup file, or the file is damaged. Use the password shown at the download of exactly this file |
-| Damaged backup file: its time lies in the future (Import backup) | The file names a time more than one day after now: the clock of the system that made it was wrong, or the file was built by hand. It is not imported; a store import skips such a backup and names it in the app log |
+| Damaged backup file: its time lies in the future (Import backup) | The file names a time more than one day after now: the clock of the system that made it was wrong, or the file was built by hand. It is not imported; **Import backups** leaves such a backup out, counts it as damaged and names it in the app log |
 | n backup file(s) cannot be read with the key of this app and are not listed | The key file of the app was lost, damaged or replaced (e.g. app data restored only in part), or the disk reported an error while a file was read. The files stay in the app data; with the matching key file (or once the disk reads them again) they are listed again with their marks. A key file of the wrong size is kept as `key.damaged-<time>` |
 | The key of the backups cannot be read – backups are off until the app is restarted | The disk reported an error while the key file was read. Nothing was changed; restart the app. If it stays, check the storage of Home Assistant. While **Back up before every installation** is on, no installation starts until then – switch it off in the Settings tab to install without a backup |
 | Another device answers at the address – no backup was stored | Another Shelly answers at the address the app knows for this device (e.g. after an address change in the router). Run **Check now** so the app reads the current addresses from Home Assistant, or correct the address in the Shelly integration |
 | A backup run is in progress / A backup is being restored | Wait for the end (bar in the **Backups** tab), then try again |
+| No backups stored – nothing to export (Export backups) | The app holds no backup of device settings yet. Make one with **Back up now** first |
+| n damaged backup(s) left out (see the log) (Import backups) | These backups of the file could not be read with the export password, are damaged (e.g. a time in the future) or could not be written (e.g. disk full); the app log names each one. The other backups were imported. A backup export leaves out stored backups it cannot read in the same way (log entry) |
+| This file holds the firmware store only – import it with “Import store” (Settings → Firmware & Storage) | The file comes from **Export store**, which holds no backups (or from a store export of an older version that held no backups). Import it in the card **Firmware & Storage**, and use a file of **Export backups** here |
+| This file holds backups only – import it with “Import backups” (Settings → Backups) | The file comes from **Export backups** (or from a store export of an older version with an empty firmware store). Import it in the card **Backups**, and use a file of **Export store** here |
+| The file holds no backups – nothing to import / The file holds no firmware – nothing to import | The file lists neither firmware nor backups. Nothing was stored |
 | Storage error: The state file was unreadable – the backup of the previous save was loaded | The app's state file was damaged (e.g. by a power failure) and the copy of the save before was used. Check the devices again; the message disappears with the next restart |
 | Storage error: The settings file was unreadable (kept as settings.damaged) – the defaults apply | The app's settings file was damaged and was set aside; the app runs with the default settings. Check every setting in the **Settings** tab and save; the message disappears with the next restart |
 | Storage error: Invalid values in the settings file – the defaults apply for: … | The settings file holds a value the app does not accept (e.g. after a change by hand). The named settings use their defaults; check them in the **Settings** tab and save, then the message disappears |
@@ -1344,7 +1392,7 @@ in the firmware store and **Allow downgrades** is switched on (see
   restored – the app keeps the key only with **Store keys of device backups**. It can be
   restored to the device of the backup or to another listed device of the same model that
   can make device backups (cloud, Bluetooth pairings and Matter must be set up again there). The comparison and the
-  partial restore of app backups do not apply to it. A store export carries device backups
+  partial restore of app backups do not apply to it. A backup export carries device backups
   but not their stored keys (nor the stored passwords of default configurations), and the
   device's own file from **Download** cannot be imported back into the app.
 - Default configurations: only on Shellys with firmware 2.2.0 or later that list them, one
@@ -1496,7 +1544,7 @@ scripts and webhook addresses, which can contain tokens – but no passwords; a 
 backup (native) holds everything the Shelly keeps, also its Wi-Fi password, encrypted with
 the key of the device. Nothing of it
 is sent anywhere; a backup leaves the app only as a file you download or as part of a
-store export.
+backup export.
 
 The user interface loads nothing from the internet. No telemetry.
 
@@ -1509,12 +1557,12 @@ the app. The app does not connect there and nothing about your system is sent.
   protected against cross-site requests.
 - Every approval is bound to the SHA-256 of the exact file. Downgrades, deleting
   firmware and password changes need a second confirmation.
-- A store import is refused if the seal or any file does not match; the export
-  password is shown once and stored nowhere.
+- A store or backup import is refused if the seal or any file does not match; each export
+  has its own password, shown once and stored nowhere.
 - Backups of device settings are stored encrypted with a key that is created at the
   first start and stays in the app data (file mode 0600); the key and the backups lie in
   the same app data, so this protects single files, not a copy of the whole app data. A
-  downloaded backup and the backups in a store export are encrypted with the password
+  downloaded backup and the backups in a backup export are encrypted with the password
   shown at the download or export instead; that password is stored nowhere. A file is
   only opened if its seal matches. Restoring needs a confirmation, network settings a
   second one; an app backup never reads, stores or restores passwords. A device backup
@@ -1565,6 +1613,10 @@ server interfaces are not officially guaranteed.
 
 What changes when you update from an older version:
 
+- **From 3.14.2 or older:** **Export store** holds the firmware only; the backups move with
+  **Export backups** in the card **Backups** (see [Moving the backups](#moving-the-backups)).
+  An export file of an older version holds both: **Import store** takes its firmware,
+  **Import backups** its backups, so import it twice to move both.
 - **From 3.13.3 or older:** a Shelly that only accepts HTTPS showed an error. The first
   check after the update switches it to HTTPS; then trust its certificate once (see
   [Shellys reached over HTTPS](#shellys-reached-over-https)). Gen1 passwords stored before keep

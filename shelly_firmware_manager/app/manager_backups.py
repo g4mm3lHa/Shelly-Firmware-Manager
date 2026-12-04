@@ -1028,8 +1028,8 @@ class Backups(DeviceSettings):
         return key
 
     def stored_backup_keys(self, user: str = "unknown") -> list[dict[str, Any]]:
-        """The stored keys of every device backup in the store (export dialog, "Show stored
-        keys"): [{"id", "device", "at", "key"}] by device name, newest first – device: the
+        """The stored keys of every device backup in the store (backup export dialog, "Show
+        stored keys"): [{"id", "device", "at", "key"}] by device name, newest first – device: the
         listed device's name, else the name of the backup. Empty while keys are not stored
         (the key file is not read then); a key that cannot be opened is left out. The answer
         is the one that carries them (the log names the request and the count, never a key)."""
