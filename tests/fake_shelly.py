@@ -1,20 +1,61 @@
 """Shellys in memory for the backup tests and the demo of the UI tests: a Gen2+ device
 (FakeShelly) answering the RPC methods a backup reads and writes, and a Gen1 device
 (FakeGen1) with /settings, its endpoints, /settings/actions and /settings/login. No
-connection is opened."""
+connection is opened. FakeShelly with defaults True also keeps a default configuration
+(Sys.CreateDefaultConfig, Sys.ClearDefaultConfig)."""
 
 import asyncio
+import base64
 import copy
+import io
+import json
+import zipfile
 
 import shelly
 import shelly_backup
-from shelly import ShellyError, UnsupportedError
+from shelly import DeviceError, ShellyError, UnsupportedError
 
 SCRIPT = "// Küche ☀ – light\nlet n = 0;\nfunction tick() { n++; }\nTimer.set(1000, true, tick);\n"
 
 
+NATIVE_KEY = "Xk9-device-made-key-0042"  # the key the fake creates for its device backups
+
+
+NATIVE_MANIFEST = {"model": "SNSW-001X16EU", "app_name": "Plus1", "fw_ver": "2.2.0", "device_name": "Kitchen"}
+
+
+def native_zip(encrypted=True, files=("data/config.bin", "data/fs.bin"), manifest=None, plain=(), name="manifest.json"):
+    """A device backup as a Shelly writes it: an unencrypted manifest (manifest: its fields,
+    default NATIVE_MANIFEST with "encrypt" as encrypted; False: no manifest; bytes: written
+    as they are) and the other entries as AES entries of the WinZip format – the flag of an
+    encrypted entry (bit 0) and compression method 99 in the local and the central headers –
+    unless encrypted is False or the entry is named in plain. zipfile cannot encrypt, so the
+    headers are set in the bytes; the content stays junk."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as archive:
+        if manifest is not False:
+            fields = {**NATIVE_MANIFEST, "encrypt": encrypted, "created_at": 1_800_000_000}
+            body = manifest if isinstance(manifest, bytes) else json.dumps(fields if manifest is None else manifest)
+            archive.writestr(name, body, compress_type=zipfile.ZIP_DEFLATED)
+        for number, entry in enumerate(files):
+            archive.writestr(entry, bytes([7 + number]) * 300)
+    blob = bytearray(buf.getvalue())
+    sealed = {entry.encode() for entry in files if encrypted and entry not in plain}
+    # (signature, offset of the flags, offset of the method, offset of the name length, offset of the name)
+    for signature, flags, method, length, start in ((b"PK\x03\x04", 6, 8, 26, 30), (b"PK\x01\x02", 8, 10, 28, 46)):
+        at = blob.find(signature)
+        while at >= 0:
+            size = int.from_bytes(blob[at + length : at + length + 2], "little")
+            if bytes(blob[at + start : at + start + size]) in sealed:
+                blob[at + flags] |= 0x1
+                blob[at + method : at + method + 2] = (99).to_bytes(2, "little")
+            at = blob.find(signature, at + 4)
+    return bytes(blob)
+
+
 class FakeShelly:
-    """A Gen2+ Shelly in memory: answers the RPC methods a backup reads and writes."""
+    """A Gen2+ Shelly in memory: answers the RPC methods a backup reads and writes, and
+    with native True the methods of a device backup (Sys.CreateBackup and its friends)."""
 
     def __init__(self, mac="AABBCC00000A"):
         self.config = {
@@ -66,6 +107,29 @@ class FakeShelly:
         self.down = False  # True: the device does not answer
         self.restarts = 0
         self.chunk = 16  # bytes of code per Script.GetCode answer
+        # Device backup (native): firmware that lists Sys.CreateBackup
+        self.native = False
+        self.native_plain = False  # True: the backup the device writes is not encrypted
+        self.native_error = None  # error the device reports for the backup after the restart
+        self.native_stuck = False  # True: no new backup after the restart
+        self.native_params = []  # params of every Sys.CreateBackup
+        self.backup_pending = False
+        self.backup = None  # the archive the device holds
+        self.backup_created = None
+        self.uptime = 5000
+        self.upload = bytearray()
+        self.manifest = {**NATIVE_MANIFEST, "encrypt": True}  # what Sys.UploadBackup reports
+        self.restored = []  # keys of every Sys.RestoreBackup the device accepted
+        # Default configuration: firmware that lists Sys.CreateDefaultConfig
+        self.defaults = False
+        self.default_password = None  # set by the first Sys.CreateDefaultConfig, needed by later calls
+        self.default_exists = False
+        self.default_created = None
+        self.default_pending = None  # password of a default configuration written at the next restart
+        self.default_size = 30_000  # bytes the current setup needs
+        self.default_max = 57_344  # bytes a default configuration may take
+        self.default_error = None  # error the device reports for it after the restart
+        self.default_params = []  # params of every *DefaultConfig call
 
     def component(self, namespace, params):
         key = namespace.lower() + (f":{params['id']}" if "id" in params else "")
@@ -99,6 +163,8 @@ class FakeShelly:
         params = params or {}
         self.calls.append(method)
         namespace, _, verb = method.partition(".")
+        if method in ("Shelly.ListMethods", "Sys.GetStatus") or method.endswith(("Backup", "DefaultConfig")):
+            return self.native_rpc(method, params)
         if method == "Shelly.GetConfig":
             return copy.deepcopy(self.config)
         if verb == "SetConfig" and namespace != "Script":
@@ -161,10 +227,75 @@ class FakeShelly:
             script["running"] = False
         return {}
 
+    def native_rpc(self, method, params):
+        """The methods of a device backup (only with native) and Sys.GetStatus."""
+        if method == "Shelly.ListMethods":
+            defaults = ["Sys.CreateDefaultConfig", "Sys.ClearDefaultConfig"] if self.defaults else []
+            return {"methods": ["Shelly.GetConfig", "Sys.GetStatus"] + (["Sys.CreateBackup"] if self.native else []) + defaults}
+        if method == "Sys.GetStatus":
+            error = self.native_error if self.uptime == 0 else None
+            status = {"uptime": self.uptime, "backup": {"created": self.backup_created, "error": error}}
+            if self.defaults:
+                status["default_config"] = {
+                    "exists": self.default_exists, "created": self.default_created, "max_size": self.default_max,
+                    "error": self.default_error if self.uptime == 0 else None,
+                }
+            return status
+        if method.endswith("DefaultConfig"):
+            return self.default_rpc(method, params)
+        if not self.native:
+            raise UnsupportedError("Not supported by this device")
+        if method == "Sys.CreateBackup":
+            self.native_params.append(dict(params))
+            self.backup_pending = True
+            return {"key": NATIVE_KEY, "restart_required": True}
+        if method == "Sys.DownloadBackup":
+            part = self.backup[params["offset"] : params["offset"] + params["len"]]
+            return {"data": base64.b64encode(part).decode(), "left": len(self.backup) - params["offset"] - len(part)}
+        if method == "Sys.UploadBackup":
+            if params["offset"] == 0:
+                self.upload = bytearray()
+            assert params["offset"] == len(self.upload)
+            self.upload += base64.b64decode(params["data"])
+            return {"manifest": dict(self.manifest)} if params["final"] else {}
+        if method == "Sys.RestoreBackup":
+            if params.get("key") != NATIVE_KEY:
+                raise ShellyError("Device reports: wrong key for the backup")
+            self.restored.append(params["key"])
+            self.restart()
+            return {}
+        raise UnsupportedError("Not supported by this device")
+
+    def default_rpc(self, method, params):
+        """Sys.CreateDefaultConfig and Sys.ClearDefaultConfig (only with defaults)."""
+        if not self.defaults:
+            raise UnsupportedError("Not supported by this device")
+        self.default_params.append(dict(params))
+        if self.default_password is not None and params.get("password") != self.default_password:
+            raise DeviceError("Device reports: Wrong password (code -103)", -103, "Wrong password")
+        if method == "Sys.CreateDefaultConfig":
+            if self.default_size > self.default_max:
+                detail = f"Not enough space ({self.default_size} > {self.default_max} bytes)"
+                raise DeviceError(f"Device reports: {detail} (code -108)", -108, detail)
+            self.default_pending = params["password"]
+            return {"restart_required": True}
+        if method == "Sys.ClearDefaultConfig":
+            self.default_exists, self.default_created, self.default_password = False, None, None
+            return {}
+        raise UnsupportedError("Not supported by this device")
+
     def restart(self):
         self.restarts += 1
+        self.uptime = 0
+        if self.default_pending is not None and not self.default_error:
+            self.default_password, self.default_pending = self.default_pending, None
+            self.default_exists, self.default_created = True, 1_800_000_100 + self.restarts
         for script in self.scripts.values():
             script["running"] = script["enable"]
+        if self.backup_pending and not self.native_stuck and not self.native_error:
+            self.backup_pending = False
+            self.backup = native_zip(encrypted=not self.native_plain)
+            self.backup_created = 1_800_000_000 + self.restarts
 
 
 class FakeGen1:

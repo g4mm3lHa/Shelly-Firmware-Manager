@@ -5,7 +5,7 @@
 // Assistant, shown as the server formats them.
 import {
   $, api, box, card, cardHead, cell, checkbox, closeModal, collator, confirmDialog, deviceChoice, el, empty, formError, icon, iconButton, input, message,
-  modal, radio, section, selectList, t, toast, ui,
+  modal, radio, section, selectList, t, tn, toast, ui,
 } from "./core.js";
 import {blockerText} from "./devices.js";
 import {cancelPlan} from "./install.js";
@@ -19,6 +19,8 @@ const PAUSE_DEFAULT = 3, PAUSE_MAX = 600, EVERY_MAX = 365, NAME_MAX = 64;
 const SEVERITY = {success: [t("Success"), "sev-success"], warning: [t("Warning"), "sev-warning"], error: [t("Error"), "sev-error"], missed: [t("Missed"), "sev-warning"]};
 const isBle = action => action === "ble_on" || action === "ble_off";
 const isCloud = action => action === "cloud_on" || action === "cloud_off";
+// Backup type of the action "Backup" (App backup is the default)
+const BACKUP_TYPES = {app: t("App backup"), native: t("Device backup (native)")};
 
 /** Repeat rule and time ("Daily · 03:00", "Mon, Thu · 05:00", "Every 14 days · 04:00"). */
 const repeatText = s => (s.repeat.kind === "daily" ? t("Daily") : s.repeat.kind === "every" ? t("Every {n} days", {n: s.repeat.n})
@@ -42,6 +44,15 @@ function lastParts(last) {
   const c = last.counts;
   if (!c) return [last.text || ""];
   const restart = last.action === "restart", ran = (c.run ?? c.total) || c.interrupted;
+  // Device backups: every device at every run, nothing is skipped as unchanged
+  if (last.action === "backup" && c.native != null) {
+    const parts = ran ? [t("{n} stored", {n: c.done}), tn(c.native, "1 device backup", "{n} device backups"),
+      t("{n} not backed up", {n: (c.unreachable || 0) + (c.refused || 0)}), c.asleep ? t("{n} asleep", {n: c.asleep}) : null].filter(Boolean)
+      : [t("No device to run on")];
+    if (c.left) parts.push(t("{n} left out", {n: c.left}));
+    if (c.interrupted) parts.push(t("interrupted – the app stopped"));
+    return parts;
+  }
   // Backup: a device whose settings did not change since its newest backup gets no new one
   if (last.action === "backup") {
     const failed = (c.unreachable || 0) + (c.refused || 0);
@@ -76,7 +87,8 @@ function runButton(s) {
   return b;
 }
 /** All user-editable fields of a schedule (what the server expects when saving). */
-const fields = s => ({name: s.name, on: s.on, action: s.action, pause: s.pause ?? PAUSE_DEFAULT, time: s.time, repeat: s.repeat, devices: s.devices});
+const fields = s => ({name: s.name, on: s.on, action: s.action, pause: s.pause ?? PAUSE_DEFAULT, backup_type: s.backup_type || "app", time: s.time,
+  repeat: s.repeat, devices: s.devices});
 
 function scheduleRow(s) {
   const on = input("checkbox", {checked: s.on});
@@ -91,11 +103,14 @@ function scheduleRow(s) {
       lastLine({...s.last, action: s.action})]
     : [el("span", t("never"), "sub")];
   const pause = s.action === "restart" ? el("div", s.pause ? t("{n} s between devices", {n: s.pause}) : t("All at once"), "sub") : null;
+  // Switched off by the app: device backups while their keys are not stored
+  const paused = s.paused === "keys" ? el("div", t("No device backup without stored keys"), "sub warnc") : null;
+  const type = s.action === "backup" && s.backup_type === "native" ? el("div", BACKUP_TYPES.native, "sub") : null;
   const left = s.left_out ? el("div", t("{n} left out at the moment", {n: s.left_out}), "sub") : null;
   const row = box("div", "sch-row" + (s.on ? "" : " off"),
     schCell("", "sch-on", on),
-    schCell("", "sch-name", el("div", s.name, "name"), pause),
-    schCell(t("Action"), "sch-action", act),
+    schCell("", "sch-name", el("div", s.name, "name"), pause, paused),
+    schCell(t("Action"), "sch-action", act, type),
     schCell(t("Repeat"), "sch-when", el("span", repeatText(s))),
     schCell(t("Devices"), "sch-dev", el("span", devicesText(s)), left),
     schCell(t("Next run"), "sch-next", el("span", s.on && s.next_text ? s.next_text : "–", "nowrap")),
@@ -150,11 +165,21 @@ function openSchedule(s) {
   const action = selectList(Object.entries(ACTIONS), s.action);
   const time = input("time", {step: 60, value: s.time});
   const pause = input("number", {min: 0, max: PAUSE_MAX, value: s.pause ?? PAUSE_DEFAULT});
+  // Backup type: device backups only while their keys are stored (a run shows no key to anyone)
+  const keys = !!ui.state.backup_keys_store, backupType = el("select");
+  for (const [key, label] of Object.entries(BACKUP_TYPES)) {
+    const o = el("option", label); o.value = key; o.disabled = key === "native" && !keys; o.selected = key === (s.backup_type || "app"); backupType.append(o);
+  }
+  if (!keys && backupType.value === "native") backupType.value = "app";
   const field = (label, control, hint) => {
     const lab = el("label", label); control.id = "sch-" + Math.random().toString(36).slice(2); lab.htmlFor = control.id;
     return box("div", "sch-field", lab, box("div", null, control, hint ? el("div", hint, "desc") : null));
   };
   const pauseField = field(t("Pause between devices (seconds)"), pause, t("Restarts the devices one after the other; 0 = all at once. Default 3"));
+  const typeHint = keys
+    ? t("Device backup: the device restarts once per run; devices that cannot do it get an app backup without restart. The keys are stored encrypted in this app.")
+    : t("Device backups in a schedule need the setting “Store keys of device backups” (Settings → Backups): a run cannot show the keys to anyone. Storing keys can be switched on there.");
+  const typeField = field(t("Backup type"), backupType, typeHint);
   // Repeat
   const [dailyR, daily] = radio("sch-rep", [el("span", t("Daily"))], s.repeat.kind === "daily");
   const [weekdaysR, weekdays] = radio("sch-rep", [el("span", t("On weekdays"))], s.repeat.kind === "weekdays");
@@ -179,6 +204,7 @@ function openSchedule(s) {
   const sync = () => {
     const kind = action.value;
     pauseField.hidden = kind !== "restart";
+    typeField.hidden = kind !== "backup";
     days.hidden = !weekdaysR.checked;
     choice.refresh(); if (areas) areas.refresh();
     // Bluetooth off on a Bluetooth proxy of Home Assistant: HA switches it on again
@@ -188,15 +214,19 @@ function openSchedule(s) {
     proxyBox.hidden = !proxies.length;
     leftHint.textContent = (isBle(kind) ? t("Not included in a run: ignored and removed devices, battery devices (usually asleep), devices without a Bluetooth switch (Gen1, firmware 2.0 and later).")
       : isCloud(kind) ? t("Not included in a run: ignored and removed devices, battery devices (usually asleep), devices without a cloud switch.")
-        : kind === "backup" ? t("Not included in a run: ignored and removed devices, battery devices that are asleep. A device whose settings did not change since its last backup gets no new one.")
+        : kind === "backup" && backupType.value === "native"
+          ? t("Not included in a run: ignored and removed devices. Every device makes a device backup at every run; battery devices and devices that cannot do it get an app backup instead.")
+          : kind === "backup"
+            ? t("Not included in a run: ignored and removed devices, battery devices that are asleep. A device whose settings did not change since its last backup gets no new one.")
           : t("Not included in a run: ignored and removed devices, battery devices (usually asleep).")) + " " +
       t("Every run is written to the log; Home Assistant notifies only about errors. A run the app misses is skipped.");
   };
   const deviceNodes = areas ? [choice.nodes[0], ...areas.nodes, choice.nodes[1], choice.nodes[2]] : choice.nodes;
-  for (const node of [action, daily, weekdays, every, ...deviceNodes]) node.addEventListener("change", sync);
+  for (const node of [action, backupType, daily, weekdays, every, ...deviceNodes]) node.addEventListener("change", sync);
   sync();
   const content = [
-    box("div", "sch-form", field(t("Name"), name), field(t("Action"), action), pauseField, field(t("Time"), time, t("Local time of Home Assistant"))),
+    box("div", "sch-form", field(t("Name"), name), field(t("Action"), action), pauseField, typeField,
+      field(t("Time"), time, t("Local time of Home Assistant"))),
     section(t("Repeat"), box("div", "modes", daily, weekdays, days, every)),
     section(t("Devices"), box("div", "modes", ...deviceNodes)),
     proxyBox, leftHint,
@@ -211,7 +241,7 @@ function openSchedule(s) {
       : kind === 2 ? {kind: "every", n: Number(n.value)} : {kind: "daily"};
     // The pause counts only for a restart; another action keeps a valid default
     const seconds = pause.value === "" ? NaN : Number(pause.value);
-    const body = {name: name.value.trim(), on: on.checked, action: action.value, time: time.value, repeat,
+    const body = {name: name.value.trim(), on: on.checked, action: action.value, backup_type: backupType.value, time: time.value, repeat,
       pause: action.value === "restart" || Number.isInteger(seconds) ? seconds : PAUSE_DEFAULT,
       devices: choice.all.checked ? "all" : areas && areas.radio.checked ? {areas: areas.picked()} : choice.ticked().map(d => d.id)};
     try { await saveSchedule(edit ? s.id : null, body); closeModal(); }

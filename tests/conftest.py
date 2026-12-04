@@ -111,6 +111,9 @@ class FakeNet:
         self.https_off = set()
         self.http_mac = {}  # device ID -> MAC address it reports over plain HTTP (default: its own)
         self.http_probes = []  # IPs asked over plain HTTP without credentials (shelly.plain_http_mac)
+        # Another Shelly at the address of a device: device ID -> {"mac", "gen"} its device info reports
+        self.other_device = {}
+        self.auth_lookups = []  # device info requests that looked up the stored credentials (by origin)
         self.asked = []  # origins of every device_info and read_settings call
 
     def registry(self):
@@ -183,6 +186,8 @@ def net(monkeypatch, tmp_path):
         "STATE_FILE": data / "state.json",
         "FW_DIR": data / "firmware",
         "CREDENTIALS_FILE": data / "credentials.json",
+        "BACKUP_KEYS_FILE": data / "backup_keys.json",
+        "DEFAULT_CONFIG_PASSWORDS_FILE": data / "default_config_passwords.json",
         "CHANGELOG_FILE": data / "changelog.json",
         "EVENTS_FILE": data / "events.json",
         "BACKUP_DIR": data / "backups",
@@ -202,16 +207,21 @@ def net(monkeypatch, tmp_path):
             raise shelly.ShellyError("Device not reachable")
         if device_id in fake.asleep:
             raise TimeoutError()
+        other = fake.other_device.get(device_id, {})
+        mac, gen = other.get("mac", mac_of(device_id)), other.get("gen", 2)
         if on_identity:
-            on_identity(2, f"shelly-{device_id}")
+            on_identity(gen, f"shelly-{device_id}", mac)
+        if auth_for is not None:  # like the real one: credentials are looked up after /shelly
+            auth_for(gen)
+            fake.auth_lookups.append(origin)
         fake.info_calls += 1
         return {
             "auth_enabled": False,
-            "gen": 2,
+            "gen": gen,
             "shelly_id": f"shelly-{device_id}",
             "type": "Plus1",
             "model": "SNSW-001X16EU",
-            "mac": mac_of(device_id),
+            "mac": mac,
             "version": fake.devices[device_id][2],
             "build": "build-" + fake.devices[device_id][2],
         }

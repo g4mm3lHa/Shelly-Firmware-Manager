@@ -12,10 +12,11 @@ import zipfile
 import backup_store
 import data_paths
 import manager_core
+import manager_store
 import manager_transfer
 import pytest
 import store_transfer
-from conftest import A
+from conftest import OPTIONS, A
 from helpers import chunks, stage_import, store
 from shelly import ShellyError
 from store_transfer import TransferError
@@ -165,7 +166,7 @@ async def test_same_and_conflicting_files(mgr, net):
     ]
     assert [e["version"] for e in summary["conflict"]] == ["1.4.0"]
     counts = await mgr.confirm_import(token)
-    assert counts == {"stored": 0, "updated": 1, "same": 1, "conflicts": 1, "backups": 0}
+    assert counts == {"stored": 0, "updated": 1, "same": 1, "conflicts": 1, "backups_skipped": 0}
     assert mgr.firmware[keep]["source"] == manager_core.SOURCE_UPLOAD and mgr.firmware[keep]["sha_checked"] is True
     assert mgr.firmware[keep]["changelog"]["entries"][0]["text"] == "Fix"
     assert other not in mgr.firmware and conflict in mgr.firmware  # stored file kept
@@ -337,6 +338,84 @@ async def test_no_zip_export_or_foreign_zip(mgr, net):
         await mgr.check_import(token, "AAAA")
 
 
+def damaged_deflate(members, damaged):
+    """A ZIP of members (name -> bytes, deflated) whose entry `damaged` holds a broken
+    deflate stream of its stored size (an invalid block type)."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, content in members.items():
+            archive.writestr(name, content)
+    data = bytearray(buf.getvalue())
+    with zipfile.ZipFile(io.BytesIO(bytes(data))) as archive:
+        info = archive.getinfo(damaged)
+    start = info.header_offset + 30 + len(info.filename.encode())
+    start += int.from_bytes(data[info.header_offset + 28 : info.header_offset + 30], "little")
+    data[start : start + info.compress_size] = b"\xff" * info.compress_size
+    return bytes(data)
+
+
+def test_damaged_deflate_stream_is_a_transfer_error(tmp_path):
+    """Import of an export (store and backups): a broken deflate stream in the manifest or in
+    a file is refused with a message (no error of the server); the type hints of an upload
+    are simply left empty."""
+    content = b"x" * 5000
+    entry = {"path": "Backups/file.sfmb", "size": len(content), "sha256": hashlib.sha256(content).hexdigest()}
+    path = tmp_path / "damaged.zip"
+    path.write_bytes(damaged_deflate({"manifest.json": b"{}", entry["path"]: content}, entry["path"]))
+    with pytest.raises(TransferError, match="changed since the check"):
+        store_transfer.read_backup(path, "", entry)
+    with pytest.raises(TransferError, match="changed since the check"):
+        store_transfer.extract_entry(path, "", entry, tmp_path / "out.bin")
+    assert not (tmp_path / "out.bin").exists()
+    manifest = json.dumps({"format": store_transfer.FORMAT, "name": "Plus1", "version": "1.4.0"}).encode() * 50
+    path.write_bytes(damaged_deflate({"manifest.json": manifest}, "manifest.json"))
+    with pytest.raises(TransferError, match="no readable firmware store export .error"):
+        store_transfer.read_export(path, "AAAA")
+    assert manager_store.FirmwareStore._read_manifest(path) == {"type": None, "version": None}
+
+
+BACKUP_ID = "0123456789abcdef"  # ID of a backup in the path tests
+
+
+@pytest.mark.parametrize("path", [f"Backups/{BACKUP_ID}.sfmb", f"Backups/AABBCC00000A/{BACKUP_ID}.sfmb"],
+                         ids=["by-id", "device-folder"])
+def test_backup_paths_of_both_layouts_are_imported(tmp_path, path):
+    """A backup export names a backup by its ID only (Backups/<id>.sfmb, backup_path); one of
+    an earlier version with a folder per device (Backups/<MAC>/<id>.sfmb) is read the same
+    way: the ID comes from the path, the content is checked by its sealed size and SHA-256."""
+    content = b"sealed backup" * 10
+    salt = bytes(backup_store.SALT_BYTES)
+    target = tmp_path / "backups.zip"
+    store_transfer.build_backup_export([(path, content)], backup_store.derive_key("AAAA", salt), salt, "3.15.0", target)
+    checked = store_transfer.read_export(target, "AAAA", store_transfer.CONTENT_BACKUPS)
+    assert checked["backups"] == [
+        {"path": path, "id": BACKUP_ID, "sha256": hashlib.sha256(content).hexdigest(), "size": len(content)}
+    ]
+    assert store_transfer.read_backup(target, checked["prefix"], checked["backups"][0]) == content
+    assert store_transfer.backup_path(BACKUP_ID) == f"Backups/{BACKUP_ID}.sfmb"
+
+
+@pytest.mark.parametrize("path", [
+    f"Backups/aabbcc00000a/{BACKUP_ID}.sfmb",  # MAC folder in lower case
+    f"Backups/AABBCC00000/{BACKUP_ID}.sfmb",  # MAC folder too short
+    f"Backups/AABBCC00000A/AABBCC00000A/{BACKUP_ID}.sfmb",  # two folders
+    f"Backups/../{BACKUP_ID}.sfmb",
+    f"/Backups/{BACKUP_ID}.sfmb",
+    f"{BACKUP_ID}.sfmb",
+    f"backups/{BACKUP_ID}.sfmb",
+    "Backups/0123456789ABCDEF.sfmb",  # ID in upper case
+    "Backups/0123456789abcde.sfmb",  # ID too short
+    f"Backups/{BACKUP_ID}.zip",
+    f"Backups/{BACKUP_ID}.sfmb/",
+    f"Backups/{BACKUP_ID}.sfmb\n",
+])
+def test_other_backup_paths_are_refused(path):
+    """A backup path outside both layouts is refused as a damaged manifest, even sealed."""
+    raw = {"path": path, "sha256": "a" * 64, "size": 10}
+    with pytest.raises(TransferError, match="invalid file path"):
+        store_transfer._clean_backup(raw)
+
+
 async def test_import_refused_during_a_check(mgr, net, monkeypatch):
     """The store must not change while a check runs."""
     store(mgr, "Plus1", "1.3.0")
@@ -382,6 +461,33 @@ async def test_first_start_question(mgr, net):
     await mgr.check_import(token, password)
     await mgr.confirm_import(token)
     assert not mgr.first_start_open and mgr.schedule_changed.is_set()
+
+
+async def test_welcome_dialog_keeps_the_question_open_for_the_other_import(mgr, net):
+    """An import of the welcome dialog ("keep_first_start") leaves the question open, so
+    no check starts before the other import; closing the dialog answers it without a
+    "skipped" entry. Without an import the same call is a Skip."""
+    store(mgr, "Plus1", "1.3.0")
+    data, password = await export_bytes(mgr)
+    forget_store(mgr)
+    mgr.first_start_open = True
+    mgr.schedule_changed.clear()
+    token = await stage(mgr, data)
+    await mgr.check_import(token, password)
+    assert (await mgr.confirm_import(token, "tester", True, keep_first_start=True))["stored"] == 1
+    assert mgr.first_start_open and not mgr.schedule_changed.is_set() and mgr.first_start_imported
+    with pytest.raises(ShellyError, match="first-start question"):
+        mgr.reserve_check("all")
+    restarted = type(mgr)(dict(OPTIONS), session=None, token="t")  # a restart before the dialog is closed
+    assert restarted.first_start_open and restarted.first_start_imported
+    restarted.skip_first_start("tester")
+    assert not [e for e in restarted.events.list() if e["kind"] == "setup"]
+    mgr.skip_first_start("tester")
+    assert not mgr.first_start_open and mgr.schedule_changed.is_set() and not mgr.first_start_imported
+    assert not [e for e in mgr.events.list() if e["kind"] == "setup"]
+    mgr.first_start_open = True
+    mgr.skip_first_start("tester")
+    assert [e["action"] for e in mgr.events.list() if e["kind"] == "setup"] == ["skipped"]
 
 
 def test_password_format_and_normalization():
@@ -460,7 +566,7 @@ async def test_no_check_starts_while_an_import_writes_its_files(mgr, net):
     import is storing its files."""
     mgr._import_storing = True
     for args in (("all",), ("device", A)):
-        with pytest.raises(ShellyError, match="Store import in progress"):
+        with pytest.raises(ShellyError, match="Import in progress"):
             mgr.reserve_check(*args)
     mgr._import_storing = False
     mgr.reserve_check("all")

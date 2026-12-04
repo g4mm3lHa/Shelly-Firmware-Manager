@@ -1,16 +1,18 @@
 // Entry module: rendering, tabs and polling. Importing it loads all other modules.
 import {
-  $, api, attachTip, box, closeModal, el, fmt, getState, guarded, hideTip, keepFocus, loadLocal, message, modal, saveLocal, setTip, t, takeState, ui,
+  $, api, attachTip, box, closeModal, el, fmt, getState, guarded, hideTip, keepFocus, loadLocal, message, messageBody, modal, saveLocal, setTip, t,
+  takeState, ui,
 } from "./core.js";
 import {lang} from "./i18n.js";
 import {blockerText, buildChooser, closeRowMenu, loadPrefs, renderDevices, syncChooser} from "./devices.js";
 import {syncProbeButtons} from "./diagnosis.js";
 import {renderFirmware} from "./firmware.js";
 import {mobileQuery, renderLogs} from "./logs.js";
-import {confirmLeave, IMPORT_OWN, importDialog, renderSettings, resetBaseColor, settingsDirty} from "./app-settings.js";
+import {confirmLeave, importDialog, renderSettings, resetBaseColor, settingsDirty} from "./app-settings.js";
 import "./install.js";
 import {renderSchedules} from "./schedules.js";
 import {renderBackups} from "./backups.js";
+import {showDefaultConfigResult} from "./default-config.js";
 import "./device-settings.js";
 
 // ---------------------------------------------------------------- Rendering, tabs & polling
@@ -33,6 +35,7 @@ export function render(force) {
   setTip($("scan"), blockerText(s.scan_blocker, null, s));
   if (s.first_start_open) askFirstStart();
   else if (loadLocal("firstStartAsked")) saveLocal("firstStartAsked", null);   // answered: a reinstallation asks again
+  if (!s.first_start_open) showDefaultConfigResult(s);
   const key = JSON.stringify([ui.view, mobileQuery.matches, s,
     ui.view === "firmware" ? ui.firmware : ui.view === "logs" ? [ui.logs, ui.logsUnreadFrom] : ui.view === "backups" ? ui.backups : null]);
   if (!force && key === ui.rendered) return;
@@ -95,9 +98,11 @@ function renderNotice(info) {
   if (!info.issue) { n.replaceChildren(); return; }
   const buttons = el("div", null, "notice-btns");
   if (info.issue === "first_start") {
-    const imp = el("button", t("Import store"), "primary"), skip = el("button", t("Skip"));
-    imp.onclick = importDialog; skip.onclick = () => skipFirstStart();
-    buttons.append(imp, skip);
+    const imp = el("button", t("Import firmware"), "primary"), backups = el("button", t("Import backups")), skip = el("button", t("Skip"));
+    imp.onclick = () => importDialog("firmware", welcomeHooks("firmware", closeModal));
+    backups.onclick = () => importDialog("backups", welcomeHooks("backups", closeModal));
+    skip.onclick = () => skipFirstStart();
+    buttons.append(imp, backups, skip);
     n.replaceChildren(el("span", t("First start: {text}", {text: FIRST_START})), buttons);
     return;
   }
@@ -106,23 +111,44 @@ function renderNotice(info) {
   n.replaceChildren(el("span", info.message), buttons);
 }
 // Fresh installation (no stored state, also after a reinstallation): before the first
-// check the app asks once whether a firmware store from another instance should be
-// imported. The dialog opens once per browser; the notice bar stays until answered.
-const FIRST_START = t("No check runs until you choose: import a firmware store from another Home Assistant instance, or skip it.");
+// check the app asks once whether a firmware store or backups from another instance should
+// be imported. The dialog opens once per browser; the notice bar stays until answered. An
+// import started from either keeps the question open: its result comes back into the welcome
+// dialog, which offers the other import, and closing it answers the question.
+const FIRST_START = t("No check runs until you choose: import a firmware store or backups from another Home Assistant instance, or skip it.");
+const WELCOME_OWN = t("Import only files you exported yourself. The password proves that a file was not changed after the export – it does not prove who created it. A file from someone else can contain manipulated firmware or settings.");
+// The imports of the welcome dialog (the primary one last) and the results of those done
+const WELCOME_IMPORTS = [["backups", t("Import backups")], ["firmware", t("Import firmware")]];
+const welcomeDone = new Map();
 let firstStartAsked = false;
 /** The welcome dialog, once. */
 function askFirstStart() {
   if (firstStartAsked || loadLocal("firstStartAsked")) return;
   firstStartAsked = true; saveLocal("firstStartAsked", true);
-  modal(WELCOME_TITLE, [
-    el("p", t("Moving from another Home Assistant instance? Import its exported firmware store first: the stored versions (also older ones Shelly no longer offers) and uploads are then available at once.")),
-    el("p", FIRST_START, "hint"), el("div", t("You can also import later: Settings → Firmware & Storage."), "hint"),
-    el("div", IMPORT_OWN, "warnbox")],
-  [{text: t("Skip"), action: () => skipFirstStart(WELCOME_TITLE)}, {text: t("Import store"), kind: "primary", action: importDialog}], "importIcon");
+  welcomeDialog();
 }
-const WELCOME_TITLE = t("Welcome – import a firmware store?");
-/** Answer the first-start question with "Skip": checks may run from now on. An error
- *  keeps the title of the welcome dialog when it was skipped there (title). */
+/** Hooks of an import started for the first-start question: Cancel runs back, the result
+ *  opens the welcome dialog with it. */
+const welcomeHooks = (kind, back) => ({back, done: (text, tone) => { welcomeDone.set(kind, [text, tone]); welcomeDialog(); }});
+/** Welcome dialog: Skip and both imports; after an import its result, the other import and
+ *  Close (also X and Escape), which answers the question. */
+function welcomeDialog() {
+  const done = [...welcomeDone.values()], open = WELCOME_IMPORTS.filter(([kind]) => !welcomeDone.has(kind));
+  const close = () => skipFirstStart(WELCOME_TITLE);
+  modal(WELCOME_TITLE, [
+    ...done.map(([text, tone]) => messageBody(text, tone)),
+    done.length ? null : el("p", t("Moving from another Home Assistant instance? Import its exported firmware store and backups first: the stored versions (also older ones Shelly no longer offers), the uploads and the backups of the device settings are then available at once.")),
+    el("p", done.length ? t("No check runs until you close this dialog.") : FIRST_START, "hint"),
+    el("div", t("You can also import later: Settings → Firmware & Storage and Settings → Backups."), "hint"),
+    open.length ? el("div", WELCOME_OWN, "warnbox") : null].filter(Boolean),
+  [done.length ? {text: t("Close"), cancel: true, action: close} : {text: t("Skip"), action: close},
+    ...open.map(([kind, label], i) => ({text: label, kind: i === open.length - 1 ? "primary" : "",
+      action: () => importDialog(kind, welcomeHooks(kind, welcomeDialog))}))], "importIcon");
+}
+const WELCOME_TITLE = t("Welcome – import a firmware store or backups?");
+/** Answer the first-start question with "Skip", or with "Close" after an import of the
+ *  welcome dialog: checks may run from now on. An error keeps the title of the welcome
+ *  dialog when it was answered there (title). */
 async function skipFirstStart(title) {
   await guarded(title || t("First start"), title ? "importIcon" : undefined, async () => { await api("api/first-start/skip", {}); closeModal(); });
 }
@@ -174,10 +200,10 @@ const POLL_IDLE_MS = 30000, POLL_BUSY_MS = 3000;
 // long after it, so the Devices, Schedules and Logs tabs show it at once
 const DUE_DELAY_MS = 2000;
 let duePolled = 0;   // time of the last job the page refreshed for (epoch s)
-/** Something runs: a check, an installation, a schedule run, a backup run, a restore or
- *  another device activity. */
+/** Something runs: a check, an installation, a schedule run, a backup run, a restore, a
+ *  default configuration being set or another device activity. */
 const isActive = s => !!(s && (s.busy || s.progress || s.schedule_running || (s.backup_job && !s.backup_job.finished) ||
-  (s.restore && !s.restore.finished) || s.devices.some(d => d.installing || d.activity)));
+  (s.restore && !s.restore.finished) || (s.default_config_job && !s.default_config_job.finished) || s.devices.some(d => d.installing || d.activity)));
 /** Time of the next schedule run or scheduled installation the page has not refreshed
  *  for yet (epoch s; Infinity: none). */
 function nextDue(s) {

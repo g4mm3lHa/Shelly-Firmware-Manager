@@ -25,7 +25,7 @@ as the UI change). Read when you change the Schedules tab or the schedule dialog
 - **Run now (F19 b):** play icon before the pencil of each schedule; confirmation dialog
   "Run schedule now?" (blue "Run now"); greyed out with "Not available – <reason>" as
   tooltip while another run, a check, installations, single-device checks, a reload, a
-  restore, a backup run, a store import or the first-start question block a run
+  restore, a backup run, a store or backup import or the first-start question block a run
   (`run_blocker`); the API refuses by the same rule (F9 a, approved 2026-11-29).
 - **Running and last result (live test rc1, approved 2026-11-22):** a run shows "Running …" under
   "Last run" only; no line under the page title. Counts relate to all chosen devices,
@@ -49,10 +49,17 @@ as the UI change). Read when you change the Schedules tab or the schedule dialog
   answer and does not (or whose last check failed with an error) makes the run an Error
   (live test rc2, approved 2026-11-23). Logs: kind "Backup" and
   filter "Backups" (stored, failed, restored, deleted, downloaded, imported, removed by
-  the limit); the run of a schedule stays one entry of the kind "Schedule" and is shown
+  the limit; default configurations have their own kind and filter, see `common.md`); the run of a schedule stays one entry of the kind "Schedule" and is shown
   by both filters.
 - **Areas (3.12.0, C1 8 a/c, approved 2026-11-24):** third choice "Areas (new devices of an
   area are included automatically)" between "All Shellys" and "Selected devices", offered
   while a device has an area: the areas and "Without area" to tick, each with "n devices";
   the radio shows the device count. Stored as areas, resolved at every run. The list names
   "Areas: A, B (n)".
+- **Backup type (3.15.0, PLAN.md decision 8):** field "Backup type" for the action Backup:
+  App backup / Device backup (native). The device backup is offered only while "Store keys
+  of device backups" is on; otherwise greyed out with the explanation and the setting. A
+  run of device backups backs up every device (restart, no "unchanged"); devices that cannot
+  get an app backup ("n stored (x device backups, y app backups)", warning). Switching the
+  setting off pauses these schedules (off, hint "No device backup without stored keys"
+  under the name) until they are saved again; "Run now" is refused meanwhile.

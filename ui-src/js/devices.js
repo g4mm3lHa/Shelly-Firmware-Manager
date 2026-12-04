@@ -11,6 +11,7 @@ import {
 } from "./device-settings.js";
 import {load, render} from "./main.js";
 import {openDeviceBackups, reasonLabel} from "./backups.js";
+import {defaultConfigLine, defaultConfigPill, manageable, openDefaultConfig} from "./default-config.js";
 import {afterUpdateNote, gettingStartedCard, openComparison, openReport, unreachableBlock} from "./diagnosis.js";
 import {certLabel, certPill, certificateLine, certificateState, httpsOff, httpsOffLine, needsReview} from "./certificates.js";
 import {SECURITY_ITEMS, anyArea, areaFilterNode, areaMatch, saveCsv, securityStrip, syncAreaFilter} from "./overview.js";
@@ -51,18 +52,20 @@ const BLOCKER_TEXTS = {installing: () => t("Installation is running"), checking:
   planned: (s, d) => t("Install at {time}", {time: d.planned ? d.planned.at_text : "–"}),
   removed: () => t("“Install at” is not possible: the device was removed from Home Assistant"),
   store_fallback: () => t("A stored version is offered without the answer of the Shelly update server – check the device again first"),
-  first_start: () => t("Not before the first-start question is answered (import a firmware store or skip it)"),
-  store_import: () => t("Store import in progress"), backup_running: () => t("A backup run is in progress"),
+  first_start: () => t("Not before the first-start question is answered (import a firmware store or backups, or skip it)"),
+  store_import: () => t("Import in progress"), backup_running: () => t("A backup run is in progress"),
   certificate: (s, d) => httpsOff(d) ? t("HTTPS is switched off on the Shelly – decide on its own in the device's status")
-    : t("The certificate of the Shelly needs your review")};
+    : t("The certificate of the Shelly needs your review"),
+  other_shelly: () => t("Another Shelly answers at this address")};
 /** Text of a blocker code of the server ("" for none). */
 export function blockerText(code, d, s = ui.state || {}) {
   if (!code) return "";
   return BLOCKER_TEXTS[code] ? BLOCKER_TEXTS[code](s, d || {}) : code;
 }
 // Settings can be read and changed (also restart and password) while edit_blocker names
-// nothing: the device was reached and no installation, check, reload, restore or restart
-// runs on it; a greyed-out control names the reason in its tooltip
+// nothing: the device was reached, its last check found no other Shelly at its address and
+// no installation, check, reload, restore or restart runs on it; a greyed-out control names
+// the reason in its tooltip
 const editable = d => !d.edit_blocker;
 /** Tooltip line of a greyed-out settings control: the reason; "" while editable. */
 const blockedLine = d => d.edit_blocker ? "\n" + t("Not available – {reason}", {reason: blockerText(d.edit_blocker, d)}) : "";
@@ -209,7 +212,8 @@ function showStatus(d) {
       [t("Build date"), held(d) ? d.hold.built : d.offer_version ? d.offer_date : null],
       [t("Previous version"), d.way_back ? (d.way_back.stored ? t("{version} is stored", {version: d.way_back.version}) : t("{version} is not stored", {version: d.way_back.version})) : null],
       [t("Source"), provided ? OFFER_SOURCES[d.offer_source] : null]])),
-    section(t("Device"), valueList([[t("Model"), modelGen(d)], [t("Firmware ID"), d.type], ["NTP", d.ntp], [t("Certificate"), certificateState(d)]])),
+    section(t("Device"), valueList([[t("Model"), modelGen(d)], [t("Firmware ID"), d.type], ["NTP", d.ntp], [t("Certificate"), certificateState(d)],
+      [t("Default configuration"), defaultConfigLine(d)]])),
     section(t("History"), valueList([[t("Last check"), fmt(d.last_check)], [t("Last success"), fmt(d.last_success)],
       [t("Last update"), fmt(d.last_update)]])),
     backupsSection(d)].filter(Boolean),
@@ -326,15 +330,38 @@ function actionButton(d, item, labeled) {
   }
   return node;
 }
-/** Icon strip of the action column (and labeled buttons in the mobile details). */
-function actionStrip(d, labeled) {
-  const strip = box("div", labeled ? "act-strip labeled" : "act-strip", aopButton(d, labeled), ...ACTION_ITEMS.map(item => actionButton(d, item, labeled)));
+/** Restart icon: dark, no state colour; greyed out while the device cannot be changed. */
+function restartButton(d, labeled) {
   const r = el("button", null, "act restart"); r.append(icon("restart")); if (labeled) r.append(el("span", t("Restart")));
   r.setAttribute("aria-label", t("Restart {name}", {name: d.name})); attachTip(r, () => t("Restart") + blockedLine(d));
   r.disabled = !editable(d); r.onclick = () => restartDevice(d);
-  strip.append(r);
-  return strip;
+  return r;
 }
+/** Icon of a row menu entry in the action column (see MENU_ACTIONS): dark without state
+ *  colour, yellow while its state is set; same availability as the entry in the row menu.
+ *  An entry the row menu leaves out for this device is shown greyed out (the icons keep
+ *  their places in the rows). */
+function menuIcon(d, item, c) {
+  const e = item.entry(d, c), label = e ? e.label : item.label;
+  const text = !e ? t("{label}: not available for this device", {label}) : e.enabled ? label : `${label}\n${e.why || e.note || ""}`.trim();
+  const node = e && e.href ? el("a") : el("button");
+  node.className = `act ${e && e.set ? "c-warn" : "c-plain"}`; node.append(icon((e && e.icon) || item.icon));
+  node.setAttribute("aria-label", `${text} (${d.name})`); attachTip(node, () => text, !e);
+  if (!e) node.setAttribute("aria-disabled", "true");   // keeps hover/focus/tap for the explanation
+  else if (e.href) { node.href = e.href; node.target = "_blank"; node.rel = "noopener noreferrer"; }
+  else { node.disabled = !e.enabled; node.onclick = e.run; }
+  return node;
+}
+/** Icon strip of the action column: the icons chosen in "Action icons" in their order
+ *  (shownActions). labeled = mobile details: the ten feature icons as labeled buttons,
+ *  independent of that choice. */
+function actionStrip(d, labeled) {
+  if (labeled) return box("div", "act-strip labeled", ...FEATURE_ICONS.map(a => a.node(d, true)));
+  const c = menuContext(d);
+  return box("div", "act-strip", ...shownActions().map(a => a.entry ? menuIcon(d, a, c) : a.node(d, false)));
+}
+/** Why the default configuration of a device cannot be changed now ("" while possible). */
+const defaultBlocked = d => d.default_config_blocker ? t("Not available – {reason}", {reason: blockerText(d.default_config_blocker, d)}) : "";
 /** Ignored devices: additional yellow marker next to the status, no function. */
 const ignoredPill = d => d.ignored ? el("span", t("Ignored"), "pill p-ignored") : null;
 // Tooltip of the "Removed" marker: still reachable at the last address or not (unknown
@@ -518,8 +545,10 @@ const COLUMNS = {
     // Updated: what the comparison with the backup before the update found
     return [line, sub, justUpdated(d) ? afterUpdateNote(d) : null].filter(Boolean);
   }},
-  status: {label: t("Status"), sort: statusLabel, cell: d => [box("div", "status-cell", statusCell(d), installButton(d), ignoredPill(d), removedPill(d))]},
-  action: {label: t("Action"), cell: d => [actionStrip(d)]},
+    status: {label: t("Status"), sort: statusLabel, cell: d => [box("div", "status-cell", statusCell(d), installButton(d), ignoredPill(d), removedPill(d),
+      defaultConfigPill(d, defaultBlocked(d)))]},
+    // Head: the icon of the chooser "Action icons" after the title
+    action: {label: t("Action"), head: () => actionsHeadButton(), cell: d => [actionStrip(d)]},
   last_update: {label: t("Last update"), optional: true, sort: d => d.last_update, cell: d => [el("span", fmt(d.last_update), "nowrap")]},
   host_name: {label: t("Host name"), optional: true, sort: d => d.host_name, cell: d => [el("span", d.host_name || "–", "num")]},
   // NTP server: a click opens the NTP dialog of the device (like "NTP server" of the row menu)
@@ -554,6 +583,7 @@ export function loadPrefs() {
   for (const [i, k] of DATA_COLUMNS.entries()) if (!order.includes(k)) order.splice(i ? order.indexOf(DATA_COLUMNS[i - 1]) + 1 : 0, 0, k);
   prefs.devices = {sort: sort[1] === "desc" ? sort : [sort[0], "asc"],
     hidden: Array.isArray(stored.hidden) ? [...stored.hidden.filter(known), ...added] : base.hidden, order};
+  loadActionPrefs();
 }
 /** Change the sort order (toolbar control and column heads share it). */
 function setSort(value) { prefs.devices.sort = value; savePrefs(); render(true); }
@@ -635,6 +665,7 @@ function tableHead() {
       };
     }
     if (col.sort) th.onclick = () => setSort([key, sKey === key && dir === "asc" ? "desc" : "asc"]);
+    if (col.head) th.append(col.head());
     tr.append(th);
   }
   return box("thead", null, tr);
@@ -710,6 +741,9 @@ export function renderDevices() {
   if (ui.devFilter === "hold" && !(s.offer_after_days > 0)) ui.devFilter = "all";
   devFilter.set(ui.devFilter, Object.fromEntries(FILTERS.map(([key, , fn]) => [key, key === "others" ? others.length : found.filter(fn).length])));
   devSort.set(prefs.devices.sort);
+  // Width of the action column: icons per row (at most 5, fewer make the column narrower)
+  $("dev-cards").style.setProperty("--act-n", String(Math.min(ACT_PER_ROW, shownActions().length)));
+  syncActionChooser();
   const rows = found.filter(filterFn(ui.devFilter)), bySection = new Map(SECTIONS.map(([key]) => [key, []]));
   shownRows = rows;
   for (const d of rows) bySection.get(sectionOf(d)).push(d);
@@ -844,19 +878,80 @@ searchTool($("dev-search"));
 // ---------------------------------------------------------------- Row menu ⋮
 const rowmenu = $("rowmenu");
 let menuOwner = null;   // label of the ⋮ button the open menu belongs to
+/** What the row menu entries of a device depend on: the state, whether its settings can be
+ *  changed (edit_blocker) and the reason of menu_blocker (the full check or work on this
+ *  device itself; "" while nothing blocks). */
+function menuContext(d) {
+  const s = ui.state || {}, blocked = blockerText(d.menu_blocker, d, s);
+  return {s, can: editable(d), blocked, why: blocked ? t("Not available – {reason}", {reason: blocked}) : ""};
+}
+// Permanent entries of the row menu – also selectable as action icons (default off, after the
+// ten feature icons; one rule for both places). key: stored in the browser, never rename;
+// label / icon: in the chooser "Action icons"; offered(s): app-wide condition (option) – while
+// false the entry is neither in the row menu nor in the chooser nor in the action column;
+// entry(d, c) (c of menuContext): the entry for this device or null where the row menu leaves
+// it out: {label, run | href, enabled, note (hint below it in the row menu, also the
+// tooltip of the greyed-out icon), why (only the tooltip of the greyed-out icon), set (yellow
+// icon: a state of the device is set), icon (other icon for this state)}.
+const MENU_ACTIONS = [
+  {key: "check", icon: "update", label: t("Check for updates"),
+    entry: (d, c) => ({label: t("Check for updates"), run: () => checkDevice(d), enabled: !c.blocked, why: c.why})},
+  // Downgrade to a stored older version – Gen2+ only, also up to date / ignored devices,
+  // and only while the option "Allow downgrades" is on (else the entry is not shown).
+  // Disabled (no dialog) while no older version is stored or something blocks it; a
+  // scheduled installation blocks it like "Install", a stored version offered without the
+  // update server's answer until the next check: disabled with the hint below it
+  {key: "downgrade", icon: "history", label: t("Downgrade"), offered: s => !!s.allow_downgrade, entry: d => {
+    if (!(d.gen >= 2)) return null;
+    if (d.planned) return {label: t("Downgrade"), run: () => {}, enabled: false, note: t("Cancel the scheduled installation first")};
+    const reason = d.downgrade_blocker ? blockerText(d.downgrade_blocker, d) : "";
+    return {label: t("Downgrade"), run: () => openDowngrade(d), enabled: !d.downgrade_blocker && d.downgrades > 0,
+      note: d.downgrade_blocker === "store_fallback" ? reason : "",
+      why: reason ? t("Not available – {reason}", {reason}) : t("No older version is stored")};
+  }},
+  {key: "details", icon: "info", label: t("Device details"), entry: d => ({label: t("Device details"), run: () => showStatus(d), enabled: true})},
+  {key: "reload", icon: "sync", label: t("Reload device info"),
+    entry: (d, c) => ({label: t("Reload device info"), run: () => reloadDevice(d), enabled: !c.blocked && !!d.ip, why: c.why || NO_ADDRESS})},
+  {key: "web", icon: "openNew", label: t("Open web UI"), entry: d => webUrl(d) ? {label: t("Open web UI"), href: webUrl(d), enabled: true} : null},
+  {key: "ntp", icon: "clock", label: t("NTP server"),
+    entry: (d, c) => ({label: t("NTP server"), run: () => editValue(d, "ntp"), enabled: c.can, why: blockedLine(d).trim()})},
+  {key: "backups", icon: "backup", label: t("Backups"), entry: d => ({label: t("Backups"), run: () => openDeviceBackups(d.id), enabled: true})},
+  // Default configuration – only while "Manage default configurations" is on and only for a
+  // device that can keep one; yellow while one is set. Greyed out with its reason below it
+  // unless the common hint of the menu (menu_blocker) already names one
+  {key: "default_config", icon: "fileCog", label: t("Default configuration"), offered: s => !!s.default_config_manage,
+    entry: (d, c) => manageable(d) ? {label: t("Default configuration"), run: () => openDefaultConfig(d), enabled: !d.default_config_blocker,
+      note: c.blocked ? "" : defaultBlocked(d), why: defaultBlocked(d), set: !!(d.default_config && d.default_config.exists)} : null},
+  // Ignore – a device removed from Home Assistant cannot be ignored, it can be removed from
+  // the list instead; an ignored device shows the icon yellow ("Resume device")
+  {key: "ignore", icon: "eyeOff", label: t("Ignore device"), entry: (d, c) => d.removed ?
+    {label: t("Remove from list"), icon: "delete", run: () => forgetDevice(d), enabled: !c.blocked, why: c.why} :
+    {label: d.ignored ? t("Resume device") : t("Ignore device"), run: () => setIgnored(d, !d.ignored), enabled: !d.installing, set: !!d.ignored,
+      why: t("Not available – {reason}", {reason: blockerText("installing", d)})}},
+];
+const menuAction = key => MENU_ACTIONS.find(a => a.key === key);
 /** Open the action menu of a device next to its ⋮ button. Choosing an entry and the
- *  Escape key return the keyboard focus to that button. */
+ *  Escape key return the keyboard focus to that button. The permanent entries come from
+ *  MENU_ACTIONS (same availability as their action icons). */
 function openRowMenu(d, anchor) {
-  const can = editable(d), items = [];
+  const c = menuContext(d), can = c.can, items = [];
   menuOwner = anchor.getAttribute("aria-label");
   const add = (text, fn, enabled = can, cls = "") => {
     const b = el("button", text, cls); b.role = "menuitem"; b.disabled = !enabled;
     b.onclick = () => { closeRowMenu(true); fn(); }; items.push(b);
   };
+  // One permanent entry (left out while its option is off or the device has none) with its hint
+  const put = key => {
+    const item = menuAction(key), e = (!item.offered || item.offered(c.s)) && item.entry(d, c);
+    if (!e) return;
+    if (e.href) { const a = externalLink(e.label, e.href); a.role = "menuitem"; items.push(a); }
+    else add(e.label, e.run, e.enabled);
+    if (e.note) items.push(el("div", e.note, "menu-hint"));
+  };
   // The full check blocks everything; otherwise only work on this device itself (menu_blocker)
-  const s = ui.state || {}, blocked = blockerText(d.menu_blocker, d, s);
+  const s = c.s, blocked = c.blocked;
   // Group 1: updates
-  add(t("Check for updates"), () => checkDevice(d), !blocked);
+  put("check");
   if (installable(d)) add(t("Install update"), () => openInstall([d]), true);   // only for Ready
   if (held(d)) add(t("Offer update now"), () => offerNow(d), !blocked);
   // Scheduled installation: install it now (the usual dialog; possible while only the plan
@@ -869,39 +964,26 @@ function openRowMenu(d, anchor) {
   }
   // "Install at" of the installation dialog is not offered for this device: the reason below "Install update" (plan_blocker)
   if (d.plan_blocker && installable(d)) items.push(el("div", blockerText(d.plan_blocker, d, s), "menu-hint"));
-  // Downgrade to a stored older version – Gen2+ only, also up to date / ignored devices,
-  // and only while the option "Allow downgrades" is on (else the entry is not shown).
-  // Disabled (no dialog) while no older version is stored or something blocks it; a
-  // scheduled installation blocks it like "Install", a stored version offered without the
-  // update server's answer until the next check: disabled with the hint below it
-  if (d.gen >= 2 && s.allow_downgrade && d.planned) {
-    add(t("Downgrade"), () => {}, false); items.push(el("div", t("Cancel the scheduled installation first"), "menu-hint"));
-  } else if (d.gen >= 2 && s.allow_downgrade) {
-    add(t("Downgrade"), () => openDowngrade(d), !d.downgrade_blocker && d.downgrades > 0);
-    // A stored version offered without the update server's answer: the next check decides first
-    if (d.downgrade_blocker === "store_fallback") items.push(el("div", blockerText(d.downgrade_blocker, d, s), "menu-hint"));
-  }
+  put("downgrade");
   // Group 2: the device itself
   items.push(el("hr"));
-  add(t("Device details"), () => showStatus(d), true);
+  put("details");
   // Until the next check of the device (the check after an intermediate version keeps it)
   if (d.after_update) add(t("Comparison after update"), () => openComparison(d), true);
-  add(t("Reload device info"), () => reloadDevice(d), !blocked && !!d.ip);
-  if (blocked) items.push(el("div", t("Not available – {reason}", {reason: blocked}), "menu-hint"));   // reason, also for touch
-  const url = webUrl(d);
-  if (url) { const a = externalLink(t("Open web UI"), url); a.role = "menuitem"; items.push(a); }
+  put("reload");
+  if (blocked) items.push(el("div", c.why, "menu-hint"));   // reason, also for touch
+  put("web");
   // Group 3: device settings
   items.push(el("hr"));
-  add(t("NTP server"), () => editValue(d, "ntp"));
+  put("ntp");
   add(t("Power-on action"), () => editAop(d), can && !!(d.outputs && d.outputs.length));
   add(t("Eco mode"), () => editSwitch(d, "eco"), can && typeof d.eco === "boolean");
   add(d.password_set ? t("Device password (stored)") : t("Device password"), () => editPassword(d));
-  add(t("Backups"), () => openDeviceBackups(d.id), true);
-  // Group 4: ignore – a device removed from Home Assistant cannot be ignored, it can be
-  // removed from the list instead
+  put("backups");
+  put("default_config");
+  // Group 4: ignore (or remove from the list)
   items.push(el("hr"));
-  if (d.removed) add(t("Remove from list"), () => forgetDevice(d), !blocked);
-  else add(d.ignored ? t("Resume device") : t("Ignore device"), () => setIgnored(d, !d.ignored), !d.installing);
+  put("ignore");
   // Group 5: restart
   items.push(el("hr"));
   add(t("Restart"), () => restartDevice(d), can, "red");
@@ -959,8 +1041,130 @@ export function closeRowMenu(refocus) {
 }
 document.addEventListener("click", e => { if (!rowmenu.hidden && !rowmenu.contains(e.target) && !e.target.closest("td.c-menu")) closeRowMenu(); });
 document.addEventListener("keydown", e => { if (e.key === "Escape") { closeRowMenu(true); hideTip(); } });
-// Scrolling closes the menu – not the restored sideways position of a new rendering (see renderDevices)
+// Scrolling closes the menu and the list "Action icons" – not the restored sideways position of a new rendering (see renderDevices)
 addEventListener("scroll", e => {
   if (e.target instanceof HTMLElement && e.target.dataset.restored) { delete e.target.dataset.restored; return; }
   closeRowMenu(e);
+  if (!actPop.hidden && !actPop.contains(e.target)) closeActionChooser();   // the list "Action icons" scrolls inside itself
 }, true);
+
+// ---- Action icons
+// Choice of the icons in the action column (wide screens; phone tiles keep the ten feature
+// icons): the icon in the head of the column opens the list "Action icons" – per icon a tick
+// (shown) and arrows (order), "Reset action icons" last; at least one icon stays shown; a
+// dot on the head icon while the choice differs from the default. Kept per browser like the
+// columns. At most ACT_PER_ROW icons per row, any number of rows.
+const ACT_PER_ROW = 5;
+// The ten feature icons (default: shown, in this order); node(d, labeled) builds the icon
+const FEATURE_ICONS = [
+  {key: "aop", icon: "aop", label: t("Power-on action"), node: (d, labeled) => aopButton(d, labeled)},
+  ...ACTION_ITEMS.map(item => ({key: item.key, icon: item.icon, label: item.label, node: (d, labeled) => actionButton(d, item, labeled)})),
+  {key: "restart", icon: "restart", label: t("Restart"), node: (d, labeled) => restartButton(d, labeled)},
+];
+// Every selectable icon in its default order: the feature icons, then the permanent row menu
+// entries (default: hidden). A new row menu entry in MENU_ACTIONS is selectable at once.
+const ACTION_ICONS = [...FEATURE_ICONS, ...MENU_ACTIONS];
+const actionIcon = key => ACTION_ICONS.find(a => a.key === key);
+const defaultActions = () => ({order: ACTION_ICONS.map(a => a.key), hidden: MENU_ACTIONS.map(a => a.key)});
+let actPrefs = defaultActions();
+const saveActionPrefs = () => saveLocal("actionIcons", actPrefs);
+/** False for an icon whose option is off right now (e.g. Downgrade without "Allow downgrades"). */
+const offeredAction = a => !a.offered || a.offered(ui.state || {});
+/** Adopt the stored choice of this browser: unknown keys are dropped; an icon added since
+ *  then takes its default place and its default (feature icons shown, menu entries hidden). */
+function loadActionPrefs() {
+  const raw = loadLocal("actionIcons"), stored = raw && typeof raw === "object" ? raw : {}, keys = ACTION_ICONS.map(a => a.key);
+  const order = [...new Set((Array.isArray(stored.order) ? stored.order : []).filter(k => keys.includes(k)))];
+  const added = keys.filter(k => !order.includes(k) && menuAction(k));
+  for (const [i, k] of keys.entries()) if (!order.includes(k)) order.splice(i ? order.indexOf(keys[i - 1]) + 1 : 0, 0, k);
+  const hidden = Array.isArray(stored.hidden) ? [...new Set([...stored.hidden.filter(k => keys.includes(k)), ...added])] : defaultActions().hidden;
+  actPrefs = {order, hidden};
+}
+/** Offered icons in the chosen order; shown: only those with a tick. */
+const offeredActions = (p = actPrefs) => p.order.map(actionIcon).filter(offeredAction);
+/** Icons of the action column; the default ones while none of the chosen is offered right now. */
+function shownActions() {
+  const shown = offeredActions().filter(a => !actPrefs.hidden.includes(a.key));
+  return shown.length ? shown : offeredActions(defaultActions()).filter(a => !defaultActions().hidden.includes(a.key));
+}
+/** True while the shown icons or their order differ from the default (offered icons only). */
+function actionsChanged() {
+  const sig = p => offeredActions(p).map(a => (p.hidden.includes(a.key) ? "-" : "+") + a.key).join();
+  return sig(actPrefs) !== sig(defaultActions());
+}
+/** Show or hide one icon; the last shown icon stays. */
+function toggleAction(key) {
+  const shown = offeredActions().filter(a => !actPrefs.hidden.includes(a.key));
+  if (!actPrefs.hidden.includes(key) && shown.length === 1 && shown[0].key === key) return;
+  actPrefs.hidden = actPrefs.hidden.includes(key) ? actPrefs.hidden.filter(k => k !== key) : [...actPrefs.hidden, key];
+  saveActionPrefs(); render(true);
+}
+/** Move an icon one place up (-1) or down (1) among the offered icons. */
+function moveAction(key, step) {
+  const list = offeredActions().map(a => a.key), other = list[list.indexOf(key) + step];
+  if (!other) return;
+  const order = [...actPrefs.order], i = order.indexOf(key), j = order.indexOf(other);
+  [order[i], order[j]] = [order[j], order[i]];
+  actPrefs.order = order; saveActionPrefs(); render(true);
+}
+// The list is one popover for all tables (the column heads are rebuilt by every rendering):
+// fixed below the head icon, open across renderings; a click outside, Escape or scrolling
+// the page closes it
+const actPop = box("div", "act-pop sort-menu"); actPop.id = "act-icons"; actPop.role = "menu"; actPop.hidden = true;
+const actRows = new Map(ACTION_ICONS.map(a => {
+  const pick = el("button", null, "sort-item act-pick"); pick.type = "button"; pick.role = "menuitemcheckbox";
+  pick.append(box("span", "act-tick", icon("check")), icon(a.icon), el("span", a.label)); pick.onclick = () => toggleAction(a.key);
+  const up = iconButton("chevronUp", t("Move {name} up", {name: a.label}), () => moveAction(a.key, -1), "act-move");
+  const down = iconButton("chevronDown", t("Move {name} down", {name: a.label}), () => moveAction(a.key, 1), "act-move");
+  return [a.key, {row: box("div", "act-row", pick, up, down), pick, up, down}];
+}));
+const actReset = el("button", t("Reset action icons"), "sort-item"); actReset.type = "button"; actReset.role = "menuitem";
+actReset.onclick = () => { actPrefs = defaultActions(); saveActionPrefs(); render(true); };
+const actList = box("div", "act-rows");
+actPop.append(el("div", t("Action icons"), "pop-title"), actList, el("hr"), actReset);
+document.body.append(actPop);
+/** Head icon of the action column: opens / closes the list; dot while the choice differs from the default. */
+function actionsHeadButton() {
+  const b = iconButton("tune", t("Action icons"), () => actPop.hidden ? openActionChooser(b) : closeActionChooser(true), "act-cfg");
+  b.type = "button"; b.setAttribute("aria-haspopup", "true"); b.setAttribute("aria-expanded", String(!actPop.hidden));
+  b.draggable = false; b.classList.toggle("has-value", actionsChanged());
+  return b;
+}
+/** Ticks, arrows and order of the list from the choice; keeps the keyboard focus inside it. */
+function syncActionChooser() {
+  const list = offeredActions(), shown = list.filter(a => !actPrefs.hidden.includes(a.key));
+  const focused = actPop.contains(document.activeElement) ? document.activeElement : null;
+  for (const [key, r] of actRows) r.row.hidden = !list.some(a => a.key === key);
+  const rows = actPrefs.order.map(k => actRows.get(k).row);
+  if (rows.some((row, i) => actList.children[i] !== row)) actList.replaceChildren(...rows);
+  list.forEach((a, i) => {
+    const r = actRows.get(a.key), on = shown.includes(a), last = on && shown.length === 1;
+    r.pick.setAttribute("aria-checked", String(on));
+    if (last) r.pick.setAttribute("aria-disabled", "true"); else r.pick.removeAttribute("aria-disabled");
+    setTip(r.pick, last ? t("At least one action icon stays shown.") : "");
+    r.up.disabled = i === 0; r.down.disabled = i === list.length - 1;
+  });
+  // Moving a row loses the focus, an arrow at the end of the list is disabled: back to the clicked control or its tick
+  if (focused && (focused.disabled || document.activeElement !== focused)) {
+    (focused.disabled ? focused.closest(".act-row").querySelector(".act-pick") : focused).focus({preventScroll: true});
+  }
+}
+/** Open the list below the head icon (right edges aligned, inside the window). */
+function openActionChooser(anchor) {
+  closeRowMenu(); hideTip(); syncActionChooser(); actPop.hidden = false;
+  for (const b of document.querySelectorAll("#dev-cards .act-cfg")) b.setAttribute("aria-expanded", "true");
+  const r = anchor.getBoundingClientRect();
+  actPop.style.top = Math.max(8, Math.min(r.bottom + 6, innerHeight - actPop.offsetHeight - 8)) + "px";
+  actPop.style.left = Math.max(8, r.right - actPop.offsetWidth) + "px";
+  const first = actPop.querySelector(".act-pick"); if (first) first.focus();
+}
+/** Close the list; refocus: the keyboard focus returns to the head icon (the first table's). */
+function closeActionChooser(refocus) {
+  if (actPop.hidden) return;
+  actPop.hidden = true;
+  for (const b of document.querySelectorAll("#dev-cards .act-cfg")) b.setAttribute("aria-expanded", "false");
+  const button = refocus && document.querySelector("#dev-cards .act-cfg");
+  if (button) button.focus({preventScroll: true});
+}
+document.addEventListener("click", e => { if (!actPop.hidden && !actPop.contains(e.target) && !e.target.closest(".act-cfg")) closeActionChooser(); });
+document.addEventListener("keydown", e => { if (e.key === "Escape" && !actPop.hidden) closeActionChooser(true); });

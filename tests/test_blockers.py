@@ -95,7 +95,7 @@ async def test_app_wide_buttons_name_why_they_cannot_start(mgr):
     mgr._import_storing = True
     s = mgr.public_state()
     assert s["scan_blocker"] == s["run_blocker"] == manager_core.BLOCK_STORE_IMPORT and s["backup_blocker"] is None
-    with pytest.raises(shelly.ShellyError, match="Store import in progress"):
+    with pytest.raises(shelly.ShellyError, match="Import in progress"):
         mgr.reserve_check("all")
     mgr._import_storing = False
     mgr.progress = {"kind": "all", "total": 0, "done": 0, "errors": 0, "phase": "queued"}
@@ -218,10 +218,10 @@ async def test_password_state_reads_the_protection_live(client, mgr, monkeypatch
     """The password dialog reads the protection before it opens (CSRF like every POST);
     another Shelly at the address and a device that restarts are refused."""
     await mgr.scan()
-    answer = {"id": mgr.devices[A]["shelly_id"]}
+    answer = {"id": mgr.devices[A]["shelly_id"], "mac": mgr.devices[A]["mac"]}
 
     async def status(_session, _origin):
-        return shelly.Protection(True, answer["id"], answer["id"])
+        return shelly.Protection(True, answer["id"], answer["id"], mac=answer["mac"])
 
     monkeypatch.setattr(shelly, "protection_status", status)
     mgr.devices[A]["auth_enabled"] = None
@@ -235,6 +235,10 @@ async def test_password_state_reads_the_protection_live(client, mgr, monkeypatch
     r = await client.post(url, json={}, headers=csrf_headers(client))
     assert r.status >= 400 and "Another Shelly answers at this address" in await r.text()
     answer["id"] = mgr.devices[A]["shelly_id"]
+    answer["mac"] = "FFFFFFFFFFFF"  # another MAC address: another Shelly as well
+    r = await client.post(url, json={}, headers=csrf_headers(client))
+    assert r.status >= 400 and await r.text() == "Another Shelly answers at this address"
+    answer["mac"] = mgr.devices[A]["mac"]
     mgr.restarting[A] = asyncio.Event()
     r = await client.post(url, json={}, headers=csrf_headers(client))
     assert r.status >= 400 and await r.text() == manager_core.BLOCKER_TEXTS["restarting"]

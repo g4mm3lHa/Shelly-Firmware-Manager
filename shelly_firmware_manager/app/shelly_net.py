@@ -163,6 +163,26 @@ async def resolve_device_origin(configuration_url: str | None) -> str:
     return f"{parts.scheme}://{host}:{port}"
 
 
+def lan_origin(origin: object) -> bool:
+    """True if origin is an origin resolve_device_origin may have made: 'http://<ip>[:<port>]'
+    or 'https://<ip>[:443]' with an IP address (IPv6 in brackets) inside LAN_NETWORKS and
+    nothing else (no user name, password, path, query or fragment). Used for origins read
+    from the state file, which was not written by this check."""
+    if not isinstance(origin, str):
+        return False
+    try:
+        parts = urlsplit(origin)
+        port = parts.port or DEFAULT_PORTS.get(parts.scheme)
+        ip = ipaddress.ip_address(parts.hostname or "")
+    except ValueError:  # invalid port, brackets or IP address (also a host name)
+        return False
+    if parts.scheme not in DEFAULT_PORTS or (parts.scheme == "https" and port != HTTPS_PORT):
+        return False
+    if parts.username or parts.password or parts.path not in ("", "/") or parts.query or parts.fragment:
+        return False
+    return is_lan_address(ip)
+
+
 def origin_ip(origin: str) -> str | None:
     """IP address from an origin created by resolve_device_origin."""
     return urlsplit(origin).hostname

@@ -21,6 +21,8 @@ Nothing is installed without your approval.
 - Schedules restart Shellys or switch their cloud or Bluetooth at fixed times.
 - Backups of the device settings (scripts, schedules and webhooks included): by hand,
   before every installation and on a schedule; compare and restore part by part.
+  Shellys with firmware 2.2.0 or newer also make complete device backups and keep a
+  default configuration for a factory reset.
 - English, German, Dutch, French, Italian, Spanish, Polish, Portuguese (machine translated).
 
 Requires Home Assistant 2026.10 or newer and the Home Assistant Shelly integration (the

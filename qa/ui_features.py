@@ -38,9 +38,12 @@ Suites, in this order (the last three change the demo state in their last case):
 - store_transfer      Settings block "Firmware store" and card "Device Passwords",
                       export (password once, download), import (check, counts,
                       confirm), passwords of several devices (selection, steps,
-                      confirmation), first-start question with notice bar, files
-                      above the Ingress limit sent in parts. Demos
-                      "idle" 8801 and "first" 8806 (Skip changes it: last case only).
+                      confirmation), first-start question with both imports and
+                      notice bar, files above the Ingress limit sent in parts; block
+                      "Backup store" in the card Backups (export, each import refuses
+                      the file of the other, import of the stored backups). Demos
+                      "idle" 8801, "first" 8806 (Skip changes it: last case only) and
+                      "features" 8808 (backup store, stores nothing new).
 - backups             Backups tab (cards, rows, reasons), "Backups" dialog of a device, restore
                       (differences, network tick, progress, result), download and import of
                       one backup, "Back up now", check line of the installation dialog,

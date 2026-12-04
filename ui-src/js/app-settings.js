@@ -1,15 +1,16 @@
 // Settings tab: app options with validation hints and the download base URL notice;
-// the firmware store block (export / import) in the card "Firmware & Storage" and the
-// card "Device Passwords" (several devices).
+// the blocks of export / import of the firmware store (card "Firmware & Storage") and of
+// the backups (card "Backups") and the card "Device Passwords" (several devices).
 import {
   $, ackGate, api, attachTip, box, card, checkbox, closeModal, el, field, filePassword, fmt, fmtSize, formError, guarded, icon, iconButton, input,
-  labelTip, mb, message, messageBody, modal, passwordCopy, section, selectList, startDownload, t, tn, toast, ui, uploadFile, valueList,
+  labelTip, mb, message, messageBody, modal, passwordCopy, section, selectList, startDownload, t, tn, toast, ui, uploadFile, valueList, warnBox,
 } from "./core.js";
 import {autoLanguage, setLanguage, storeLanguage} from "./i18n.js";
 import {languageChoice, LANGUAGES} from "./lang.js";
 import {bulkPasswords} from "./device-settings.js";
 import {downgradeWarning} from "./install.js";
 import {connectionRow} from "./diagnosis.js";
+import {keyList} from "./backups.js";
 
 // ---------------------------------------------------------------- App settings
 // All app options, grouped into cards in this order (Title Case card heads). Saving
@@ -30,9 +31,13 @@ export const OPTION_FIELDS = [
   ["allow_downgrade", "Allow downgrades", "bool", "Installing an older stored firmware on Gen2+ devices (device menu and Firmware tab); off by default", STORAGE],
   ["beta_firmware", "Offer beta firmware", "bool", "Also offers beta versions of the Shelly update server – Gen2+ only, Gen1 devices get no beta versions. They are marked “Beta”, listed under “Beta Updates” and installed only after your approval and an extra confirmation; the offer delay does not apply to them. Off by default", STORAGE],
   ["keep_installed", "Keep installed versions", "bool", "Also stores the firmware a device already runs while Shelly still offers it (Gen2+ only), so that a downgrade stays possible after a bad update; on by default", STORAGE],
-  ["import_max_mb", "Max. import size (MB)", "number", "Largest file accepted by “Import store” (Settings → Firmware & Storage); 1–2048, default 100", STORAGE],
+  ["import_max_mb", "Max. import size (MB)", "number", "Largest file accepted by “Import firmware” and “Import backups”; 1–2048, default 100", STORAGE],
   ["backup_before_install", "Back up before every installation", "bool", "Stores the settings of a device right before an update or downgrade is installed on it; on by default", "Backups"],
   ["backup_keep", "Keep backups per device", "number", "The newest backups of each device are kept, older ones are removed automatically; a backup marked “Kept” stays. 1–50, default 10", "Backups"],
+  ["backup_keys_store", "Store keys of device backups", "bool", "Stores the key of every device backup (native) encrypted in this app, like the device passwords: device backups can then also run in schedules, and “Show key” shows a key again. Off: the key is shown in the result of the backup run until you confirm that you saved it, and stored nowhere. Off by default", "Backups"],
+  ["backup_native_parallel", "Devices backed up at the same time (device backups)", "number", "Device backups (native) that run at the same time; each device restarts once. App backups are not limited by it. 1–5, default 1", "Backups"],
+  ["default_config_manage", "Manage default configurations", "bool", "Offers “Default configuration” in the Devices tab for every Shelly that can keep one (firmware 2.2.0 and later): the Shelly keeps a copy of its whole setup, and a factory reset restores it. Off: a default configuration that is set is only shown. Off by default", "Backups"],
+  ["default_config_passwords_store", "Store passwords of default configurations", "bool", "Stores the password of every default configuration set in this app encrypted, like the device passwords: replacing and removing then need no input. Needs “Manage default configurations”. Off by default", "Backups"],
   ["log_entry_limit", "Max. log size (entries)", "number", "100–3000", "Logs"],
   ["log_retention_days", "Log retention (days)", "number", "1–365", "Logs"],
   ["max_parallel_installs", "Max. parallel installations", "number", "1–20; further approvals wait", "Advanced"],
@@ -40,9 +45,10 @@ export const OPTION_FIELDS = [
   ["pinned_certificates", "Pinned certificates", "pins", "Host below shelly.cloud + SHA-256 fingerprint; several entries per host allowed", "Advanced"],
   ["base_color", "Base colour", "color", "Colour of the surfaces, buttons and links of this app. Default: neutral grey surfaces; buttons and links in the colour of the Home Assistant theme.", "Display"],
 ];
-// The firmware store block (export / import) stands in the card "Firmware & Storage"
-// directly before this option
-const STORE_BEFORE = "import_max_mb";
+// The blocks of export / import stand directly before these options: the firmware store in
+// the card "Firmware & Storage", the backup store in the card "Backups" (after the line how
+// many backups are stored)
+const BLOCKS_BEFORE = {import_max_mb: "firmware", backup_keys_store: "backups"};
 let settingsInputs = {};
 /** Line under "Keep installed versions": storage of the versions the Gen2+ devices run
  *  (stored, downloaded by the next check with an estimated size) and the free space. */
@@ -166,7 +172,7 @@ export function renderSettings() {
   const cards = OPTION_GROUPS.map(group => {
     const form = el("div", null, "form");
     for (const [key, english, type, descEn] of OPTION_FIELDS.filter(f => f[4] === group)) {
-      if (key === STORE_BEFORE) form.append(storeBlock());
+      if (BLOCKS_BEFORE[key]) form.append(transferBlock(BLOCKS_BEFORE[key]));
       const label = t(english), desc = t(descEn);
       const id = "opt-" + key, lab = el("label", label); lab.htmlFor = id;
       const control = type === "bool" ? input("checkbox", {checked: !!o[key]}) : type === "number" ? input("number", {value: o[key]})
@@ -175,6 +181,13 @@ export function renderSettings() {
       if (key === "download_base_url" && !control.value) control.value = suggestedBaseUrl();   // only a suggestion: counts as unsaved
       control.id = id; settingsInputs[key] = control;
       if (key === "allow_downgrade") control.addEventListener("change", () => { if (control.checked) confirmDowngrades(control); });
+      if (key === "backup_keys_store") control.addEventListener("change", () => confirmKeys(control));
+      if (key === "backup_native_parallel") Object.assign(control, {min: 1, max: 5});
+      if (key === "default_config_manage") control.addEventListener("change", () => confirmDefaults(control));
+      if (key === "default_config_passwords_store") {   // greyed out while default configurations are not managed
+        control.disabled = !settingsInputs.default_config_manage.checked;
+        control.addEventListener("change", e => confirmDefaultPasswords(control, e.isTrusted));
+      }
       // One block per option: name with help icon, control (and the live warning of
       // the download base URL). On wide screens the block is "display: contents", so the
       // name/control grid is unchanged. The help text is a tooltip of the name and the
@@ -243,6 +256,95 @@ function confirmDowngrades(control) {
     [{text: t("Cancel"), cancel: true, action: untick}, {text: t("Enable"), kind: "danger", action: closeModal}], "history");
   ackGate(ack);
 }
+/** Popup when "Store keys of device backups" is switched: on – what storing means (blue
+ *  "Store keys"); off – the stored keys are deleted with the save and the schedules of device
+ *  backups are paused (red "Delete keys"). Cancel, the X and Escape take the change back.
+ *  Like every option it applies only after saving. */
+function confirmKeys(control) {
+  const undo = () => { control.checked = !control.checked; control.dispatchEvent(new Event("change", {bubbles: true})); closeModal(); };
+  if (control.checked === !!ui.options.backup_keys_store) return;   // back to the saved value: nothing to confirm
+  if (control.checked) {
+    modal(t("Store keys of device backups?"), [
+      el("p",
+        t("From now on the key of every device backup is stored encrypted in this app, like the device passwords. Device backups can then also run in schedules, and “Show key” shows a key again.")),
+      warnBox([
+        t("Anyone who can read the data of this app can decrypt the keys, and with a backup file read the whole device backup, including the Wi-Fi password."),
+        t("The keys of earlier device backups were shown in the result of their run and are not stored; only new backups are covered.")])],
+    [{text: t("Cancel"), cancel: true, action: undo}, {text: t("Store keys"), kind: "primary", action: closeModal}], "key");
+    return;
+  }
+  modal(t("Stop storing keys?"), [
+    el("p",
+      t("The stored keys of all device backups will be deleted when you save the settings. These backups can then only be restored with a key you saved yourself.")),
+    warnBox([
+      t("Schedules with the backup type “Device backup (native)” are paused (“No device backup without stored keys”). “Show key” disappears."),
+    ], true)],
+  [{text: t("Cancel"), cancel: true, action: undo}, {text: t("Delete keys"), kind: "danger", action: closeModal}], "key");
+}
+let storeBeforeOff = null;   // tick of "Store passwords …" before Manage was unticked (back with Manage)
+/** Popup when "Manage default configurations" is switched: on – what a default configuration
+ *  means (yellow box) and the tick that also stores their passwords (sets "Store passwords of
+ *  default configurations"), blue "Turn on"; off – "Store passwords …" goes off with it, and
+ *  while passwords are stored a red "Delete passwords" confirms that they are deleted with the
+ *  save. Cancel, the X and Escape take the change back; ticking Manage again before the save
+ *  also gives "Store passwords …" its tick back. Applies only after saving. */
+function confirmDefaults(control) {
+  const store = settingsInputs.default_config_passwords_store, o = ui.options, before = store.checked;
+  store.disabled = !control.checked;
+  if (control.checked === !!o.default_config_manage) {   // back to the saved value: nothing to confirm
+    if (control.checked && storeBeforeOff !== null && store.checked !== storeBeforeOff) {   // its tick comes back too
+      store.checked = storeBeforeOff; store.dispatchEvent(new Event("change", {bubbles: true}));
+    }
+    storeBeforeOff = null;
+    return;
+  }
+  const undo = () => {
+    store.checked = before; control.checked = !control.checked; control.dispatchEvent(new Event("change", {bubbles: true})); closeModal();
+  };
+  if (!control.checked) {
+    storeBeforeOff = before; store.checked = false;
+    if (!(o.default_config_passwords_store && o.default_config_manage)) return;
+    modal(t("Stop managing default configurations?"), [
+      el("p", t("The default configurations stay on the Shellys and are still shown. The stored passwords of all default configurations will be deleted when you save the settings.")),
+      warnBox([t("Without its password only holding the button on the device itself for 30 seconds removes a default configuration.")], true)],
+    [{text: t("Cancel"), cancel: true, action: undo}, {text: t("Delete passwords"), kind: "danger", action: closeModal}], "fileCog");
+    return;
+  }
+  const [tick, tickLabel] = checkbox(t("Also store these passwords in this app (encrypted, like the device passwords)"), store.checked);
+  modal(t("Manage default configurations?"), [
+    el("p", t("From now on the Devices tab offers “Default configuration” for every Shelly that supports it (firmware 2.2.0 and later).")),
+    warnBox([t("A default configuration stays on the Shelly: after a factory reset the device comes back with that setup, including the Wi-Fi access data."),
+      t("It is protected by its own password. Without that password only holding the button on the device itself for 30 seconds removes the default configuration.")]),
+    tickLabel, el("p", t("Can be changed at any time with the setting “Store passwords of default configurations”."), "hint")],
+  [{text: t("Cancel"), cancel: true, action: undo}, {text: t("Turn on"), kind: "primary", action: () => {
+    store.checked = tick.checked; store.dispatchEvent(new Event("change", {bubbles: true})); closeModal();
+  }}],
+  "fileCog");
+}
+/** Popup when "Store passwords of default configurations" is switched: on while no passwords
+ *  are stored – they are stored encrypted in this app (yellow box, blue "Store passwords");
+ *  off while passwords are stored – they are deleted with the save (red "Delete passwords").
+ *  Cancel, the X and Escape take the change back. byUser: ticked by the user; a tick set by
+ *  "Manage default configurations?" (its own tick) or given back with Manage is not asked again.
+ *  Applies only after saving. */
+function confirmDefaultPasswords(control, byUser) {
+  const o = ui.options, stored = !!(o.default_config_passwords_store && o.default_config_manage);
+  if (control.checked === stored) return;   // back to the saved value: nothing to confirm
+  const undo = () => { control.checked = !control.checked; control.dispatchEvent(new Event("change", {bubbles: true})); closeModal(); };
+  if (control.checked) {
+    if (!byUser) return;
+    modal(t("Store passwords of default configurations?"), [
+      el("p", t("From now on the passwords of default configurations are stored encrypted in this app, like the device passwords.")),
+      el("p", t("Replacing or removing a default configuration then uses its stored password automatically.")),
+      warnBox([t("Anyone who can read the data of this app can decrypt the stored passwords.")])],
+    [{text: t("Cancel"), cancel: true, action: undo}, {text: t("Store passwords"), kind: "primary", action: closeModal}], "fileCog");
+    return;
+  }
+  modal(t("Stop storing passwords?"), [
+    el("p", t("The stored passwords of all default configurations will be deleted when you save the settings. Replacing or removing a default configuration then asks for its password again.")),
+    warnBox([t("Without its password only holding the button on the device itself for 30 seconds removes a default configuration.")], true)],
+  [{text: t("Cancel"), cancel: true, action: undo}, {text: t("Delete passwords"), kind: "danger", action: closeModal}], "fileCog");
+}
 // Columns of the Settings tab: the cards fill independent stacks from left to right (card
 // n goes to stack n mod columns), so the cards of a column follow each other without the
 // gaps of shared row heights. Three columns from 1600 px, two from 1168 px (two cards of
@@ -310,7 +412,7 @@ function optionChanges() {
 }
 // Options that apply without a restart of the app (server: app_options.NO_RESTART): a save
 // that changes only these keeps the app running and the page open
-const NO_RESTART = new Set(["base_color"]);
+const NO_RESTART = new Set(["base_color", "backup_keys_store", "backup_native_parallel", "default_config_manage", "default_config_passwords_store"]);
 // Waiting for the restart after "Save settings": poll interval, time after which any
 // answer reloads the page (restart not noticed), poll interval after that time (ms)
 const RESTART_POLL = 500, RESTART_GIVE_UP = 60000, RESTART_SLOW_POLL = 2000;
@@ -362,19 +464,23 @@ function waitForRestart(view = "settings") {
   setTimeout(probe, RESTART_POLL);
 }
 
-// ---------------------------------------------------------------- Firmware store: export / import
-// The whole store moves to another Home Assistant instance as one ZIP file (readable
-// folders per generation and firmware ID, manifest.json, SHA256SUMS.txt). The app
+// ---------------------------------------------------------------- Firmware store and backups: export / import
+// The firmware store (readable folders per generation and firmware ID) and the backups of
+// the device settings (Backups/<id>.sfmb, encrypted) each move to another Home
+// Assistant instance as one ZIP file with manifest.json and SHA256SUMS.txt. The app
 // generates the export password and shows it once; it seals the file (HMAC over the
-// manifest with every SHA-256): the import checks that nothing was changed.
-/** Block "Firmware store" of the card "Firmware & Storage" with the Export and Import
- *  buttons (full width of the card, between the options). */
-function storeBlock() {
-  const ex = el("button", null, "icon-text sm"); ex.append(icon("exportIcon"), " " + t("Export store")); ex.id = "store-export"; ex.onclick = exportDialog;
-  const im = el("button", null, "icon-text sm"); im.append(icon("importIcon"), " " + t("Import store")); im.id = "store-import"; im.onclick = importDialog;
-  return box("div", "set-store", el("div", t("Firmware store"), "set-store-name"),
-    el("p", t("Move the complete firmware store to another Home Assistant instance: export it as one ZIP file (sealed with a password) and import it there. The backups of the device settings are part of the export. Device passwords are not exported."), "hint"),
-    box("div", "store-btns", ex, im));
+// manifest with every SHA-256): the import checks that nothing was changed. Both use the
+// same dialogs; TRANSFERS holds what differs.
+/** Block "Firmware store" (card "Firmware & Storage") or "Backup store" (card "Backups")
+ *  with the Export and Import buttons (full width of the card, between the options). */
+function transferBlock(kind) {
+  const k = TRANSFERS[kind];
+  const ex = el("button", null, "icon-text sm"); ex.append(icon("exportIcon"), " " + k.exportLabel); ex.id = k.id + "-export";
+  const im = el("button", null, "icon-text sm"); im.append(icon("importIcon"), " " + k.importLabel); im.id = k.id + "-import";
+  ex.onclick = () => exportDialog(kind); im.onclick = () => importDialog(kind);
+  const block = box("div", "set-store", el("div", k.name, "set-store-name"), el("p", k.hint, "hint"), box("div", "store-btns", ex, im));
+  block.id = k.id + "-block";
+  return block;
 }
 // Base colour of the app (option base_color): the server writes the saved value into the
 // root element (data-base-color, see style.css); a dot of the card Display previews its colour
@@ -434,76 +540,143 @@ function passwordsCard() {
     el("p", t("Store the existing password or set a new one on several devices in one step (each device is set, verified and stored on its own)."), "hint"),
     box("div", "store-btns", pw)));
 }
-const EXPORT_TITLE = t("Export firmware store"), IMPORT_TITLE = t("Import firmware store");
 // The seal proves that the file was not changed since the export, not who created it: a
-// warning in step 1 (and the first-start dialog), every new file is stored as "Imported"
-export const IMPORT_OWN = t("Import only a store you exported yourself. The password proves that the file was not changed after the export – it does not prove who created it. A file from someone else can contain manipulated firmware.");
+// warning in step 1 of each import, every new file or backup is stored as "Imported"
+const IMPORT_OWN = t("Import only a store you exported yourself. The password proves that the file was not changed after the export – it does not prove who created it. A file from someone else can contain manipulated firmware.");
+const BACKUPS_OWN = t("Import only backups you exported yourself. The password proves that the file was not changed after the export – it does not prove who created it. A file from someone else can contain manipulated settings, scripts or webhooks.");
 const IMPORT_MARK = t("Every file is stored as “Imported”, whatever the export says about its source. An imported file is used for an update only once the Shelly update server offers exactly this file (same SHA-256, Gen2+ only); it then counts as downloaded. While Shelly cannot be reached, imported files are offered only for a manual installation at your own risk.");
+const BACKUPS_MARK = t("Every new backup is stored encrypted with the key of this app and marked “Imported”; a backup marked “Kept” in the export stays kept. Backups already stored are left as they are, nothing is changed on the devices.");
+// What differs between the two transfers: block and button texts, API path, dialog titles,
+// the value list of the export, the hint and the warning of import step 1, step 2
+const TRANSFERS = {
+  firmware: {
+    id: "store", name: t("Firmware store"), exportLabel: t("Export firmware"), importLabel: t("Import firmware"), api: "api/firmware",
+    hint: t("Move the complete firmware store to another Home Assistant instance: export it as one ZIP file (sealed with a password) and import it there. The backups have their own export in the card “Backups”; device passwords are not exported."),
+    exportTitle: t("Export firmware"), importTitle: t("Import firmware"),
+    exportValues: x => [[t("Files"), t("{files} ({downloads} downloaded, {uploads} uploaded, {imports} imported)",
+      {files: x.files, downloads: x.downloads, uploads: x.uploads, imports: x.imports || 0})], [t("Size"), mb(x.size)]],
+    exported: t("The export is being created – your browser downloads it in a moment. Damaged stored files are left out (see the log)."),
+    choose: t(
+      "Choose a file created by “Export firmware” of this app and enter its export password. The file is checked completely before anything is stored."),
+    own: IMPORT_OWN, summary: firmwareSummary,
+  },
+  backups: {
+    id: "backup-store", name: t("Backup store"), exportLabel: t("Export backups"), importLabel: t("Import backups"), api: "api/backups/store",
+    hint: t("Move all backups of the device settings (app and device backups, with their marks) to another Home Assistant instance: export them as one ZIP file (sealed with a password) and import them there. The keys of device backups are not exported."),
+    exportTitle: t("Export backups"), importTitle: t("Import backups"),
+    exportValues: x => [[t("Backups"), tn(x.backups, "{n} backup of device settings", "{n} backups of device settings") +
+      (x.native_backups ? " · " + tn(x.native_backups, "1 device backup", "{n} device backups") : "")], [t("Size"), fmtSize(x.size)]],
+    exported: t("The export is being created – your browser downloads it in a moment. Damaged backups are left out (see the log)."),
+    choose: t("Choose a file created by “Export backups” of this app (or a firmware store export of an earlier version that holds backups) and enter its export password. The file is checked completely before anything is stored."),
+    own: BACKUPS_OWN, summary: backupsSummary,
+  },
+};
 /** Export: the server generates the password (shown only here) and a single-use
- *  download link; "Export" is enabled after "I have saved the password". */
-async function exportDialog() {
+ *  download link; "Export" is enabled after "I have saved the password". The backup
+ *  export offers the stored keys of its device backups. */
+async function exportDialog(kind) {
+  const k = TRANSFERS[kind], title = k.exportTitle;
   let x;
-  try { x = await api("api/firmware/export", {}); } catch (e) { message(EXPORT_TITLE, e.message, "error", "exportIcon"); return; }
+  try { x = await api(`${k.api}/export`, {}); } catch (e) { message(title, e.message, "error", "exportIcon"); return; }
   const prepared = Date.now();
   const [out, copy] = passwordCopy(x.password, t("Export password"), "mono");
   const [ack, ackLabel] = checkbox(t("I have saved the password"));
-  const files = t("{files} ({downloads} downloaded, {uploads} uploaded, {imports} imported)", {files: x.files, downloads: x.downloads, uploads: x.uploads, imports: x.imports || 0});
-  modal(EXPORT_TITLE, [
-    valueList([[t("Files"), files], [t("Backups"), x.backups ? tn(x.backups, "{n} backup of device settings", "{n} backups of device settings") : null],
-      [t("Size"), mb(x.size)], [t("File"), x.filename]]),
+  modal(title, [
+    valueList([...k.exportValues(x), [t("File"), x.filename]]),
     field(t("Export password (generated, shown only now)"), box("div", "pw-row", out, copy)),
     el("div", t("The password seals the file: the import checks that no file and no entry was changed. It is not stored anywhere – the file cannot be imported without it."), "warnbox"),
-    ackLabel],
+    x.native_backups ? storedKeys() : null,
+    ackLabel].filter(Boolean),
   [{text: t("Cancel")}, {text: t("Export"), kind: "primary", action: () => {
     // The server refuses the download of an expired export; a download through a link
     // cannot show that answer, so the dialog checks the time itself
-    if (Date.now() - prepared > x.expires_in * 1000) { message(EXPORT_TITLE, t("Export expired – please start it again."), "error", "exportIcon"); return; }
-    startDownload(`api/firmware/export/${encodeURIComponent(x.token)}`, x.filename);
-    modal(EXPORT_TITLE, [messageBody(t("The export is being created – your browser downloads it in a moment. Damaged stored files are left out (see the log)."), "success")],
-      undefined, "exportIcon");
+    if (Date.now() - prepared > x.expires_in * 1000) { message(title, t("Export expired – please start it again."), "error", "exportIcon"); return; }
+    startDownload(`${k.api}/export/${encodeURIComponent(x.token)}`, x.filename);
+    modal(title, [messageBody(k.exported, "success")], undefined, "exportIcon");
   }}], "exportIcon");
   ackGate(ack);
 }
-/** Import step 1: export file and its password; the file is uploaded and checked
- *  completely (seal, every file) before anything is stored. A refused file brings back
- *  this step with the file, the password and the error. */
-export function importDialog() {
-  const max = (ui.state && ui.state.import_max_mb) || 100;
+/** Section of the backup export dialog: the export carries device backups without their
+ *  keys; "Show stored keys" fetches the keys stored in this app (POST, never kept by the
+ *  page) and lists them like the result of a run (device · date, copy icon, "Copy all"). */
+function storedKeys() {
+  const show = el("button", t("Show stored keys"), "small"); show.type = "button";
+  const node = section(t("Keys of the device backups"),
+    el("p", t("The export carries device backups but not their keys. Without its key a device backup cannot be restored after an import."), "hint"),
+    show);
+  show.onclick = async () => {
+    show.disabled = true;
+    let keys;
+    try { keys = (await api("api/backups/keys", {})).keys; } catch (e) { show.disabled = false; toast(e.message, true); return; }
+    show.replaceWith(...(keys.length ? [...keyList(keys, k => `${k.device} · ${fmt(k.at)}`),
+      warnBox([t("The backups also contain the Wi-Fi passwords of the devices. Keep the keys and the files apart.")])]
+      : [el("p", t("No keys of device backups are stored in this app."), "hint")]));
+  };
+  return node;
+}
+/** Import step 1 of the firmware store (kind "firmware") or the backups ("backups"):
+ *  export file and its password; the file is uploaded and checked completely (seal, every
+ *  file of its part) before anything is stored. A refused file brings back this step with
+ *  the file, the password and the error. welcome (the first-start dialog): {back() – Cancel
+ *  returns there, done(text, tone) – the result goes there}; the import then leaves the
+ *  first-start question open (keep_first_start). */
+export function importDialog(kind, welcome) {
+  const k = TRANSFERS[kind], max = (ui.state && ui.state.import_max_mb) || 100;
   const file = input("file", {accept: ".zip,application/zip"}), pw = filePassword(t("XXXX-XXXX-XXXX-XXXX-XXXX")), error = formError();
   const content = [
-    el("p", t("Choose a file created by “Export store” of this app and enter its export password. The file is checked completely before anything is stored."), "hint"),
+    el("p", k.choose, "hint"),
     field(t("Export file (.zip, max. {max} MB – see “Max. import size”)", {max}), file),
     field(t("Export password"), pw),
-    el("div", IMPORT_OWN, "warnbox"), error.line];
-  const form = () => modal(IMPORT_TITLE, content, [{text: t("Cancel")}, {text: t("Check file"), kind: "primary", action: async () => {
+    el("div", k.own, "warnbox"), error.line];
+  const back = welcome ? welcome.back : undefined;
+  const form = () => modal(k.importTitle, content, [{text: t("Cancel"), cancel: true, action: back},
+    {text: t("Check file"), kind: "primary", action: async () => {
     const f = file.files[0];
     if (!f) { error.show(t("No file chosen.")); return; }
     if (f.size > max * 1048576) { error.show(t("The file is larger than the maximum import size ({max} MB). Raise “Max. import size” in the settings first.", {max})); return; }
     if (!pw.value.trim()) { error.show(t("Enter the export password.")); return; }
-    await checkImport(f, pw.value, text => { form(); error.show(text); });
+    await checkImport(k, f, pw.value, text => { form(); error.show(text); }, welcome);
   }}], "importIcon");
   form();
 }
 /** Upload and check; shows the summary, or refused(error) (the staged file is discarded). */
-async function checkImport(f, password, refused) {
+async function checkImport(k, f, password, refused, welcome) {
   const status = el("p", t("Uploading {name} ({size}) …", {name: f.name, size: mb(f.size)}), "hint");
-  modal(IMPORT_TITLE, [status], [], "importIcon");
+  modal(k.importTitle, [status], [], "importIcon");
   let token = null;
   try {
-    token = (await uploadFile(f, "api/firmware/import", (sent, total) => {
+    token = (await uploadFile(f, `${k.api}/import`, (sent, total) => {
       status.textContent = sent < total ? t("Uploading {name} … {percent} %", {name: f.name, percent: Math.floor(sent * 100 / total)}) : t("Checking {name} …", {name: f.name});
     })).token;
-    importSummary(token, f.name, await api("api/firmware/import/check", {token, password}));
+    k.summary(k, token, f, await api(`${k.api}/import/check`, {token, password}), welcome);
   } catch (e) {
-    if (token) api("api/firmware/import/cancel", {token}).catch(() => {});
+    if (token) api(`${k.api}/import/cancel`, {token}).catch(() => {});
     refused(e.message);
   }
 }
+/** Import step 2 of both kinds: the checked content, the trust tick and the import button
+ *  (enabled only after the tick: the seal proves no origin); result(answer) gives [text,
+ *  tone] of the confirmed import. Cancel discards the staged file. */
+function importStep2(k, token, content, label, result, welcome) {
+  const title = k.importTitle;
+  const cancel = async () => {
+    await api(`${k.api}/import/cancel`, {token}).catch(() => {});
+    if (welcome) welcome.back(); else closeModal();
+  };
+  const [ack, ackLabel] = checkbox(t("I created this export myself or I trust its source"));
+  modal(title, [...content.filter(Boolean), ackLabel],
+    [{text: t("Cancel"), cancel: true, action: cancel}, {text: label, kind: "primary", action: () => guarded(title, "importIcon", async () => {
+      const [text, tone] = result(await api(`${k.api}/import/confirm`, {token, acknowledged: ack.checked, keep_first_start: !!welcome}));
+      if (welcome) welcome.done(text, tone); else message(title, text, tone, "importIcon");
+    })}], "importIcon");
+  ackGate(ack);
+}
 const IMPORT_GROUPS = [["new", t("new – will be stored as “Imported”"), "p-uptodate"], ["same", t("already stored – data added if missing"), ""],
   ["conflict", t("conflict – stored file kept"), "p-available"]];
-/** Import step 2: result of the check as counts; every group can be expanded,
- *  conflicts are expanded from the start. Nothing is stored before "Import". */
-function importSummary(token, name, r) {
+/** Import step 2 of the firmware store: result of the check as counts; every group can be
+ *  expanded, conflicts are expanded from the start. Nothing is stored before "Import". The
+ *  backups of a combined export of an earlier version are left out (named here). */
+function firmwareSummary(k, token, f, r, welcome) {
   // The source named in the export is only its creator's claim: it is not shown
   const line = e => `${e.type} ${e.version}${e.gen === 1 ? " (Gen1)" : ""}` + (e.note ? ` – ${e.note}` : "");
   const groups = IMPORT_GROUPS.map(([key, label, cls]) => {
@@ -514,23 +687,38 @@ function importSummary(token, name, r) {
     return d;
   });
   const n = r.new.length, label = n ? tn(n, "Import 1 file", "Import {n} files") : t("Finish import");
-  const cancel = async () => { await api("api/firmware/import/cancel", {token}).catch(() => {}); closeModal(); };
-  const [ack, ackLabel] = checkbox(t("I created this export myself or I trust its source"));
-  modal(IMPORT_TITLE, [
+  importStep2(k, token, [
     messageBody(tn(r.files, "Seal and the file checked – nothing was changed since the export.", "Seal and all {n} files checked – nothing was changed since the export."), "success"),
-    valueList([[t("File"), name], [t("Exported"), r.exported ? fmt(r.exported) : "–"], [t("Size"), mb(r.size)],
-      [t("Backups"), r.backups ? t("{n} in the file · {new} new", {n: r.backups, new: r.backups_new || 0}) : null]]),
+    valueList([[t("File"), f.name], [t("Exported"), r.exported ? fmt(r.exported) : "–"], [t("Size"), mb(r.size)]]),
     section(t("Result"), box("div", "imp-groups", ...groups)),
-    el("p", IMPORT_MARK, "hint"),
-    ackLabel],
-  [{text: t("Cancel"), cancel: true, action: cancel}, {text: label, kind: "primary", action: () => guarded(IMPORT_TITLE, "importIcon", async () => {
-    const c = await api("api/firmware/import/confirm", {token, acknowledged: ack.checked});
+    r.backups_skipped ? el("p", tn(r.backups_skipped,
+      "The file also holds 1 backup (export of an earlier version). It is not imported here – use “Import backups” in the card “Backups”.",
+      "The file also holds {n} backups (export of an earlier version). They are not imported here – use “Import backups” in the card “Backups”."), "hint") : null,
+    el("p", IMPORT_MARK, "hint")], label, c => {
     const parts = [tn(c.stored, "1 new file stored as “Imported”", "{n} new files stored as “Imported”")];
     if (c.updated) parts.push(tn(c.updated, "data added to 1 stored file", "data added to {n} stored files"));
     if (c.conflicts) parts.push(tn(c.conflicts, "1 conflict – the stored files were kept", "{n} conflicts – the stored files were kept"));
-    if (c.backups) parts.push(tn(c.backups, "{n} backup of device settings imported", "{n} backups of device settings imported"));
-    message(IMPORT_TITLE, parts.join(", ") + ".", c.conflicts ? "warning" : "success", "importIcon");
-  })}], "importIcon");
-  // Enabled once the user states to have created the export or to trust its source
-  ackGate(ack);
+    if (c.backups_skipped) parts.push(tn(c.backups_skipped, "1 backup left out", "{n} backups left out"));
+    return [parts.join(", ") + ".", c.conflicts ? "warning" : "success"];
+  }, welcome);
+}
+/** Import step 2 of the backups: counts of the checked file (in the file, new). The
+ *  firmware of a combined export of an earlier version is left out (named here). */
+function backupsSummary(k, token, f, r, welcome) {
+  const n = r.backups_new || 0, label = n ? tn(n, "Import 1 backup", "Import {n} backups") : t("Finish import");
+  importStep2(k, token, [
+    messageBody(tn(r.backups, "Seal and the backup checked – nothing was changed since the export.",
+      "Seal and all {n} backups checked – nothing was changed since the export."), "success"),
+    valueList([[t("File"), f.name], [t("Exported"), r.exported ? fmt(r.exported) : "–"], [t("Size"), fmtSize(f.size)],
+      [t("Backups"), t("{n} in the file · {new} new", {n: r.backups, new: n})]]),
+    r.files_skipped ? el("p", tn(r.files_skipped,
+      "The file also holds 1 firmware file (export of an earlier version). It is not imported here – use “Import firmware” in the card “Firmware & Storage”.",
+      "The file also holds {n} firmware files (export of an earlier version). They are not imported here – use “Import firmware” in the card “Firmware & Storage”."), "hint") : null,
+    el("p", BACKUPS_MARK, "hint")], label, c => {
+    const parts = [tn(c.backups, "{n} backup of device settings imported", "{n} backups of device settings imported")];
+    if (c.same) parts.push(tn(c.same, "1 already stored", "{n} already stored"));
+    if (c.damaged) parts.push(tn(c.damaged, "1 damaged backup left out (see the log)", "{n} damaged backups left out (see the log)"));
+    if (c.files_skipped) parts.push(tn(c.files_skipped, "1 firmware file left out", "{n} firmware files left out"));
+    return [parts.join(", ") + ".", c.damaged ? "warning" : "success"];
+  }, welcome);
 }

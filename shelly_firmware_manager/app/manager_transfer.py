@@ -1,5 +1,5 @@
-"""Manager, layer 3 of 9: files into and out of the store – manual uploads and the
-export/import of the whole store, received in parts.
+"""Manager, layer 3 of 9: files into and out of the stores – manual uploads and the
+export/import of the firmware store and of the backups, received in parts.
 
 Files arrive in parts of at most PART_MAX (Home Assistant Ingress refuses request bodies
 above 16 MiB); one incomplete transfer per kind is kept (_receiving) and dropped after
@@ -7,12 +7,15 @@ PART_TTL_S without a part. A manual upload is first staged (temporary name below
 firmware folder, removed at start like an incomplete download), then confirmed with
 type and version; only one upload is staged at a time.
 
-The whole store can be exported as one sealed ZIP file and imported on another
-instance (format and checks: store_transfer); the backups of device settings travel
-with it, encrypted with the key of the export password. The export password is generated here
-and shown once; an import is staged (temporary file, PART_PREFIX), checked completely
-and stored only after the user confirmed the summary. A fresh installation asks
-whether to import before its first check (first_start_open, see ManagerCore).
+The firmware store and the backups of device settings are each exported as one sealed
+ZIP file and imported on another instance (format and checks: store_transfer); the
+backups travel encrypted with the key of the export password. Each export has its own
+password, generated here and shown once, and its own single-use token; each import
+its own staged file (temporary file, PART_PREFIX), checked completely and stored only
+after the user confirmed the summary. Both imports share one lock (_import_lock) and
+the storing block (_import_storing). A combined file of earlier versions (firmware and
+backups) goes through both imports, each taking its own part. A fresh installation
+asks whether to import before its first check (first_start_open, see ManagerCore).
 """
 
 import asyncio
@@ -31,7 +34,7 @@ import data_paths
 import shelly
 import shelly_cloud
 import store_transfer
-from manager_core import PART_PREFIX, SOURCE_DOWNLOAD, SOURCE_IMPORT, SOURCE_UPLOAD, FirmwareMeta
+from manager_core import PART_PREFIX, SOURCE_DOWNLOAD, SOURCE_IMPORT, SOURCE_UPLOAD, FirmwareMeta, Pending
 from manager_store import STABLE_VERSION_RE, FirmwareStore
 from shelly import ShellyError, clip
 
@@ -61,6 +64,10 @@ EXPORT_PREFIX = PART_PREFIX + "export-"  # temporary export file (removed at sta
 
 IMPORT_PREFIX = PART_PREFIX + "import-"  # staged store import (removed at start)
 
+BACKUP_IMPORT_PREFIX = PART_PREFIX + "backup-store-import-"  # staged backup import (removed at start)
+
+BACKUP_STORE_IMPORT = "backup-store-import"  # kind of the transfer in parts of a backup import
+
 EXPORT_TTL_S = 600  # a prepared export must be downloaded within 10 min
 
 IMPORT_TTL_S = 900  # a staged import that is not confirmed within 15 min is dropped
@@ -69,7 +76,8 @@ SPACE_MARGIN = 20 * 1024 * 1024  # bytes kept free besides an export or import
 
 
 class Transfers(FirmwareStore):
-    """Files into and out of the store: uploads, store export and import (in parts)."""
+    """Files into and out of the stores: uploads, export and import of the firmware store
+    and of the backups (in parts)."""
 
     # --------------------------------------------------------------------------------------- Transfers in parts
 
@@ -90,11 +98,11 @@ class Transfers(FirmwareStore):
         transfer: object,
         space: int = 0,
     ) -> dict[str, Any] | None:
-        """Append one part of a file transfer (kind "upload" or "import") to its
-        temporary file. The first part (offset 0, no transfer ID) starts a new
-        transfer and replaces an incomplete one of the same kind; every further part
-        must name the transfer and continue exactly at the received size. space: free
-        bytes the transfer needs (checked at the start).
+        """Append one part of a file transfer (kind "upload", "import" or
+        BACKUP_STORE_IMPORT) to its temporary file. The first part (offset 0, no
+        transfer ID) starts a new transfer and replaces an incomplete one of the same
+        kind; every further part must name the transfer and continue exactly at the
+        received size. space: free bytes the transfer needs (checked at the start).
 
         Returns None while parts are missing, else {"path", "size"} of the complete
         file (no longer tracked here). Raises ValueError for invalid parts and
@@ -154,7 +162,7 @@ class Transfers(FirmwareStore):
 
     @staticmethod
     def _remove_file(staged: dict[str, Any]) -> None:
-        """on_drop of a staged upload or import: remove its temporary file."""
+        """on_drop of a staged upload or import (also a used-up one): remove its temporary file."""
         staged["path"].unlink(missing_ok=True)
 
     def _staged(self, token: object) -> dict[str, Any]:
@@ -291,26 +299,30 @@ class Transfers(FirmwareStore):
 
     # -------------------------------------------------------------------------------- Store export / import
 
-    async def prepare_export(self, user: str = "unknown") -> dict[str, Any]:
-        """Step 1 of an export: generate the export password and derive the seal key
-        (in a worker thread: scrypt takes a moment and much memory).
-
-        The password is returned once (shown in the dialog) and kept nowhere – only
-        the derived key stays in memory until the download (EXPORT_TTL_S). What can
-        be refused is refused here, where the dialog shows it: the download itself
-        runs through a browser link that cannot show an error. The backups of the
-        device settings are part of the export, encrypted with the key of the export
-        password. Returns {"token", "password", "files", "downloads", "uploads",
-        "imports", "size", "backups", "filename", "expires_in"}."""
-        if not self.firmware and not self.backups.entries:
-            raise ShellyError("The firmware store is empty – nothing to export")
-        if self._free_space() < self.store_size() + SPACE_MARGIN:
-            raise ShellyError("Not enough free disk space for the export")
+    async def _prepare_sealing(self, slot: Pending, user: str) -> tuple[str, str]:
+        """Generate an export password and derive its seal key (in a worker thread: scrypt
+        takes a moment and much memory); the key stays in slot until the download
+        (EXPORT_TTL_S), the password is kept nowhere. Returns (token, password)."""
         password = store_transfer.generate_password()
         salt = secrets.token_bytes(backup_store.SALT_BYTES)
         key = await asyncio.to_thread(backup_store.derive_key, password, salt)
+        return slot.create({"key": key, "salt": salt, "user": user}, EXPORT_TTL_S), password
+
+    async def prepare_export(self, user: str = "unknown") -> dict[str, Any]:
+        """Step 1 of a store export (the firmware only): generate the export password
+        and derive the seal key (see _prepare_sealing).
+
+        The password is returned once (shown in the dialog) and kept nowhere. What can
+        be refused is refused here, where the dialog shows it: the download itself
+        runs through a browser link that cannot show an error. Returns {"token",
+        "password", "files", "downloads", "uploads", "imports", "size", "filename",
+        "expires_in"}."""
+        if not self.firmware:
+            raise ShellyError("The firmware store is empty – nothing to export")
+        if self._free_space() < self.store_size() + SPACE_MARGIN:
+            raise ShellyError("Not enough free disk space for the export")
+        token, password = await self._prepare_sealing(self._export, user)
         sources = [self._source(m) for m in self.firmware.values()]
-        token = self._export.create({"key": key, "salt": salt, "user": user}, EXPORT_TTL_S)
         return {
             "token": token,
             "password": password,
@@ -319,7 +331,6 @@ class Transfers(FirmwareStore):
             "uploads": sources.count(SOURCE_UPLOAD),
             "imports": sources.count(SOURCE_IMPORT),
             "size": self.store_size(),
-            "backups": len(self.backups.entries),
             "filename": time.strftime("shelly-firmware-store-%Y-%m-%d.zip"),
             "expires_in": EXPORT_TTL_S,  # seconds the download stays possible
         }
@@ -334,53 +345,110 @@ class Transfers(FirmwareStore):
             raise ShellyError("Not enough free disk space for the export")
         target = data_paths.FW_DIR / f"{EXPORT_PREFIX}{secrets.token_hex(8)}"
         snapshot = {n: dict(m) for n, m in self.firmware.items()}
-        listed = [dict(e) for e in self.backups.entries]
-        backups, unreadable = await asyncio.to_thread(self._export_backups, listed, pending["key"], pending["salt"])
         try:
             counts = await asyncio.to_thread(
                 store_transfer.build_export, data_paths.FW_DIR, snapshot, pending["key"], pending["salt"], app_version,
-                target, backups,
+                target,
             )
         except BaseException:
             target.unlink(missing_ok=True)
             raise
-        counts["damaged"] += unreadable
         user = pending["user"]
         log.info(
-            "Firmware store exported by %s (%d files, %d backups, %d damaged left out)",
-            user, counts["files"], counts["backups"], counts["damaged"],
+            "Firmware store exported by %s (%d files, %d damaged left out)", user, counts["files"], counts["damaged"]
         )
         extra: dict[str, Any] = dict(counts)
         self.events.add("export", severity="warning" if counts["damaged"] else None, user=user, **extra)
         return target, time.strftime("shelly-firmware-store-%Y-%m-%d.zip")
 
+    # ------------------------------------------------------------------------------- Backup export / import
+
+    def _backups_size(self) -> int:
+        """Bytes of the stored backups (about the size of their export)."""
+        return sum(int(e.get("size") or 0) for e in self.backups.entries)
+
+    async def prepare_backup_store_export(self, user: str = "unknown") -> dict[str, Any]:
+        """Step 1 of a backup export (every stored backup of device settings, app and
+        device backups, with their marks; never a key of a device backup): generate the
+        export password and derive the seal key (see _prepare_sealing), returned once.
+        Refused without backups or free disk space. Returns {"token", "password",
+        "backups", "native_backups", "size", "filename", "expires_in"}; "native_backups"
+        counts the device backups (the dialog offers their stored keys only then)."""
+        entries = self.backups.entries
+        if not entries:
+            raise ShellyError("No backups stored – nothing to export")
+        if self._free_space() < self._backups_size() + SPACE_MARGIN:
+            raise ShellyError("Not enough free disk space for the export")
+        token, password = await self._prepare_sealing(self._backup_store_export, user)
+        return {
+            "token": token,
+            "password": password,
+            "backups": len(entries),
+            "native_backups": sum(1 for e in entries if e.get("kind") == backup_store.KIND_NATIVE),
+            "size": self._backups_size(),
+            "filename": time.strftime("shelly-backups-%Y-%m-%d.zip"),
+            "expires_in": EXPORT_TTL_S,  # seconds the download stays possible
+        }
+
+    async def build_backup_store_export(self, token: object, app_version: str) -> tuple[Path, str]:
+        """Step 2: write the backup export prepared with token to a temporary file
+        (single use); every backup is encrypted with the key of the export password.
+        Returns (path, download file name); the caller sends and deletes it."""
+        pending = self._backup_store_export.take(token)
+        if pending is None:
+            raise ShellyError("Export expired – please start it again")
+        if self._free_space() < self._backups_size() + SPACE_MARGIN:
+            raise ShellyError("Not enough free disk space for the export")
+        target = data_paths.FW_DIR / f"{EXPORT_PREFIX}{secrets.token_hex(8)}"
+        listed = [dict(e) for e in self.backups.entries]
+        backups, left_out = await asyncio.to_thread(self._export_backups, listed, pending["key"], pending["salt"])
+        try:
+            counts = await asyncio.to_thread(
+                store_transfer.build_backup_export, backups, pending["key"], pending["salt"], app_version, target
+            )
+        except BaseException:
+            target.unlink(missing_ok=True)
+            raise
+        user = pending["user"]
+        damaged = len(left_out)
+        native = sum(1 for e in listed if e.get("kind") == backup_store.KIND_NATIVE) - sum(
+            1 for e in left_out if e.get("kind") == backup_store.KIND_NATIVE
+        )
+        log.info("Backups exported by %s (%d backups, %d damaged left out)", user, counts["backups"], damaged)
+        self.events.add(
+            "backup", severity="warning" if damaged else None, event="store_exported", backups=counts["backups"],
+            native_backups=native, damaged=damaged, device=None, user=user,
+        )
+        return target, time.strftime("shelly-backups-%Y-%m-%d.zip")
+
     def _export_backups(
         self, entries: list[dict[str, Any]], key: bytes, salt: bytes
-    ) -> tuple[list[tuple[str, bytes]], int]:
+    ) -> tuple[list[tuple[str, bytes]], list[dict[str, Any]]]:
         """The stored backups of device settings (copies of their entries) as files of
         an export, each encrypted with the key of the export password: ([(path,
-        content)], number of backups that could not be read and are left out). Runs in
-        a worker thread (reads and seals every file)."""
+        content)], [entries of the backups that could not be read and are left out]); the
+        path names the backup by its ID only, never its device (store_transfer.backup_path).
+        Runs in a worker thread (reads and seals every file)."""
         files: list[tuple[str, bytes]] = []
-        unreadable = 0
+        unreadable: list[dict[str, Any]] = []
         for entry in entries:
             try:
                 content = self.backups.sealed_copy(entry, key, salt)
             except backup_store.BackupError as err:
                 log.warning("Backup %s left out of the export: %s", entry["id"], err)
-                unreadable += 1
+                unreadable.append(entry)
                 continue
-            path = f"{store_transfer.BACKUP_FOLDER}/{entry['mac']}/{entry['id']}{backup_store.EXTENSION}"
-            files.append((path, content))
+            files.append((store_transfer.backup_path(entry["id"]), content))
         return files, unreadable
 
     @staticmethod
     def _read_backups(
         staged: dict[str, Any], wanted: list[dict[str, Any]]
-    ) -> list[tuple[dict[str, Any], dict[str, Any], bool]]:
+    ) -> tuple[list[tuple[dict[str, Any], dict[str, Any], bool]], int]:
         """The backups of a checked import, opened with the key of the export password:
-        [(meta, data, kept)]. A file that cannot be read is skipped (logged). Runs in a
-        worker thread (reads and decrypts every file)."""
+        ([(meta, data, kept)], number of files that cannot be read – skipped and
+        logged; also one nested too deeply to be handled). Runs in a worker thread (reads and
+        decrypts every file)."""
         checked = staged["checked"]
         opened = []
         for entry in wanted:
@@ -390,39 +458,137 @@ class Transfers(FirmwareStore):
                 opened.append((backup_store.clean_imported(meta, data), data, meta.get("kept") is True))
             except (ValueError, OSError, KeyError, zipfile.BadZipFile) as err:
                 log.warning("Backup %s of the import skipped: %s", entry["path"], err)
-        return opened
+            except RecursionError:
+                log.warning("Backup %s of the import skipped: its content is nested too deeply", entry["path"])
+        return opened, len(wanted) - len(opened)
 
-    async def _import_backups(self, staged: dict[str, Any]) -> int:
+    async def _import_backups(self, staged: dict[str, Any]) -> tuple[int, int, int]:
         """Store the backups of device settings of a checked import that are not
         stored yet, encrypted with the key of this app and marked as imported; a
         "Kept" mark comes with the backup. Reading and writing the files run in a
-        worker thread, the index is written once. Returns the number of stored backups."""
+        worker thread, the index is written once. Returns (stored backups, backups
+        that could not be read, backups whose file could not be written). A file whose
+        backup has the ID of another file of the import but other content is counted as
+        unreadable (its file would replace the other one)."""
         wanted = [e for e in staged["checked"]["backups"] if self.backups.get(e["id"]) is None]
-        opened = await asyncio.to_thread(self._read_backups, staged, wanted)
-        new, seen = [], set()
+        opened, unreadable = await asyncio.to_thread(self._read_backups, staged, wanted)
+        new, seen, ids = [], set(), set()
         for clean, data, kept in opened:
             mark = (clean["mac"], clean["at"], clean["digest"])
-            if mark not in seen and not self.backups.known(clean):  # same device, time and content: stored already
-                seen.add(mark)
-                new.append((clean, data, kept))
+            if mark in seen or self.backups.known(clean):  # same device, time and content: stored already
+                continue
+            if clean["id"] in ids:
+                log.warning("Backup %s of the import skipped: another file of the import has its ID", clean["id"])
+                unreadable += 1
+                continue
+            seen.add(mark)
+            ids.add(clean["id"])
+            new.append((clean, data, kept))
         written = await asyncio.to_thread(self.backups.write_many, new)
-        return len(self.backups.list_many(written))
+        return len(self.backups.list_many(written)), unreadable, len(new) - len(written)
 
-    def _staged_import(self, token: object) -> dict[str, Any]:
-        """The staged import for token, else ShellyError (expired: dropped, see Pending)."""
-        staged = self._import.get(token)
+    async def stage_backup_store_import_part(
+        self, chunks: AsyncIterator[bytes], length: int | None, total: object, offset: object, transfer: object
+    ) -> dict[str, Any]:
+        """Step 1 of a backup import: receive one part of the export file like a store
+        import (see stage_import_part; the size limit of the option import_max_mb, a
+        combined export of earlier versions can be large), with the free disk space of
+        the file itself. Replaces an earlier staged backup import, never a staged store
+        import. Returns {"transfer", "received"} while parts are missing, then {"token",
+        "size"}."""
+        return await self._stage_archive(
+            self._backup_store_import, BACKUP_STORE_IMPORT, BACKUP_IMPORT_PREFIX, 1, chunks, length, total, offset,
+            transfer,
+        )
+
+    async def check_backup_store_import(self, token: object, password: object) -> dict[str, Any]:
+        """Step 2: check the backups of the staged export completely (seal, every entry
+        and file of the backups; the firmware of a combined export is left aside).
+        Nothing is stored yet. Returns {"exported", "backups", "backups_new",
+        "files_skipped"}: backups_new are those whose ID is not stored, files_skipped the
+        firmware entries of a combined export that this import leaves out."""
+        checked = await self._check_archive(self._backup_store_import, token, password, store_transfer.CONTENT_BACKUPS)
+        return {
+            "exported": checked["exported"],
+            "backups": len(checked["backups"]),
+            "backups_new": sum(1 for b in checked["backups"] if self.backups.get(b["id"]) is None),
+            "files_skipped": checked["skipped"],
+        }
+
+    async def confirm_backup_store_import(
+        self, token: object, user: str = "unknown", acknowledged: object = True, keep_first_start: object = False
+    ) -> dict[str, int]:
+        """Step 3: store the backups of the checked import that are not stored yet (see
+        _import_backups). The same rules as a store import: refused during a check, one
+        import at a time, no check or schedule run starts while it stores, acknowledged
+        must be True (the seal proves no origin), the staged file is used up once the
+        storing starts. Answers an open first-start question (see _answer_first_start).
+        Returns {"backups", "same", "damaged", "files_skipped"}: stored, already stored,
+        backups that could not be read or written, firmware entries left out."""
+        if self.checking or self.device_checks:
+            raise ShellyError("Not possible during a check – please try again afterwards")
+        if self._import_lock.locked():
+            raise ShellyError("Another import is in progress – please wait")
+        async with self._import_lock:
+            self._import_storing = True  # no check may start while the import stores (reserve_check)
+            try:
+                staged = self._staged_in(self._backup_store_import, token)
+                checked = staged.get("checked")
+                if not checked:
+                    raise ShellyError("The file has not been checked yet")
+                if acknowledged is not True:
+                    raise ValueError("Confirmation incomplete")
+                self._backup_store_import.take(token)  # used from here on: removed in any case
+                try:
+                    stored, unreadable, unwritten = await self._import_backups(staged)
+                finally:
+                    self._remove_file(staged)
+                self._answer_first_start(keep_first_start)
+            finally:
+                self._import_storing = False
+        damaged = unreadable + unwritten
+        counts = {
+            "backups": stored, "same": len(checked["backups"]) - stored - damaged, "damaged": damaged,
+            "files_skipped": checked["skipped"],
+        }
+        log.info("Backups imported by %s: %s", user, counts)
+        self.events.add(
+            "backup", severity="warning" if damaged else None, event="store_imported", device=None, user=user, **counts
+        )
+        self.save()
+        return counts
+
+    def cancel_backup_store_import(self, token: object) -> None:
+        """Discard the staged backup import (Cancel in one of its dialogs)."""
+        if self._backup_store_import.get(token) is not None:
+            self._backup_store_import.drop()
+
+    # -------------------------------------------------------------------------------- Import steps
+
+    def _staged_in(self, slot: Pending, token: object) -> dict[str, Any]:
+        """The staged import of slot for token, else ShellyError (expired: dropped, see Pending)."""
+        staged = slot.get(token)
         if staged is None:
             raise ShellyError("No pending import – please choose the file again")
         return staged
 
-    async def stage_import_part(
-        self, chunks: AsyncIterator[bytes], length: int | None, total: object, offset: object, transfer: object
+    async def _stage_archive(
+        self,
+        slot: Pending,
+        kind: str,
+        prefix: str,
+        space: int,
+        chunks: AsyncIterator[bytes],
+        length: int | None,
+        total: object,
+        offset: object,
+        transfer: object,
     ) -> dict[str, Any]:
-        """Step 1 of an import: receive one part of the export file (streamed to a
+        """Receive one part of an export file for the import of slot (streamed to a
         temporary name, never held in memory; see _receive_part). Refused above the
-        option import_max_mb or without about twice its size of free disk space (the
-        file plus the firmware copied from it). Replaces an earlier staged import.
-        Returns {"transfer", "received"} while parts are missing, then {"token",
+        option import_max_mb or without space times its size of free disk space; one
+        import transfer at a time (_import_lock). Replaces an earlier staged import of
+        slot. Returns {"transfer", "received"} while parts are missing, then {"token",
         "size"}."""
         if not isinstance(total, int) or isinstance(total, bool) or total < 1:
             raise ValueError("Empty file")
@@ -434,19 +600,56 @@ class Transfers(FirmwareStore):
             raise ShellyError("Another import is in progress – please wait")
         async with self._import_lock:
             if offset == 0:
-                self._import.drop()
-            done = await self._receive_part(
-                "import", IMPORT_PREFIX, chunks, length, total, offset, transfer, space=2 * total
-            )
+                slot.drop()
+            done = await self._receive_part(kind, prefix, chunks, length, total, offset, transfer, space=space * total)
             if done is None:
-                part = self._receiving["import"]
+                part = self._receiving[kind]
                 return {"transfer": part["id"], "received": part["size"]}
             path, size = done["path"], done["size"]
             if not await asyncio.to_thread(zipfile.is_zipfile, path):
                 path.unlink(missing_ok=True)
                 raise ValueError("The file is no ZIP archive")
-            token = self._import.create({"path": path, "size": size}, IMPORT_TTL_S, self._remove_file)
+            token = slot.create({"path": path, "size": size}, IMPORT_TTL_S, self._remove_file)
         return {"token": token, "size": size}
+
+    async def _check_archive(self, slot: Pending, token: object, password: object, part: str) -> dict[str, Any]:
+        """Check one part of the export staged in slot completely (store_transfer.read_export,
+        in a worker thread) and keep the result with it for the confirmation."""
+        if self._import_lock.locked():
+            raise ShellyError("Another import is in progress – please wait")
+        async with self._import_lock:
+            staged = self._staged_in(slot, token)
+            text = store_transfer.normalize_password(password)
+            slot.renew()  # a long check of a large file must not run out of time
+            checked: dict[str, Any] = await asyncio.to_thread(store_transfer.read_export, staged["path"], text, part)
+            staged["checked"] = checked
+            slot.renew()  # the confirmation gets the full time
+        return checked
+
+    def _answer_first_start(self, keep: object) -> None:
+        """A confirmed import answers an open first-start question – unless keep is True
+        (the welcome dialog, where the other import may follow): the question then stays
+        open until the dialog closes it (skip_first_start), and no check starts meanwhile."""
+        if not self.first_start_open:
+            return
+        if keep is True:
+            self.first_start_imported = True
+            return
+        self.first_start_open = False
+        self.first_start_imported = False
+        self.schedule_changed.set()
+
+    async def stage_import_part(
+        self, chunks: AsyncIterator[bytes], length: int | None, total: object, offset: object, transfer: object
+    ) -> dict[str, Any]:
+        """Step 1 of a store import: receive one part of the export file (see
+        _stage_archive) with about twice its size of free disk space (the file plus the
+        firmware copied from it). Replaces an earlier staged store import, never a
+        staged backup import. Returns {"transfer", "received"} while parts are missing,
+        then {"token", "size"}."""
+        return await self._stage_archive(
+            self._import, "import", IMPORT_PREFIX, 2, chunks, length, total, offset, transfer
+        )
 
     @staticmethod
     def _same_firmware(entry: dict[str, Any], stored: FirmwareMeta) -> bool:
@@ -485,17 +688,11 @@ class Transfers(FirmwareStore):
         return ", ".join(notes)
 
     async def check_import(self, token: object, password: object) -> dict[str, Any]:
-        """Step 2: check the staged export completely (seal, every entry and file) and
-        compare it with the store. Nothing is stored yet. Returns the summary."""
-        if self._import_lock.locked():
-            raise ShellyError("Another import is in progress – please wait")
-        async with self._import_lock:
-            staged = self._staged_import(token)
-            text = store_transfer.normalize_password(password)
-            self._import.renew()  # a long check of a large file must not run out of time
-            checked = await asyncio.to_thread(store_transfer.read_export, staged["path"], text)
-            staged["checked"] = checked
-            self._import.renew()  # the confirmation gets the full time
+        """Step 2: check the firmware of the staged export completely (seal, every entry
+        and file; the backups of a combined export are left aside) and compare it with
+        the store. Nothing is stored yet. Returns the summary; "backups_skipped": the
+        backups of a combined export that this import leaves out."""
+        checked = await self._check_archive(self._import, token, password, store_transfer.CONTENT_FIRMWARE)
         groups = self._classify(checked["entries"])
 
         def brief(e: dict[str, Any], note: str = "") -> dict[str, Any]:
@@ -509,16 +706,17 @@ class Transfers(FirmwareStore):
             "new": [brief(e) for e in groups["new"]],
             "same": [brief(e, self._merge_note(e)) for e in groups["same"]],
             "conflict": [brief(e) for e in groups["conflict"]],
-            # Backups of device settings in the export: how many are new, how many stored already
-            "backups": len(checked["backups"]),
-            "backups_new": sum(1 for b in checked["backups"] if self.backups.get(b["id"]) is None),
+            "backups_skipped": checked["skipped"],
         }
 
-    async def confirm_import(self, token: object, user: str = "unknown", acknowledged: object = True) -> dict[str, int]:
+    async def confirm_import(
+        self, token: object, user: str = "unknown", acknowledged: object = True, keep_first_start: object = False
+    ) -> dict[str, int]:
         """Step 3: store the new files of the checked import, add missing data to
         already stored ones, keep conflicting stored files. Refused during a check
         (the store must not change then); while it runs no check can start. Answers
-        an open first-start question.
+        an open first-start question (see _answer_first_start). The backups of a
+        combined export are left out (counted as "backups_skipped").
 
         The seal only proves that the creator of the file knew its password, not who
         made it: every new file gets the source SOURCE_IMPORT, whatever the manifest
@@ -533,7 +731,7 @@ class Transfers(FirmwareStore):
         async with self._import_lock:
             self._import_storing = True  # no check may start while the store changes (reserve_check)
             try:
-                staged = self._staged_import(token)
+                staged = self._staged_in(self._import, token)
                 checked = staged.get("checked")
                 if not checked:
                     raise ShellyError("The file has not been checked yet")
@@ -582,17 +780,14 @@ class Transfers(FirmwareStore):
                         if entry.get("intermediate"):
                             meta["intermediate"] = True
                         merged += 1
-                    backups = await self._import_backups(staged)
                 finally:
                     self._remove_file(staged)
-                if self.first_start_open:
-                    self.first_start_open = False
-                    self.schedule_changed.set()
+                self._answer_first_start(keep_first_start)
             finally:
                 self._import_storing = False
         counts: dict[str, Any] = {
             "stored": stored, "updated": merged, "same": len(groups["same"]), "conflicts": len(groups["conflict"]),
-            "backups": backups,
+            "backups_skipped": checked["skipped"],
         }
         log.info("Firmware store imported by %s: %s", user, counts)
         self.events.add(
@@ -608,12 +803,18 @@ class Transfers(FirmwareStore):
             self._import.drop()
 
     def skip_first_start(self, user: str = "unknown") -> None:
-        """First-start question answered with "Skip": checks may run from now on."""
+        """First-start question answered with "Skip", or closed after an import that
+        kept it open (see _answer_first_start; logged as skipped only without such an
+        import): checks may run from now on."""
         if not self.first_start_open:
             return
         self.first_start_open = False
-        log.info("First-start import question skipped by %s", user)
-        self.events.add("setup", action="skipped", user=user)
+        if self.first_start_imported:
+            log.info("First-start import question closed by %s after an import", user)
+        else:
+            log.info("First-start import question skipped by %s", user)
+            self.events.add("setup", action="skipped", user=user)
+        self.first_start_imported = False
         self.save()
         self.schedule_changed.set()
 
@@ -624,7 +825,7 @@ class Transfers(FirmwareStore):
             return
         sent = await self.notify(
             "Firmware Manager for Shelly",
-            "Import a firmware store or skip it in the app – no check runs until then.",
+            "Import a firmware store or backups, or skip it in the app – no check runs until then.",
             "shelly_firmware_manager_first_start",
         )
         if sent:

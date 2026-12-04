@@ -8,7 +8,9 @@ size limit of an answer and the translation of HTTP and RPC errors. A device wit
 https origin over a local TLS server with a self-signed certificate: reached only with
 its pin, another certificate is "changed", no pin is "not trusted" before any
 connection, redirects stay refused. Last part: the Gen1 write-back of a backup restore
-over the same requests."""
+over the same requests, the upload of a device backup to a device with a request body
+limit (HTTP 413: smaller blocks), and the command of a device backup restore that never
+reaches the device or gets no answer."""
 
 import asyncio
 import base64
@@ -155,8 +157,35 @@ async def test_gen2_identity_from_shelly_alone(session):
         info = await shelly.device_info(session, dev.origin, lambda _gen: None, lambda *a: seen.append(a))
     assert info == {"auth_enabled": True, "gen": 2, "shelly_id": REALM, "type": "Plus1", "model": "SNSW-001X16EU",
                     "mac": "A8032AB12345", "version": "1.3.3", "build": "20240625-122918/1.3.3-gbdfd9b3"}
-    assert seen == [(2, REALM)]
+    assert seen == [(2, REALM, "A8032AB12345")]
     assert dev.requests == [("GET", "/shelly", None, None)]
+
+
+async def test_device_texts_reach_the_log_without_line_breaks(session):
+    """Type, model and MAC address of the device info and the text of an OTA event reach log
+    lines and the activity log: line breaks and bidi controls are removed (like plain)."""
+    answer = {**GEN2_INFO, "app": "Plus1\nFAKE", "model": "SNSW\u202e-001", "mac": "a8032ab12345\r"}
+    async with FakeDevice(password=PASSWORD, routes={"/shelly": answer}) as dev:
+        info = await shelly.device_info(session, dev.origin)
+    assert (info["type"], info["model"], info["mac"]) == ("Plus1FAKE", "SNSW-001", "A8032AB12345")
+    frame = {"method": "NotifyEvent", "params": {"events": [
+        {"component": "sys", "event": "ota_error", "msg": "failed\nINFO fake line"}]}}
+    assert shelly._ota_events(frame)[0]["msg"] == "failedINFO fake line"
+
+
+async def test_identity_refused_before_credentials(session):
+    """A caller that refuses the /shelly answer (on_identity raises, e.g. another MAC address)
+    stops device_info before the credentials are looked up: no second, signed request."""
+    short = {k: v for k, v in GEN2_INFO.items() if k != "fw_id"}
+    looked_up = []
+
+    def refuse(_gen, _sid, _mac):
+        raise shelly.OtherDeviceError(shelly.ANOTHER_SHELLY)
+
+    async with FakeDevice(password=PASSWORD, routes={"/shelly": short}) as dev:
+        with pytest.raises(shelly.OtherDeviceError):
+            await shelly.device_info(session, dev.origin, lambda gen: looked_up.append(gen), refuse)
+    assert not looked_up and dev.requests == [("GET", "/shelly", None, None)]
 
 
 async def test_gen2_digest_challenge_answered_once(session):
@@ -314,24 +343,25 @@ async def test_stored_ha1_of_another_device(session):
 
 
 FORMER = "shellymini1pmg3-a8032ab12345"  # the same device under the renamed 2.2.0 ID (same MAC suffix)
+MAC = "A8032AB12345"  # MAC address of GEN2_INFO as /shelly reports it (upper case)
 
 
 @pytest.mark.parametrize(("answer", "expected", "realm"), [
-    ({**GEN2_INFO, "auth_domain": REALM}, shelly.Protection(True, REALM, REALM), REALM),
-    ({**GEN2_INFO, "auth_domain": FORMER}, shelly.Protection(True, REALM, FORMER), FORMER),
-    ({**GEN2_INFO, "auth_en": False, "auth_domain": None}, shelly.Protection(False, REALM, None), REALM),
-    ({**GEN2_INFO, "auth_en": False, "auth_domain": FORMER}, shelly.Protection(False, REALM, FORMER), REALM),
+    ({**GEN2_INFO, "auth_domain": REALM}, shelly.Protection(True, REALM, REALM, 2, MAC), REALM),
+    ({**GEN2_INFO, "auth_domain": FORMER}, shelly.Protection(True, REALM, FORMER, 2, MAC), FORMER),
+    ({**GEN2_INFO, "auth_en": False, "auth_domain": None}, shelly.Protection(False, REALM, None, 2, MAC), REALM),
+    ({**GEN2_INFO, "auth_en": False, "auth_domain": FORMER}, shelly.Protection(False, REALM, FORMER, 2, MAC), REALM),
     ({**GEN2_INFO, "auth_domain": "a" * 51 + "-a8032ab12345"}, None, "a" * 51 + "-a8032ab12345"),  # 64 characters
     ({**GEN2_INFO, "auth_domain": "a" * 52 + "-a8032ab12345"}, None, REALM),  # 65: never shortened to fit
     ({**GEN2_INFO, "auth_domain": "shellymini1pmg3-a8032ab12346"}, None, REALM),  # another MAC
     ({**GEN2_INFO, "auth_domain": FORMER + "\n"}, None, REALM),
-    ({**GEN2_INFO, "auth_domain": 12}, shelly.Protection(True, REALM, None), REALM),
-    ({**GEN2_INFO, "id": "", "auth_domain": FORMER}, shelly.Protection(True, None, FORMER), None),
-    ({"type": "SHSW-1", "auth": True, "auth_domain": FORMER}, shelly.Protection(True), None),  # Gen1
+    ({**GEN2_INFO, "auth_domain": 12}, shelly.Protection(True, REALM, None, 2, MAC), REALM),
+    ({**GEN2_INFO, "id": "", "auth_domain": FORMER}, shelly.Protection(True, None, FORMER, 2, MAC), None),
+    ({"type": "SHSW-1", "auth": True, "auth_domain": FORMER}, shelly.Protection(True, gen=1), None),  # Gen1
 ])
 async def test_protection_status_reports_id_and_auth_domain(session, answer, expected, realm):
-    """/shelly gives the protection, the Gen2+ device ID (an empty one is None) and the
-    auth domain as sent; realm is the auth domain only for a valid one of the same MAC
+    """/shelly gives the protection, the Gen2+ device ID (an empty one is None), the
+    auth domain as sent, the generation and the MAC address (upper case); realm is the auth domain only for a valid one of the same MAC
     suffix while the protection is on, else the device ID."""
     async with FakeDevice(password=PASSWORD, routes={"/shelly": answer}) as dev:
         state = await shelly.protection_status(session, dev.origin)
@@ -775,6 +805,174 @@ async def test_gen1_restore_stops_when_the_password_is_refused(session):
         with pytest.raises(shelly.AuthError, match="rejected the password"):
             await shelly_backup.restore(target, backup, ["settings"], lambda _s: None)
     assert len([path for _m, path, _h, _b in dev.requests if "?" in path]) == 2  # one write and its retry
+
+
+@pytest.mark.parametrize("connects", [False, True], ids=["no-connection", "no-answer"])
+async def test_device_restore_command_without_connection_is_not_sent(session, monkeypatch, connects):
+    """Restore of a device backup over the real transport: a connection to the device that
+    is not made within the connection limit of DEVICE_TIMEOUT means Sys.RestoreBackup was
+    never sent (NATIVE_NOT_SENT, no wait); a connection without an answer within the time
+    limit is a sent command, the wait for the restart follows."""
+    limit = shelly.DEVICE_TIMEOUT
+    assert limit.total and limit.sock_connect and limit.sock_connect < limit.total
+    monkeypatch.setattr(shelly, "DEVICE_TIMEOUT", aiohttp.ClientTimeout(total=limit.total / 50,
+                                                                        sock_connect=limit.sock_connect / 50))
+    monkeypatch.setattr(shelly_backup, "RESTART_FIRST_S", 0)
+    monkeypatch.setattr(shelly_backup, "RESTART_POLL_S", 0.01)
+    monkeypatch.setattr(shelly_backup, "NATIVE_WAIT_S", 0.3)
+    held = []
+
+    async def silent(reader, writer):
+        held.append(writer)
+        await reader.read(65536)  # the request; no answer follows
+
+    async def never(*_args, **_kwargs):
+        await asyncio.sleep(60)  # the connection is never made (no socket is opened)
+
+    if not connects:
+        monkeypatch.setattr(aiohttp.connector.aiohappyeyeballs, "start_connection", never)
+    server = await asyncio.start_server(silent, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    steps = []
+    try:
+        target = shelly_backup.Target(session, 2, f"http://127.0.0.1:{port}", None)
+        outcome = await shelly_backup.native_restore(target, "k", steps.append)
+    finally:
+        for writer in held:
+            writer.close()
+        server.close()
+        await server.wait_closed()
+    if connects:
+        assert outcome == (shelly_backup.NATIVE_UNCONFIRMED, False) and steps == [shelly_backup.NATIVE_WAIT]
+    else:
+        assert outcome == (shelly_backup.NATIVE_NOT_SENT, True) and steps == [] and not held
+
+
+def restore_device(restarts, disconnect, lost, uptime):
+    """Routes of a device for native_restore over HTTP. Sys.RestoreBackup is answered, or
+    with disconnect the connection closes without an answer (aiohttp: ServerDisconnectedError);
+    restarts: the command restarts the device (its uptime counts from then), else it keeps
+    running with an uptime of 100000 s. The first lost requests of /shelly after the command
+    fail with HTTP 500 (a restart, or a request lost on weak Wi-Fi). uptime False: Sys.GetStatus
+    asks for a password the app does not have (the restored setup carries another one)."""
+    loop = asyncio.get_running_loop()
+    state = {"since": None, "lost": lost}
+
+    def shelly_info(_request, _body):
+        if state["lost"]:
+            state["lost"] -= 1
+            return web.Response(status=500, text="Internal Server Error")
+        return GEN2_INFO
+
+    def answer(request, body):
+        if body["method"] == "Sys.RestoreBackup":
+            if restarts:
+                state["since"] = loop.time()
+            if disconnect:
+                request.transport.close()
+            return {"id": body["id"], "src": REALM, "result": None}
+        assert body["method"] == "Sys.GetStatus"
+        if uptime is False:
+            return web.Response(status=401, headers={"WWW-Authenticate": f'Digest qop="auth", realm="{REALM}", '
+                                                     'nonce="1", algorithm=SHA-256'})
+        seconds = 100000 if state["since"] is None else loop.time() - state["since"]
+        return {"id": body["id"], "src": REALM, "result": {"uptime": seconds, "backup": {}}}
+
+    return {"/shelly": shelly_info, "/rpc": answer}
+
+
+@pytest.mark.parametrize(("restarts", "disconnect", "lost", "uptime", "expected"), [
+    (False, False, 1, True, shelly_backup.NATIVE_UNCONFIRMED),   # one /shelly lost, the uptime shows no restart
+    (False, True, 0, True, shelly_backup.NATIVE_UNCONFIRMED),    # connection closed, the device kept running
+    (False, False, 1, False, shelly_backup.NATIVE_CONFIRMED),    # no uptime to tell: the lost answer counts
+    (True, True, 3, True, shelly_backup.NATIVE_CONFIRMED),       # restarted: away for a while, short uptime
+    (True, False, 0, True, shelly_backup.NATIVE_CONFIRMED),      # restarted, answers again at once
+    (True, True, 2, False, shelly_backup.NATIVE_CONFIRMED),      # restarted with another password
+], ids=["lost-request", "disconnected", "lost-request-no-uptime", "restart", "quick-restart",
+        "restart-new-password"])
+async def test_device_restore_is_confirmed_by_the_uptime_while_it_can_be_asked(
+        session, monkeypatch, restarts, disconnect, lost, uptime, expected):
+    """Restore of a device backup over the real transport: a /shelly request that fails once
+    or a connection that closes without an answer to Sys.RestoreBackup is no restart while
+    the device reports an uptime longer than the time since the command; only a short uptime
+    confirms it then. Once the uptime cannot be asked, such a sign counts as the restart."""
+    monkeypatch.setattr(shelly_backup, "RESTART_FIRST_S", 0)
+    monkeypatch.setattr(shelly_backup, "RESTART_POLL_S", 0.01)
+    monkeypatch.setattr(shelly_backup, "NATIVE_WAIT_S", 0.3)
+    async with FakeDevice(routes=restore_device(restarts, disconnect, lost, uptime)) as dev:
+        target = shelly_backup.Target(session, 2, dev.origin, None)
+        outcome = await shelly_backup.native_restore(target, "k", lambda _step: None)
+    assert outcome == (expected, True)
+    methods = [body["method"] for _m, path, _h, body in dev.requests if path == "/rpc"]
+    assert methods[0] == "Sys.RestoreBackup" and "Sys.GetStatus" in methods
+
+
+def upload_device(limit, status=413):
+    """Device of a backup upload over HTTP: a request body above limit bytes is refused with
+    status and no RPC error object (the real device sends no JSON then); otherwise
+    Sys.UploadBackup is answered like the device (offset 0 starts anew, the manifest with
+    the final block). received: the uploaded bytes; blocks: the size of every block sent."""
+    received, blocks = bytearray(), []
+
+    def answer(request, body):
+        blocks.append(len(base64.b64decode(body["params"]["data"])))
+        if request.content_length > limit:
+            return web.Response(status=status, text="Payload Too Large")
+        if body["params"]["offset"] == 0:
+            received.clear()
+        assert body["params"]["offset"] == len(received)
+        received.extend(base64.b64decode(body["params"]["data"]))
+        manifest = {"model": "S3PL-00112EU", "app_name": "PlugSG3", "encrypt": True}
+        return {"id": body["id"], "src": REALM, "result": {"manifest": manifest} if body["params"]["final"] else {}}
+
+    return FakeDevice(routes={"/rpc": answer}), received, blocks
+
+
+@pytest.mark.parametrize(("limit", "used"), [(9000, 6144), (5000, 3072), (3000, 1536), (1500, 768)])
+async def test_device_backup_upload_halves_blocks_the_device_refuses_as_too_large(session, limit, used):
+    """Upload of a device backup over the real transport to a device with a body limit: a
+    block refused with HTTP 413 starts the upload anew from offset 0 in blocks of half the
+    size (6144, 3072, 1536, 768 bytes); the whole backup arrives in the first size that
+    fits, and that size is returned with the manifest."""
+    blob = bytes(range(256)) * 80  # 20480 bytes: several blocks of every size
+    dev, received, blocks = upload_device(limit)
+    async with dev:
+        target = shelly_backup.Target(session, 2, dev.origin, None)
+        manifest, block = await shelly_backup.native_upload(target, blob)
+    assert block == used and bytes(received) == blob and manifest["model"] == "S3PL-00112EU"
+    refused = [size for size in (6144, 3072, 1536, 768) if size > used]
+    sizes = [min(used, len(blob) - offset) for offset in range(0, len(blob), used)]
+    assert blocks == refused + sizes  # one refused block per larger size, then the whole backup
+
+
+@pytest.mark.parametrize(("limit", "status", "sent"), [(1000, 413, [6144, 3072, 1536, 768]), (5000, 500, [6144])])
+async def test_device_backup_upload_fails_below_the_smallest_block_or_for_another_status(session, limit, status, sent):
+    """A device that refuses even a block of NATIVE_UPLOAD_MIN bytes as too large, or that
+    refuses a block with another HTTP status, stops the upload with its refusal (another
+    status is not retried); nothing arrives."""
+    dev, received, blocks = upload_device(limit, status)
+    async with dev:
+        target = shelly_backup.Target(session, 2, dev.origin, None)
+        with pytest.raises(shelly.RejectedError, match=rf"^Shelly rejected the request \(HTTP {status}\)$") as err:
+            await shelly_backup.native_upload(target, bytes(20480))
+    assert err.value.status == status and blocks == sent and not received
+
+
+async def test_connection_timeout_names_only_the_origin(session, monkeypatch):
+    """A request whose connection is not made in time raises aiohttp's ConnectionTimeoutError
+    without the path or query: a Gen1 action written with credentials in its address never
+    reaches status messages or the event log."""
+    monkeypatch.setattr(shelly, "DEVICE_TIMEOUT", aiohttp.ClientTimeout(total=0.6, sock_connect=0.2))
+
+    async def never(*_args, **_kwargs):
+        await asyncio.sleep(60)  # the connection is never made (no socket is opened)
+
+    monkeypatch.setattr(aiohttp.connector.aiohappyeyeballs, "start_connection", never)
+    target = shelly_backup.Target(session, 1, "http://127.0.0.1:8099", None)
+    params = [("index", "0"), ("name", "btn_on_url"), ("urls[]", "http://admin:Secr3t@10.0.0.40/relay/0?turn=on")]
+    with pytest.raises(aiohttp.ConnectionTimeoutError) as caught:
+        await target.get("/settings/actions", params)
+    assert shelly.error_text(caught.value) == "Connection timeout to host http://127.0.0.1:8099"
 
 
 async def test_plain_http_identity_never_signs_in(session):

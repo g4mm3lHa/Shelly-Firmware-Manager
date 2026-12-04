@@ -165,6 +165,12 @@ class Manager(Schedules):
                     "planned": self.planned_view(dev),  # scheduled installation ("Install at")
                     # Stored backups of the settings: {"count", "kept", "last", "reason", "size"} or None
                     "backups": backups.get(normalize_mac(dev.get("mac")) or ""),
+                    # device backup (native) possible: True, False (app backup only) or None (unknown)
+                    "native_backup": self.native_support(dev),
+                    # Default configuration of the device (status and support, never its password) and
+                    # why it cannot be set or removed now (None: possible)
+                    "default_config": self.default_config_view(key, dev),
+                    "default_config_blocker": self.default_config_blocker(key),
                 }
             )
         return {
@@ -192,7 +198,14 @@ class Manager(Schedules):
             "backup_keep": self.backup_keep,
             "backups_rev": self.backups.rev,
             "backup_totals": self.backups.totals(),
-            "backup_job": self.backup_job,
+            "backup_keys_store": self.keys_stored,  # option "Store keys of device backups"
+            "backup_native_parallel": self.native_parallel,  # device backups at the same time
+            "backup_job": self.backup_job,  # never a key (see Backups.take_run_keys)
+            # Default configurations: the two options (the second only while the first is on) and
+            # the running or last setting of one (never the password)
+            "default_config_manage": self.default_config_managed,
+            "default_config_passwords_store": self.default_config_passwords_kept,
+            "default_config_job": self.default_config_job_view(),
             "restore": self.restore_view(),
             "schedule": {
                 "days": self.check_days,

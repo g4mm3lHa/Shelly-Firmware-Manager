@@ -42,13 +42,14 @@ from urllib.parse import urlsplit
 import aiohttp
 import data_paths
 import device_tls
+import manager_backups
 import schedule
 import shelly
 import shelly_cloud
 import shelly_net
 from backup_store import normalize_mac
 from events import worst
-from manager_backups import Backups
+from manager_backups import PASSWORD_RUNNING, Backups
 from manager_core import (
     ACTIVITY_CHECKING,
     ACTIVITY_DOWNLOADING,
@@ -57,6 +58,7 @@ from manager_core import (
     BATTERY_FROM_DEVICE,
     BATTERY_FROM_HA,
     BLOCK_BACKUP_RUN,
+    BLOCK_CHECKING,
     BLOCK_SCHEDULE,
     BLOCKER_TEXTS,
     CERT_STATE_CHANGED,
@@ -83,6 +85,7 @@ from manager_core import (
     https_refused,
     is_https,
     markdown_text,
+    refuse_other,
     seen_entry,
     severity_of,
     short_fingerprint,
@@ -117,11 +120,15 @@ REMOVED_REACHABLE = "Removed from Home Assistant / the Shelly integration, but s
 
 REMOVED_UNREACHABLE = "Removed from Home Assistant / the Shelly integration and no longer reachable"
 
+# Error of a check whose request to the Shelly update server, or whose storing of the file it
+# names (e.g. a full disk), failed without an error text of its own; {error}: the cause
+UPDATE_SERVER_ERROR = "Shelly update server: {error}"
+
 # Certificates of Shellys reached over HTTPS (probe_certificate, trust_certificate, trust_certificates)
 CERT_NOT_HTTPS = "The Shelly is reached over HTTP – it has no certificate to review"
 CERT_READ_FAILED = "The certificate of the Shelly could not be read ({error})"
 CERT_MOVED = "The certificate changed while you reviewed it – open the dialog again"
-CERT_PASSWORD_RUNNING = "A password action is running on this Shelly – please try again afterwards"  # noqa: S105
+CERT_PASSWORD_RUNNING = PASSWORD_RUNNING
 CERT_UNCONFIRMED = "Confirmation incomplete"  # a changed certificate is trusted only with acknowledged
 CERT_SKIP_CHANGED = "The certificate changed – review it on its own in the device's status"
 CERT_SKIP_TRUSTED = "The certificate is trusted already"
@@ -193,6 +200,15 @@ def _registry_mac(entry: dict[str, Any]) -> str | None:
             mac = item[1].replace(":", "").replace("-", "").upper()
             return mac or None
     return None
+
+
+def _server_error(err: BaseException) -> ShellyError:
+    """An error of the Shelly update server or of storing the file it names: a ShellyError
+    stays as it is (its own text), any other error (no answer, a connection error, a full
+    disk) becomes UPDATE_SERVER_ERROR, so it never reads as an error of the device."""
+    if isinstance(err, ShellyError):
+        return err
+    return ShellyError(UPDATE_SERVER_ERROR.format(error=error_text(err, 300) or type(err).__name__))
 
 
 def _bluetooth_mac(entry: dict[str, Any]) -> int | None:
@@ -362,6 +378,11 @@ SCHEDULE_USER = "Schedule"
 # the check time of larger installations by roughly a factor of 4 while keeping
 # Wi-Fi and Home Assistant load low. Internal constant, not a setting.
 CHECK_PARALLEL = 4
+# Poll interval of a scheduled check that waits for the checks after a failed default configuration
+RECHECK_POLL_S = 0.5
+# Longest time a check spends on the changelog pages (fetching both, 30 s each at most, and
+# parsing them); after it the check goes on without them, like after a failed page
+CHANGELOG_TIMEOUT_S = 120
 
 
 class Checks(Backups):
@@ -389,6 +410,8 @@ class Checks(Backups):
             if due:
                 self.schedule = {**self.schedule, "last_date": due.isoformat()}
         if not self._reserved("all"):
+            if automatic:
+                await self._wait_for_rechecks()
             try:
                 self.reserve_check("all")
             except ShellyError as err:
@@ -434,6 +457,16 @@ class Checks(Backups):
             await self._notify_new_updates()
         return True
 
+    async def _wait_for_rechecks(self) -> None:
+        """A scheduled check that is due while the only work running is the check of devices
+        after a failed default configuration (_rechecks: waiting or being checked) waits for
+        those checks, at most manager_backups.RECHECK_WAIT_S, instead of being cancelled."""
+        deadline = time.monotonic() + manager_backups.RECHECK_WAIT_S
+        while time.monotonic() < deadline:
+            if self.scan_blocker() != BLOCK_CHECKING or not set(self.device_checks) <= self._rechecks:
+                return  # nothing to wait for, or other work runs (that cancels the check)
+            await asyncio.sleep(RECHECK_POLL_S)
+
     def _skip_scheduled(self, reason: str) -> None:
         """A scheduled check that cannot start (other work running) is cancelled –
         not repeated – and written to the activity log and the app log."""
@@ -464,10 +497,15 @@ class Checks(Backups):
         A device that is no longer in the registry is marked removed and checked at
         its last address if it still answers there (finding in the log either way).
         A stored entry that turns out to be a sub-device of a Shelly (see _shelly_entries)
-        is dropped silently: not contacted, nothing logged, status None.
+        is dropped silently: not contacted, nothing logged, status None. A device removed
+        between its reservation and the start releases the reservation (KeyError).
         Home Assistant is read in one scope (_ha_reads) that ends before the device is
         contacted; answers of up to HA_CACHE_S are reused (see ManagerCore._ha_cached)."""
         if device_id not in self.devices:
+            if self._reserved("device", device_id):
+                # Removed between reservation and start (e.g. a sub-device dropped by a running
+                # check): release the reservation, or the device stays "queued" and blocks the full check
+                self._end_device_check(device_id)
             raise KeyError(device_id)
         if not self._reserved("device", device_id):
             self.reserve_check("device", device_id)
@@ -508,7 +546,9 @@ class Checks(Backups):
                     await self._check_entry(device_id, str(dev.get("name") or device_id), origin + "/", {}, False)
                     checked = True
             else:
-                await self._check_entry(device_id, self._entry_name(entry), entry.get("configuration_url"), {})
+                await self._check_entry(
+                    device_id, self._entry_name(entry), entry.get("configuration_url"), {}, mac=_registry_mac(entry)
+                )
                 checked = True
             if checked:
                 header_ignored = await self._finish_header_check()
@@ -532,6 +572,14 @@ class Checks(Backups):
             removed=removed,
         )
         return {"status": dev.get("status"), "error": failure}
+
+    async def _reserved_device_check(self, device_id: str, user: str) -> None:
+        """Run the reserved single check of a device (see Backups._recheck_after_restart);
+        its failures are logged by the check itself."""
+        try:
+            await self.check_device(device_id, user)
+        except (ShellyError, KeyError) as err:
+            log.info("Check of the device skipped: %s", err)
 
     async def _scan_all(self) -> tuple[list[str], list[str], list[str]]:
         """Check all Shelly main devices from the HA device registry.
@@ -608,7 +656,9 @@ class Checks(Backups):
             restarted from the app once the restart has ended (take_slot)."""
             await take_slot(device_id)
             try:
-                ok = await self._check_entry(device_id, self._entry_name(entry), entry.get("configuration_url"), offers)
+                ok = await self._check_entry(
+                    device_id, self._entry_name(entry), entry.get("configuration_url"), offers, mac=_registry_mac(entry)
+                )
             finally:
                 slots.release()
             if not ok:
@@ -693,8 +743,9 @@ class Checks(Backups):
 
     @staticmethod
     def _entry_name(entry: dict[str, Any]) -> str:
-        """Name of a device as shown in Home Assistant (user-given name first)."""
-        return clip(entry.get("name_by_user") or entry.get("name") or entry.get("id") or "?", 100)
+        """Name of a device as shown in Home Assistant (user-given name first), cleaned like
+        plain: it reaches log lines and the activity log."""
+        return plain(entry.get("name_by_user") or entry.get("name") or entry.get("id") or "?", 100)
 
     @staticmethod
     def _mark_removed(dev: Device) -> None:
@@ -730,10 +781,6 @@ class Checks(Backups):
             self._moved_device(old, device_id)
         self._rebuild_pins()
 
-    def _moved_device(self, old: str, new: str) -> None:
-        """Hook after a device moved to a new device ID (see _readopt_removed); the
-        Schedules layer updates the schedules that name it."""
-
     @staticmethod
     def _apply_ha_battery(dev: Device, has_sensor: bool) -> None:
         """Battery device hint of Home Assistant (a Shelly battery sensor, see
@@ -752,13 +799,16 @@ class Checks(Backups):
         """Does a removed device still answer at its last address? Stored as
         removed_reachable (a refused password, a redirect to HTTPS or a certificate that
         needs a review counts as an answer); nothing else of the device changes. False
-        without a known address."""
+        without a known address, and if another Shelly answers there (another MAC address
+        or generation, refuse_other: refused before any credentials are sent)."""
         reachable = False
         origin = dev.get("origin")
         if isinstance(origin, str) and origin:
             self.activity[device_id] = ACTIVITY_CHECKING
             try:
-                await shelly.device_info(self.session, origin, self._auth_for(device_id))
+                await shelly.device_info(
+                    self.session, origin, self._auth_for(device_id), lambda gen, _sid, mac: refuse_other(dev, gen, mac)
+                )
                 reachable = True
             except (AuthError, HttpsRequiredError, *CERTIFICATE_ERRORS):
                 reachable = True
@@ -899,18 +949,26 @@ class Checks(Backups):
         configuration_url: str | None,
         offers: OfferTasks,
         registered: bool = True,
+        mac: str | None = None,
     ) -> bool:
         """Check one device at the address of its registry entry (configuration_url),
         keep its result on the device and look up its host name. True on success.
 
         registered=False: a removed device checked at its last address (no host
-        name of a registry entry, see _update_host_name)."""
+        name of a registry entry, see _update_host_name). mac: the MAC address of the
+        registry entry (None: not known; see _identify); a registered device keeps it as
+        ha_mac, which every later comparison with the device uses (refuse_other: reload,
+        password dialog, backups) – a removed device keeps the one noted last."""
         dev = self.devices.setdefault(device_id, {})
         dev["name"] = name
+        if registered and mac:
+            dev["ha_mac"] = mac
+        elif registered:
+            dev.pop("ha_mac", None)
         dev["last_check"] = int(time.time())
         self.activity[device_id] = ACTIVITY_CHECKING
         try:
-            ok = await self._attempt_check(device_id, dev, configuration_url, offers)
+            ok = await self._attempt_check(device_id, dev, configuration_url, offers, mac)
             await self._update_host_name(dev, configuration_url if registered else None)
             return ok
         finally:
@@ -918,9 +976,9 @@ class Checks(Backups):
             self.kept_sections.pop(device_id, None)  # the result decides the section from now on
 
     async def _attempt_check(
-        self, device_id: str, dev: Device, configuration_url: str | None, offers: OfferTasks
+        self, device_id: str, dev: Device, configuration_url: str | None, offers: OfferTasks, mac: str | None = None
     ) -> bool:
-        """One check attempt of _check_entry. True on success.
+        """One check attempt of _check_entry (mac: of the registry entry). True on success.
 
         last_check = last attempt, last_success = last successful check; a failed
         attempt keeps the last known firmware so it is never shown as freshly checked.
@@ -937,7 +995,7 @@ class Checks(Backups):
         switched off (https_off) and of a new IP (new_ip); without a pin only a certificate
         read again drops https_off (see _unpinned_https_off)."""
         try:
-            await self._scan_device(device_id, dev, configuration_url, offers)
+            await self._scan_device(device_id, dev, configuration_url, offers, mac)
         except (TimeoutError, ShellyError, aiohttp.ClientError, KeyError, ValueError, OSError) as err:
             log.warning("%s: %s", dev["name"], err)
             text = error_text(err, 500) or type(err).__name__
@@ -991,7 +1049,7 @@ class Checks(Backups):
     # ------------------------------------- One device: Gen2+ next step of the server, Gen1 firmware store first
 
     async def _scan_device(
-        self, device_id: str, dev: Device, configuration_url: str | None, offers: OfferTasks
+        self, device_id: str, dev: Device, configuration_url: str | None, offers: OfferTasks, mac: str | None = None
     ) -> None:
         """Check one device and provide the new firmware if there is one. A stored version
         offered without the server's answer ends here (_drop_store_fallback): it is offered
@@ -1007,7 +1065,14 @@ class Checks(Backups):
         from the one of its stored origin gets the marker new_ip (kept until it answers over
         HTTPS there); a pinned device that refuses HTTPS raises HttpsGoneError (see
         _https_failed), and so does a device at its https origin without a pin that
-        switched HTTPS off (see _unpinned_https_off)."""
+        switched HTTPS off (see _unpinned_https_off).
+
+        Another Shelly at the address (another MAC address than mac of the registry entry,
+        else the stored one, or another generation) ends the check with OtherDeviceError
+        before any credentials are sent; the entry keeps its identity, approval and plan
+        (see _identify). An error of the Shelly update server without a text of its own,
+        or of storing the file it names (e.g. a full disk), is raised as UPDATE_SERVER_ERROR
+        – never as "not reachable" or asleep, which describe the device."""
         self._drop_store_fallback(dev)
         origin = _kept_https(dev, await shelly_net.resolve_device_origin(configuration_url))
         before = dev.get("origin")
@@ -1019,13 +1084,13 @@ class Checks(Backups):
         dev.pop("address_issue", None)
         self._set_origin(dev, origin)
         try:
-            info = await self._identify(device_id, dev)
+            info = await self._identify(device_id, dev, mac)
         except HttpsRequiredError:
             if is_https(origin):
                 raise
             self._set_origin(dev, https_origin(origin))
             log.info("%s requires HTTPS – switched to its HTTPS address", dev.get("name"))
-            info = await self._identify(device_id, dev)
+            info = await self._identify(device_id, dev, mac)
         except CertificateUntrustedError as err:
             if await self._unpinned_https_off(dev, err):
                 raise HttpsGoneError(HTTPS_GONE) from None
@@ -1034,11 +1099,14 @@ class Checks(Backups):
             if await self._https_failed(dev, err):
                 raise HttpsGoneError(HTTPS_GONE) from None
             raise
-        self._apply_info(dev, info)
+        self._apply_info(dev, info, mac)
         # A device that needs a password the app does not have (or refuses the stored
         # one), or that requires HTTPS for its settings, fails the check: the row shows
         # the error the log shows
         await self._read_settings(device_id, dev, extended=True, raise_auth=True)
+        # Support of device backups and default configurations (once per firmware), the status of
+        # the default configuration (at every check)
+        await self.detect_native(device_id, dev)
 
         if info["gen"] == 1 and not self.gen1_enabled:
             dev.update(
@@ -1070,8 +1138,11 @@ class Checks(Backups):
                 with self._asking_server(device_id):
                     offer = await self._manufacturer_offer(info, offers)
             except (TimeoutError, ShellyError, aiohttp.ClientError, OSError) as err:
-                await self._store_fallback(dev, info, err)
-                raise
+                error = _server_error(err)
+                await self._store_fallback(dev, info, error)
+                if error is err:
+                    raise
+                raise error from err
         else:
             with self._asking_server(device_id):
                 offer = await self._step_offer(dev, info, offers)
@@ -1114,7 +1185,10 @@ class Checks(Backups):
             and (data_paths.FW_DIR / str(dev.get("file"))).is_file()
         )
         if not already:
-            name, sha, size = await self._shared_provide(device_id, dev, info, offer)
+            try:
+                name, sha, size = await self._shared_provide(device_id, dev, info, offer)
+            except (TimeoutError, aiohttp.ClientError, OSError) as err:
+                raise _server_error(err) from err
             dev.update(
                 file=name,
                 sha256=sha,
@@ -1137,15 +1211,22 @@ class Checks(Backups):
             message += " – beta version"
         dev.update(status=STATUS_READY, offer_source=source, message=message)
 
-    async def _identify(self, device_id: str, dev: Device) -> dict[str, Any]:
-        """First request of a check: the device info at the device's origin (generation
-        and Shelly ID are taken over as soon as they are known)."""
-        return await shelly.device_info(
-            self.session,
-            str(dev["origin"]),
-            self._auth_for(device_id),
-            lambda gen, sid: dev.update(gen=gen, shelly_id=sid),
-        )
+    async def _identify(self, device_id: str, dev: Device, mac: str | None = None) -> dict[str, Any]:
+        """First request of a check: the device info at the device's origin. As soon as
+        /shelly answers, before any credentials are looked up, the answer is compared with
+        the known device (refuse_other: the MAC address mac of the registry entry, else the
+        stored one, and the stored generation); another Shelly raises OtherDeviceError and
+        leaves the entry as it is. The same device has its generation, Shelly ID and MAC
+        address taken over at once (a device whose password is missing is still identified)."""
+
+        def identified(gen: int, sid: str | None, reported: str) -> None:
+            """Compare the /shelly answer with the known device, then take its identity over."""
+            refuse_other(dev, gen, reported, mac)
+            dev.update(gen=gen, shelly_id=sid)
+            if reported:
+                dev["mac"] = reported
+
+        return await shelly.device_info(self.session, str(dev["origin"]), self._auth_for(device_id), identified)
 
     async def _https_failed(self, dev: Device, err: BaseException) -> bool:
         """A pinned device at its https origin did not answer the first request of a
@@ -1384,8 +1465,11 @@ class Checks(Backups):
         try:
             offer: dict[str, str] | None = await offers[key]
         except (TimeoutError, ShellyError, aiohttp.ClientError, OSError) as err:
-            await self._store_fallback(dev, info, err)
-            raise
+            error = _server_error(err)
+            await self._store_fallback(dev, info, error)
+            if error is err:
+                raise
+            raise error from err
         if offer and shelly.parse_version(offer["version"]) > shelly.parse_version(info["version"]):
             newest = await self._newest_version(info, offers)
             later = newest is not None and shelly.parse_version(newest) > shelly.parse_version(offer["version"])
@@ -1983,7 +2067,8 @@ class Checks(Backups):
         devices has no changelog yet – once per check and generation, never with
         device data, and not again within an hour if the page does not list the
         version (see Changelogs.refresh). A stored changelog is never requested
-        again."""
+        again. The pages get CHANGELOG_TIMEOUT_S: a page not read by then is logged
+        like a failed one and the check goes on without it."""
         self._attach_changelogs()  # from the page fetched last: no request
         missing = set()
         for dev in devices:
@@ -1991,7 +2076,11 @@ class Checks(Backups):
             if meta is not None and "changelog" not in meta:
                 missing.add(1 if meta.get("gen") == 1 else 2)
         if missing:
-            await self.changelogs.refresh(self.session, missing, self.pins)
+            try:
+                async with asyncio.timeout(CHANGELOG_TIMEOUT_S):
+                    await self.changelogs.refresh(self.session, missing, self.pins)
+            except TimeoutError:
+                log.warning("Changelog not available: no page read within %d s", CHANGELOG_TIMEOUT_S)
             self._attach_changelogs()
 
     def _attach_changelogs(self) -> None:

@@ -3,7 +3,7 @@
 One file per backup, `<id>.sfmb`, plus `index.json` (what the UI lists) and `key` (the
 key of this app, 32 random bytes, created at the first start; file mode 0600). A backup
 belongs to a device by its MAC address, so it survives a new device ID in Home
-Assistant and moves with a store export.
+Assistant and moves with a backup export.
 
 An existing key file is never overwritten: one of the wrong size is renamed to
 `key.damaged-<time>` before a new key is created, and one that cannot be read leaves the
@@ -22,7 +22,9 @@ with a key stream of SHAKE-256 over a per-file key (HMAC-SHA256 of the key and t
 random nonce of the header); the tag is an HMAC-SHA256 over everything before it
 (encrypt-then-MAC, standard library only). Stored backups use the key of this app. A
 downloaded or exported backup uses a key derived from its password instead (scrypt,
-parameters and salt in the header) – the key of this app never leaves /data.
+parameters and salt in the header) – the key of this app never leaves /data. A device
+backup (kind "native") holds the archive of the device as data; it is stored the same
+way, and its download is the archive itself (encrypted with the key of the device).
 
 The key derivation (SCRYPT, SALT_BYTES, derive_key, kdf_salt) is shared with the store
 export (store_transfer): the key of an export password seals its manifest (HMAC over
@@ -33,13 +35,14 @@ would derive one named key per purpose.
 A file is only decrypted after its tag was verified; the unpacked size is limited.
 The index holds no settings, only what the lists show; a lost or damaged index is
 built again from the files. Backups that come from outside (import of a file or of a
-store export) get their digest computed from their content (see clean_imported).
+backup export) get their digest computed from their content (see clean_imported).
 
 No device or network access here (see shelly_backup and manager_backups). Scrypt blocks
 for a moment: callers derive password keys in a worker thread.
 """
 
 import asyncio
+import base64
 import contextlib
 import hashlib
 import hmac
@@ -50,13 +53,13 @@ import secrets
 import time
 import zlib
 from collections import deque
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from pathlib import Path
 from typing import Any
 
 import data_paths
 import shelly_backup
-from shelly import clip, parse_json
+from shelly import parse_json, plain
 
 log = logging.getLogger("sfm.backups")
 # Files whose tag is checked per step of the check after the start (then the event loop runs on)
@@ -100,7 +103,7 @@ MAC_RE = re.compile(r"^[0-9A-F]{12}$")  # MAC address as a backup names its devi
 # schedule, or before another backup was restored
 REASONS = ("manual", "update", "downgrade", "schedule", "restore")
 
-# scrypt cost of a password key (backup files and store exports); only exactly these values are accepted
+# scrypt cost of a password key (backup files, store and backup exports); only exactly these values are accepted
 SCRYPT = {"n": 2**15, "r": 8, "p": 1}
 
 SCRYPT_MAXMEM = 64 * 1024 * 1024  # bytes; memory limit of the key derivation
@@ -118,6 +121,12 @@ KEY_UNREADABLE = (
 # Fields of an index entry (the meta data of the file plus size and the two markers)
 ENTRY_TEXT = {"device": 64, "model": 64, "type": 64, "fw": 64, "note": 160}
 
+# Kind of a backup (meta "kind"): the settings the app reads ("app", also every backup
+# without the field) or the device's own complete backup ("native": data {"native": the
+# archive as base64}, encrypted with the key of the device, see shelly_backup)
+KIND_APP = "app"
+KIND_NATIVE = "native"
+
 
 class BackupError(ValueError):
     """A backup that cannot be read, stored or imported (message is shown to the user)."""
@@ -130,8 +139,8 @@ def normalize_mac(value: object) -> str | None:
 
 
 def derive_key(password: str, salt: bytes) -> bytes:
-    """Key of a password (downloaded or exported backup, store export): scrypt with the
-    fixed cost SCRYPT (about 0.1 s)."""
+    """Key of a password (downloaded or exported backup, store or backup export): scrypt
+    with the fixed cost SCRYPT (about 0.1 s)."""
     return hashlib.scrypt(password.encode(), salt=salt, maxmem=SCRYPT_MAXMEM, dklen=KEY_BYTES, **SCRYPT)
 
 
@@ -245,6 +254,28 @@ def open_sealed(key: bytes, blob: bytes, wrong_key: str) -> tuple[dict[str, Any]
     return meta, data
 
 
+def native_data(archive: bytes) -> dict[str, Any]:
+    """The data of a device backup (see KIND_NATIVE)."""
+    return {"native": base64.b64encode(archive).decode()}
+
+
+def native_archive(data: dict[str, Any]) -> bytes:
+    """The archive of a device backup from its data; BackupError if it holds none."""
+    value = data.get("native")
+    try:
+        archive = base64.b64decode(value if isinstance(value, str) else "", validate=True)
+    except ValueError:
+        archive = b""
+    if not archive:
+        raise BackupError("Damaged backup file: content incomplete")
+    return archive
+
+
+def native_digest(archive: bytes) -> str:
+    """Digest of a device backup: SHA-256 of its archive."""
+    return hashlib.sha256(archive).hexdigest()
+
+
 def _count(value: object) -> int:
     """A count of the parts of a backup (0 for anything that is no small whole number)."""
     return value if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 10000 else 0
@@ -269,34 +300,41 @@ def clean_meta(meta: dict[str, Any]) -> dict[str, Any]:
         "gen": gen,
         "at": at,
         "reason": meta.get("reason") if meta.get("reason") in REASONS else "manual",
+        "kind": KIND_NATIVE if meta.get("kind") == KIND_NATIVE else KIND_APP,
         "parts": {"settings": True, **{k: _count(parts.get(k)) for k in counted}},
         "digest": meta["digest"] if isinstance(meta.get("digest"), str) and len(meta["digest"]) == 64 else None,
     }
     if gen == 1 and parts.get("partial") is True:
         clean["parts"]["partial"] = True  # the actions of the device could not be read
-    for key, limit in ENTRY_TEXT.items():
-        clean[key] = clip(meta.get(key), limit) or None if isinstance(meta.get(key), str) else None
+    for key, limit in ENTRY_TEXT.items():  # labels reach log lines and the activity log: cleaned like plain
+        clean[key] = plain(meta.get(key), limit) or None if isinstance(meta.get(key), str) else None
     return clean
 
 
 def clean_imported(meta: dict[str, Any], data: dict[str, Any]) -> dict[str, Any]:
-    """clean_meta for a backup from outside (an imported file or store export): the
+    """clean_meta for a backup from outside (an imported file or backup export): the
     digest is computed from the content, never taken from the file (a wrong one would
     let a schedule take changed settings for unchanged), and a time more than
     MAX_AHEAD_S after now is refused (it would stay the newest backup for good)."""
     clean = clean_meta(meta)
     if clean["at"] > time.time() + MAX_AHEAD_S:
         raise BackupError("Damaged backup file: its time lies in the future")
+    if clean["kind"] == KIND_NATIVE:
+        archive = native_archive(data)
+        if shelly_backup.native_refused(archive, f"{clean.get('device') or '?'}: import"):
+            raise BackupError(shelly_backup.NATIVE_PLAIN)
+        clean["digest"] = native_digest(archive)
+        return clean
     try:
         clean["digest"] = shelly_backup.digest(clean["gen"], data)
-    except (TypeError, ValueError, KeyError, AttributeError):
+    except (TypeError, ValueError, KeyError, AttributeError, RecursionError):
         raise BackupError("Damaged backup file: content incomplete") from None
     return clean
 
 
 class BackupStore:
     """The stored backups: files, key and index. Entries are plain JSON objects
-    {"id", "mac", "gen", "at", "reason", "note", "device", "model", "type", "fw",
+    {"id", "mac", "gen", "at", "reason", "kind", "note", "device", "model", "type", "fw",
     "parts", "digest", "size", "kept", "imported"}."""
 
     def __init__(self, folder: Path) -> None:
@@ -397,10 +435,12 @@ class BackupStore:
         (or all files, if the index is unreadable) are read and opened now. The tag of
         every listed file is checked against the key afterwards (verify_pending, nothing
         is decrypted): a file it does not fit, or a listed file that cannot be read, is
-        then taken off the list, counted in the warning and keeps its row (_hidden)."""
+        then taken off the list, counted in the warning and keeps its row (_hidden). An
+        index that is no JSON (also one nested too deeply, see parse_json) counts as
+        unreadable."""
         listed: dict[str, dict[str, Any]] = {}
         try:
-            stored = json.loads((self.folder / INDEX).read_text())
+            stored = parse_json((self.folder / INDEX).read_text(), finite=True)
             rows = stored.get("backups") if isinstance(stored, dict) else None
             for row in rows if isinstance(rows, list) else []:
                 if isinstance(row, dict) and isinstance(row.get("id"), str) and ID_RE.fullmatch(row["id"]):
@@ -563,7 +603,7 @@ class BackupStore:
         return entry
 
     def write_many(self, items: Sequence[tuple[dict[str, Any], dict[str, Any], bool]]) -> list[dict[str, Any]]:
-        """First half of storing many backups at once (store import): encrypt and write
+        """First half of storing many backups at once (backup import): encrypt and write
         the file of each (meta, data, kept), marked as imported. Blocking, for a worker
         thread: the list is neither read nor changed here. A file that cannot be
         written is skipped (logged). Returns the entries for list_many."""
@@ -620,13 +660,14 @@ class BackupStore:
         self._save()
         return entry
 
-    def prune(self, mac: object, keep: int, spare: str | None = None) -> list[dict[str, Any]]:
+    def prune(self, mac: object, keep: int, spare: Collection[str] = ()) -> list[dict[str, Any]]:
         """Apply the retention to one device: of its backups that are not marked as
-        kept only the newest `keep` stay. The backup with the ID `spare` (the one being
-        restored) still counts but is not removed now; the next backup of the device
-        applies the rule to it. Returns the removed entries (oldest last)."""
+        kept only the newest `keep` stay. The backups with an ID in `spare` (the one just
+        stored, the one being restored) still count but are not removed now; the next
+        backup of the device applies the rule to them. Returns the removed entries
+        (oldest last)."""
         counted = [e for e in self.of(mac) if not e["kept"]]
-        removed = [e for e in counted[max(keep, 1) :] if e["id"] != spare]
+        removed = [e for e in counted[max(keep, 1) :] if e["id"] not in spare]
         for entry in removed:
             with contextlib.suppress(OSError):
                 self._path(entry["id"]).unlink(missing_ok=True)
@@ -637,10 +678,10 @@ class BackupStore:
 
     def sealed_copy(self, entry: dict[str, Any], key: bytes, salt: bytes) -> bytes:
         """A stored backup (its index entry, or a copy of it) as file content sealed with
-        a password key (download and store export); the key of this app is not part of
+        a password key (download and backup export); the key of this app is not part of
         it. The list is not read here: safe in a worker thread."""
         meta, data = self._open(entry["id"])
-        # "kept" travels with the file (a store import takes it over); "imported" is set by the importing app
+        # "kept" travels with the file (a backup import takes it over); "imported" is set by the importing app
         clean = {**clean_meta({**meta, "id": entry["id"]}), "exported": int(time.time()), "kept": entry["kept"] is True}
         return seal(key, clean, data, password_header(salt))
 

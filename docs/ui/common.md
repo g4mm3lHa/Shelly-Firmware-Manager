@@ -37,7 +37,7 @@ as the UI change). Read when you change a dialog, the toolbar, card heads or too
   error about the entries of a form step stays in that step, below its content (red text,
   announced), and every entry stays as typed or chosen: a check before sending (no file,
   no password, passwords differ, no device) and a refusal of the sent entries (upload,
-  store import, backup import, schedule, upload values, NTP server, power-on action).
+  store import, backup import (one backup or the backup store), schedule, upload values, NTP server, power-on action).
   An upload or import that was refused shows the step again with the chosen file and
   the password. Errors after a confirmation step keep the error dialog of rule (c).
 - **Tables in dialogs (2026-11-22, F1, U7):** plain tables, left-aligned, on every width
@@ -56,7 +56,10 @@ as the UI change). Read when you change a dialog, the toolbar, card heads or too
   focused control moves the focus there too; closing returns it to the control that
   opened the dialog. The X and Escape do what "Cancel" / "Close" of the step does
   (discard a staged upload or import, return to the list of the device's backups).
-  Escape closes the row menu and returns the focus to its ⋮ button.
+  A step that must not close without its own button (the keys of device backups) opens
+  again when the browser closes it by itself (Escape pressed again and again, the back
+  gesture of a phone). A closed dialog keeps none of its content in the page (one-time
+  passwords, keys, typed passwords). Escape closes the row menu and returns the focus to its ⋮ button.
   Column heads sort with Enter and Space and carry `aria-sort`; the tabs carry
   `aria-selected` and name their panel. Error and warning messages in dialogs are
   announced (`role="alert"`), successes as status. No arrow keys in menus and tabs.
@@ -115,6 +118,9 @@ as the UI change). Read when you change a dialog, the toolbar, card heads or too
   that stopped. After the new fields its line names "· n removed fields" when the firmware
   removed fields (count only, no names); removed fields alone keep the entry a success, so the
   tick hides it (2026-11-26).
+- Kind "Default configuration" (3.15.0-rc1 findings A10): default configurations set, replaced,
+  removed or failed and the stored passwords deleted, never a password; own filter "Default
+  configurations" after "Backups" (no longer under Backups).
 
 ## Toolbar and card heads (3.5.0, variant B)
 - Same toolbar in all tabs: search, sort and filter only as small round icons (36 px
@@ -150,7 +156,7 @@ as the UI change). Read when you change a dialog, the toolbar, card heads or too
   approved 2026-11-29).
 - **"Check now" (F9 a, approved 2026-11-29):** greyed out with the reason as tooltip while
   the server names one (`scan_blocker`: first-start question, a check, installations, a
-  schedule run, a store import, a reload, a restore); the API refuses by the same rule.
+  schedule run, a store or backup import, a reload, a restore); the API refuses by the same rule.
 - **Line under the header pills (live test rc2, approved 2026-11-23):** only for
   installations, a device info reload, a restore and storage errors; never for a check
   (a single check shows "Checking …" in its row, a full check its progress line) or a
@@ -166,8 +172,8 @@ as the UI change). Read when you change a dialog, the toolbar, card heads or too
   One ellipsis form with a space ("Checking …", "Loading changelog …"); a shortened value
   keeps "…" without space (SHA). Buttons carry no "…" (a dialog may follow). "Save" for
   settings, "Store" for keeping something in this app ("Test & store").
-- **Icons in buttons (T8):** before the text ("Upload firmware", "Export store", "Import
-  store", "Device passwords").
+- **Icons in buttons (T8):** before the text ("Upload firmware", "Export firmware", "Import
+  firmware", "Export backups", "Import backups", "Device passwords").
 - **Controls:** fields and selects with the strong line colour on every width (at least
   3:1, mockup `M6`); buttons are tonal and cards and phone tiles have no line (design E4
   below). Heights (U10): desktop

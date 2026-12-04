@@ -1,18 +1,19 @@
-"""Feature suite store_transfer: firmware store export/import, device passwords, first start
-(demos "idle" 8801, "first" 8806)."""
+"""Feature suite store_transfer: firmware store and backup export/import, device passwords,
+first start (demos "idle" 8801, "first" 8806, "backups" 8808)."""
 
 import zipfile
 
-from features.base import FIRST, IDLE, OVERFLOW_JS, check, dialog, open_page, ui_frame, wait_until
+from features.base import BACKUPS, FIRST, IDLE, OVERFLOW_JS, check, dialog, open_page, ui_frame, wait_until
 
 
 def _export_import(c, page, f, out):
-    """Export with the generated password, then import the downloaded file again."""
+    """Export with the generated password, then import the downloaded file again. Returns
+    the file and its password."""
     f.click("#store-export")
     f.wait_for_selector("#dlg-body .pw-row input")
     password = f.input_value("#dlg-body .pw-row input")
     d = dialog(f)
-    check(f"{c}: export dialog", d["title"] == "Export firmware store" and "Files" in d["body"], d["body"][:120])
+    check(f"{c}: export dialog", d["title"] == "Export firmware" and "Files" in d["body"], d["body"][:120])
     check(f"{c}: generated password, 5 groups", len(password) == 24 and password.count("-") == 4, password)
     check(f"{c}: copy button visible", f.locator('#dlg-body .pw-row button[aria-label="Copy password"]').is_visible())
     # Without the Clipboard API (no secure context, e.g. HA over plain HTTP) the password is
@@ -57,6 +58,76 @@ def _export_import(c, page, f, out):
         f.locator("#dlg-btns button", has_text="Finish import").click()
         check(f"{c}: import done", wait_until(lambda: "0 new files stored" in dialog(f)["body"]), dialog(f)["body"][:200])
         f.click("#dlg-x")
+    return path, password
+
+
+def _import_file(f, button, path, password):
+    """Import step 1 of the button (#store-import, #backup-store-import) with file and
+    password; waits for the summary or the refusal. Returns the dialog."""
+    f.click(button)
+    f.wait_for_selector('#dlg-body input[type="file"]')
+    f.set_input_files('#dlg-body input[type="file"]', str(path))
+    f.fill("#dlg-body input.mono", password)
+    f.locator("#dlg-btns button", has_text="Check file").click()
+    wait_until(lambda: "nothing was changed" in dialog(f)["body"] or f.locator("#dlg-body p.bad:not([hidden])").count() > 0, 30)
+    return dialog(f)
+
+
+def _backup_store(browser, out, store_file):
+    """Card "Backups", block "Backup store" (demo "backups" 8808, without device backups):
+    export with its own password, no stored-keys section; each import refuses the file of
+    the other one; import of the same file (every backup stored already, "Finish import"
+    after the tick)."""
+    c = "backup-store-1440-light"
+    # Files of the other kind are refused on purpose (HTTP 400)
+    ctx, page, f, errors = open_page(browser, BACKUPS, 1440, "light", False, ignore=("import/check",))
+    f.click("#tab-settings")
+    f.wait_for_selector("#backup-store-export")
+    order = f.evaluate("""() => [...document.querySelectorAll('#settings-form .form > *')]
+      .map(e => e.classList.contains('set-store') ? e.id : (e.querySelector('input,select,textarea,.pins') || {}).id || '')
+      .filter(x => ['opt-backup_keep', 'backup-store-block', 'opt-backup_keys_store'].includes(x))""")
+    check(f"{c}: block in the card Backups after Keep backups per device",
+          order == ["opt-backup_keep", "backup-store-block", "opt-backup_keys_store"], str(order))
+    f.click("#backup-store-export")
+    f.wait_for_selector("#dlg-body .pw-row input")
+    password = f.input_value("#dlg-body .pw-row input")
+    d = dialog(f)
+    check(f"{c}: export dialog", d["title"] == "Export backups" and "backups of device settings" in d["body"]
+          and "shelly-backups-" in d["body"], d["body"][:160])
+    check(f"{c}: own generated password", len(password) == 24 and password.count("-") == 4, password)
+    check(f"{c}: no stored keys without device backups", "Keys of the device backups" not in d["body"])
+    check(f"{c}: Export disabled before the acknowledgment", d["buttons"][-1] == ["Export", True], str(d["buttons"]))
+    f.locator("#dlg-body label.check input").check()
+    page.screenshot(path=out / f"backup-export-{c}.png")
+    with page.expect_download() as info:
+        f.locator("#dlg-btns button", has_text="Export").click()
+    path = out / f"backups-{c}.zip"
+    info.value.save_as(path)
+    names = zipfile.ZipFile(path).namelist() if zipfile.is_zipfile(path) else []
+    check(f"{c}: backups only in the file", "manifest.json" in names and any(n.startswith("Backups/") for n in names)
+          and not any(n.startswith(("Gen1/", "Gen2+/")) for n in names), str(names[:5]))
+    check(f"{c}: success message", wait_until(lambda: "downloads it" in dialog(f)["body"]))
+    f.click("#dlg-x")
+    d = _import_file(f, "#backup-store-import", store_file[0], store_file[1])
+    check(f"{c}: firmware store refused by the backup import", "firmware store only" in d["body"], d["body"][:200])
+    f.click("#dlg-x")
+    d = _import_file(f, "#store-import", path, password)
+    check(f"{c}: backups refused by the store import", "backups only" in d["body"], d["body"][:200])
+    f.click("#dlg-x")
+    d = _import_file(f, "#backup-store-import", path, password.lower())
+    check(f"{c}: import checked", d["title"] == "Import backups" and "nothing was changed" in d["body"], d["body"][:200])
+    check(f"{c}: nothing new", " 0 new" in d["body"].replace("\n", " ") and d["buttons"][-1] == ["Finish import", True],
+          str(d["buttons"]))
+    check(f"{c}: marks named", "“Imported”" in d["body"] and "“Kept”" in d["body"], d["body"][:300])
+    f.locator("#dlg-body label.check input").check()
+    page.screenshot(path=out / f"backup-import-{c}.png")
+    f.locator("#dlg-btns button", has_text="Finish import").click()
+    check(f"{c}: import done", wait_until(lambda: "0 backups of device settings imported" in dialog(f)["body"]
+                                          and "already stored" in dialog(f)["body"]), dialog(f)["body"][:200])
+    f.click("#dlg-x")
+    check(f"{c}: no overflow", f.evaluate(OVERFLOW_JS) <= 0)
+    check(f"{c}: no console errors", not errors, "; ".join(errors[:3]))
+    ctx.close()
 
 
 def _import_in_parts(c, page, f, out):
@@ -154,7 +225,7 @@ def _allow_downgrades_popup(c, page, f, out):
 
 
 def store_transfer(browser, out):
-    """Firmware store export/import, device passwords for several devices, first start."""
+    """Firmware store and backup export/import, device passwords for several devices, first start."""
     cases = ((360, "light", True), (1440, "dark", False))
     for width, scheme, embedded in cases:
         c = f"{width}-{scheme}{'-embedded' if embedded else ''}"
@@ -171,32 +242,43 @@ def store_transfer(browser, out):
         check(f"{c}: cards in the Settings tab", len(stacks) == (1 if width < 1168 else 2) and heads == [
             "Device Passwords", "Checks", "Download Server", "Firmware & Storage", "Backups", "Logs", "Advanced", "Display"], str(stacks))
         order = f.evaluate("""() => [...document.querySelectorAll('#settings-form .form > *')]
-          .map(e => e.classList.contains('set-store') ? 'store' : (e.querySelector('input,select,textarea,.pins') || {}).id || '')
-          .filter(x => ['opt-allow_downgrade', 'store', 'opt-import_max_mb'].includes(x))""")
+          .map(e => e.classList.contains('set-store') ? e.id : (e.querySelector('input,select,textarea,.pins') || {}).id || '')
+          .filter(x => ['opt-allow_downgrade', 'store-block', 'opt-import_max_mb'].includes(x))""")
         check(f"{c}: store block between Allow downgrades and Max. import size",
-              order == ["opt-allow_downgrade", "store", "opt-import_max_mb"], str(order))
+              order == ["opt-allow_downgrade", "store-block", "opt-import_max_mb"], str(order))
         check(f"{c}: import size option", f.locator("#opt-import_max_mb").input_value() == "100")
         _allow_downgrades_popup(c, page, f, out)
         page.screenshot(path=out / f"store-cards-{c}.png", full_page=True)
-        _export_import(c, page, f, out)
+        store_file = _export_import(c, page, f, out)
         _import_in_parts(c, page, f, out)
         _bulk_passwords(c, page, f, out)
         check(f"{c}: no overflow", f.evaluate(OVERFLOW_JS) <= 0)
         check(f"{c}: no console errors", not errors, "; ".join(errors[:3]))
         ctx.close()
+    _backup_store(browser, out, store_file)
+    welcome = "Welcome – import a firmware store or backups?"
     for index, (width, scheme, embedded) in enumerate(cases):
         c = f"first-{width}-{scheme}{'-embedded' if embedded else ''}"
         ctx, page, f, errors = open_page(browser, FIRST, width, scheme, embedded)
-        check(f"{c}: welcome dialog", wait_until(lambda f=f: dialog(f)["title"] == "Welcome – import a firmware store?"))
-        check(f"{c}: buttons", dialog(f)["buttons"] == [["Skip", False], ["Import store", False]], str(dialog(f)["buttons"]))
+        check(f"{c}: welcome dialog", wait_until(lambda f=f: dialog(f)["title"] == welcome))
+        check(f"{c}: buttons", dialog(f)["buttons"] == [["Skip", False], ["Import backups", False], ["Import firmware", False]],
+              str(dialog(f)["buttons"]))
         page.screenshot(path=out / f"first-start-dialog-{c}.png")
+        # An import started here comes back to the welcome dialog when it is cancelled
+        f.locator("#dlg-btns button", has_text="Import backups").click()
+        check(f"{c}: backup import from the welcome dialog", wait_until(lambda f=f: dialog(f)["title"] == "Import backups"))
+        f.locator("#dlg-btns button", has_text="Cancel").click()
+        check(f"{c}: Cancel returns to the welcome dialog", wait_until(lambda f=f: dialog(f)["title"] == welcome))
         f.click("#dlg-x")
         notice = f.locator("#notice")
         check(f"{c}: notice bar", notice.is_visible() and "First start" in notice.text_content())
         check(f"{c}: Check now disabled", f.locator("#scan").is_disabled() and "first-start" in (f.get_attribute("#scan", "data-tip") or ""))
         page.screenshot(path=out / f"first-start-notice-{c}.png")
-        f.locator("#notice button", has_text="Import store").click()
-        check(f"{c}: import dialog from the notice", wait_until(lambda f=f: dialog(f)["title"] == "Import firmware store"))
+        f.locator("#notice button", has_text="Import firmware").click()
+        check(f"{c}: import dialog from the notice", wait_until(lambda f=f: dialog(f)["title"] == "Import firmware"))
+        f.click("#dlg-x")
+        f.locator("#notice button", has_text="Import backups").click()
+        check(f"{c}: backup import from the notice", wait_until(lambda f=f: dialog(f)["title"] == "Import backups"))
         f.click("#dlg-x")
         page.reload()
         f = ui_frame(page, embedded)
@@ -204,9 +286,21 @@ def store_transfer(browser, out):
         page.wait_for_timeout(300)
         check(f"{c}: dialog only once", not f.evaluate("() => document.getElementById('dlg').open"))
         check(f"{c}: notice stays until answered", f.locator("#notice").is_visible())
-        if index == len(cases) - 1:   # changes the demo state: last case only
-            f.locator("#notice button", has_text="Skip").click()
-            check(f"{c}: Skip removes the notice", wait_until(f.locator("#notice").is_hidden))
+        if index == len(cases) - 1:   # answers the question: last case only
+            # An import started here comes back into the welcome dialog with its result; the
+            # question stays open (no check) until Close
+            d = _import_file(f, '#notice button:has-text("Import firmware")', store_file[0], store_file[1])
+            check(f"{c}: welcome import checked", "nothing was changed" in d["body"], d["body"][:200])
+            f.locator("#dlg-body label.check input").check()
+            f.locator("#dlg-btns button").last.click()
+            check(f"{c}: result in the welcome dialog", wait_until(lambda f=f: dialog(f)["title"] == welcome
+                                                                and "stored as “Imported”" in dialog(f)["body"]), dialog(f)["body"][:200])
+            check(f"{c}: Close and the other import", dialog(f)["buttons"] == [["Close", False], ["Import backups", False]],
+                  str(dialog(f)["buttons"]))
+            check(f"{c}: Check now disabled until Close", f.locator("#scan").is_disabled())
+            page.screenshot(path=out / f"first-start-result-{c}.png")
+            f.locator("#dlg-btns button", has_text="Close").click()
+            check(f"{c}: Close removes the notice", wait_until(f.locator("#notice").is_hidden))
             check(f"{c}: Check now enabled", wait_until(f.locator("#scan").is_enabled))
         check(f"{c}: no overflow", f.evaluate(OVERFLOW_JS) <= 0)
         check(f"{c}: no console errors", not errors, "; ".join(errors[:3]))

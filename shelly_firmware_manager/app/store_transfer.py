@@ -1,13 +1,21 @@
-"""Export and import of the complete firmware store as one sealed ZIP file.
+"""Export and import of the firmware store and of the backups as sealed ZIP files.
 
-The export is a normal, uncompressed ZIP (firmware files are compressed already) that
-any archive tool opens:
+An export is a normal, uncompressed ZIP (firmware files are compressed already) that
+any archive tool opens. It holds one of two contents (manifest "content"):
 
-    manifest.json        all store entries plus the seal
+    manifest.json        all entries plus the seal
     SHA256SUMS.txt       "<sha256>  <path>" per file, for a check without this app
-    Gen2+/<type>/<type>-<version>[-upload|-import].<ext>
-    Gen1/<type>/<type>-v<x.y.z>[-upload|-import].<ext>
-    Backups/<MAC>/<id>.sfmb   backups of device settings (manifest "backups")
+    Gen2+/<type>/<type>-<version>[-upload|-import].<ext>      content "firmware"
+    Gen1/<type>/<type>-v<x.y.z>[-upload|-import].<ext>        content "firmware"
+    Backups/<id>.sfmb         backups of device settings      content "backups"
+
+An export without "content" holds both (one file per store export of 3.11.0 up to
+3.15.0-rc2); each import takes its own part of such a file and leaves the other.
+
+Neither the paths nor the manifest name a device: a backup is found by its ID, and the
+MAC address of its device is only inside the encrypted file, where the import reads it.
+Files of earlier versions keep the backups in one folder per device
+(Backups/<MAC>/<id>.sfmb); the import accepts both layouts.
 
 The seal is an HMAC-SHA256 over the canonical JSON of the manifest (everything except
 the seal itself) with a key derived from the export password (scrypt, standard
@@ -16,14 +24,15 @@ SHA-256 and size, so an import detects any change of a file or of an entry; with
 the password no import is possible. The password only seals – the firmware in the
 archive is not encrypted (it is public anyway). The backups of device settings are:
 each file is a backup encrypted with the key of the export password (format:
-backup_store), listed in the sealed manifest like a firmware file. A version of the
-app that knows no backups imports the firmware of such an export and ignores the rest.
+backup_store), listed in the sealed manifest like a firmware file. A backup export
+lists an empty firmware list ("entries"), so a version of the app that knows no
+"content" imports its backups like those of a combined file.
 
 An import reads only the files the sealed manifest names (never extracts by archive
-names), checks each against its SHA-256 and size and accepts the manifest at the top
-level or in one folder (an archive that was unpacked and packed again).
-The seal proves that the file is unchanged since its creator sealed it – not who that
-was: the manager stores every imported file as unverified (source "import").
+names), checks each file of its own part against its SHA-256 and size and accepts the
+manifest at the top level or in one folder (an archive that was unpacked and packed
+again). The seal proves that the file is unchanged since its creator sealed it – not
+who that was: the manager stores every imported file as unverified (source "import").
 
 Pure functions without manager state; the manager (manager_transfer) decides what is
 stored. All functions here block (file I/O, scrypt) and run in a worker thread.
@@ -37,6 +46,7 @@ import secrets
 import struct
 import time
 import zipfile
+import zlib
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -50,6 +60,20 @@ from shelly import clip
 FORMAT = "shelly-firmware-manager/store-export"  # manifest "format"
 
 FORMAT_VERSION = 1  # manifest "format_version"; other versions are refused
+
+CONTENT_FIRMWARE = "firmware"  # manifest "content": the firmware store only
+
+CONTENT_BACKUPS = "backups"  # manifest "content": the backups of device settings only
+
+# Manifest "content" an import accepts; None: firmware and backups in one file (store
+# exports of 3.11.0 up to 3.15.0-rc2), any other value is refused
+CONTENTS = (None, CONTENT_FIRMWARE, CONTENT_BACKUPS)
+
+# Refusals of a file that holds only the part of the other import, with the way to it
+FIRMWARE_ONLY = (
+    "This file holds the firmware store only – import it with “Import firmware” (Settings → Firmware & Storage)"
+)
+BACKUPS_ONLY = "This file holds backups only – import it with “Import backups” (Settings → Backups)"
 
 MANIFEST = "manifest.json"
 
@@ -65,8 +89,9 @@ MAX_ENTRIES = 5000  # upper limit for the entries of one export
 
 BACKUP_FOLDER = "Backups"  # folder of the backups of device settings inside an export
 
-# Path of a backup inside an export: Backups/<MAC>/<ID>.sfmb
-BACKUP_PATH_RE = re.compile(r"Backups/[0-9A-F]{12}/([0-9a-f]{16})\.sfmb")
+# Path of a backup inside an export: Backups/<ID>.sfmb as written, or Backups/<MAC>/<ID>.sfmb
+# (a folder per device) in the files of earlier versions; group 1 is the ID
+BACKUP_PATH_RE = re.compile(r"Backups/(?:[0-9A-F]{12}/)?([0-9a-f]{16})\.sfmb")
 
 # Upper limit for the central directory (the list of entries) of a ZIP that is opened:
 # far above an export with MAX_ENTRIES entries, far below what could exhaust memory
@@ -76,7 +101,12 @@ ZIP_END = b"PK\x05\x06"  # signature of the end record of a ZIP
 
 ZIP64_LOCATOR = b"PK\x06\x07"  # signature that precedes the end record of a ZIP64 archive
 
+ZIP64_LOCATOR_SIZE = 20  # bytes of the ZIP64 locator, which sits right before the end record
+
 ZIP_END_SIZE = 22  # bytes of the end record without its comment (at most 65535 bytes)
+
+# Errors of zipfile while a damaged entry is unpacked (a broken deflate stream, a cut-off entry)
+UNPACK_ERRORS = (zlib.error, EOFError)
 
 # Generated export password: 5 groups of 4 characters without easily confused ones
 # (no 0/O, 1/I/L); 20 x log2(31), about 99 bit of entropy
@@ -108,18 +138,26 @@ def check_directory(path: Path) -> None:
     """Refuse a ZIP whose list of entries is larger than MAX_DIRECTORY – before
     zipfile reads that list into memory (a crafted archive can name millions of
     entries). ZIP64 archives are refused: their size fields live in another record,
-    and no file handled by this app needs them. Raises TransferError."""
+    and no file handled by this app needs them. The ZIP64 locator is read from the
+    20 bytes right before the end record (also when a long comment pushes it out of
+    the searched tail), and an end record with ZIP64 markers is refused as well.
+    Raises TransferError."""
     with path.open("rb") as handle:
         size = handle.seek(0, 2)
         tail = min(size, ZIP_END_SIZE + 65535)
-        handle.seek(size - tail)
+        start = size - tail
+        handle.seek(start)
         data = handle.read(tail)
-    pos = data.rfind(ZIP_END)
-    if pos < 0 or len(data) - pos < ZIP_END_SIZE:
-        raise TransferError("The file is no ZIP archive")
-    if data[max(pos - 20, 0) : pos].startswith(ZIP64_LOCATOR):
+        pos = data.rfind(ZIP_END)
+        if pos < 0 or len(data) - pos < ZIP_END_SIZE:
+            raise TransferError("The file is no ZIP archive")
+        end = start + pos
+        handle.seek(max(end - ZIP64_LOCATOR_SIZE, 0))
+        before = handle.read(min(end, ZIP64_LOCATOR_SIZE))
+    disk, start_disk, disk_entries, entries, directory_size, offset = struct.unpack_from("<4H2L", data, pos + 4)
+    markers = 0xFFFF in (disk, start_disk, disk_entries, entries) or 0xFFFFFFFF in (directory_size, offset)
+    if before.startswith(ZIP64_LOCATOR) or markers:
         raise TransferError("ZIP64 archives are not supported – pack the file as a normal ZIP")
-    (directory_size,) = struct.unpack_from("<L", data, pos + 12)
     if directory_size > MAX_DIRECTORY:
         raise TransferError("The ZIP archive lists too many files")
 
@@ -168,6 +206,42 @@ def _export_entry(meta: dict[str, Any], path: str) -> dict[str, Any]:
     return entry
 
 
+def _write_archive(
+    target: Path,
+    key: bytes,
+    salt: bytes,
+    app_version: str,
+    content: str,
+    entries: list[dict[str, Any]],
+    files: Sequence[tuple[str, Path | bytes]],
+    backups: Sequence[dict[str, Any]] | None = None,
+) -> None:
+    """Write an export: the sealed manifest (firmware entries, the list of backups when
+    given), SHA256SUMS.txt and files ((archive path, source file or content) in the order
+    of entries and backups)."""
+    body: dict[str, Any] = {
+        "format": FORMAT,
+        "format_version": FORMAT_VERSION,
+        "content": content,
+        "app_version": app_version,
+        "exported": int(time.time()),
+        "kdf": backup_store.password_header(salt),
+        "entries": entries,
+    }
+    if backups is not None:
+        body["backups"] = list(backups)
+    manifest = {**body, "seal": _seal(key, body)}
+    sums = "".join(f"{e['sha256']}  {e['path']}\n" for e in (*entries, *(backups or ())))
+    with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_STORED) as archive:
+        archive.writestr(MANIFEST, json.dumps(manifest, indent=1, ensure_ascii=False))
+        archive.writestr(SUMS, sums)
+        for path, source in files:
+            if isinstance(source, bytes):
+                archive.writestr(path, source)
+            else:
+                archive.write(source, path)
+
+
 def build_export(
     fw_dir: Path,
     firmware: dict[str, dict[str, Any]],
@@ -175,17 +249,15 @@ def build_export(
     salt: bytes,
     app_version: str,
     target: Path,
-    backups: Sequence[tuple[str, bytes]] = (),
 ) -> dict[str, int]:
-    """Write the export of the store entries (file name -> metadata) to target.
+    """Write the export of the store entries (file name -> metadata) to target
+    (content "firmware").
 
     Every file is checked against its SHA-256 first: a damaged or missing file is
-    left out (counted as "damaged"), never sealed. backups: (path, content) of the
-    backups of device settings, each encrypted with key already (see
-    backup_store.BackupStore.sealed_copy). Returns the counts {"files", "downloads",
-    "uploads", "imports", "size", "damaged", "backups"}."""
+    left out (counted as "damaged"), never sealed. Returns the counts {"files",
+    "downloads", "uploads", "imports", "size", "damaged"}."""
     entries: list[dict[str, Any]] = []
-    sources: list[Path] = []
+    files: list[tuple[str, Path | bytes]] = []
     used: set[str] = set()
     damaged = 0
     order = sorted(firmware.items(), key=lambda kv: (str(kv[1].get("type")), str(kv[1].get("version")), kv[0]))
@@ -204,29 +276,8 @@ def build_export(
             path = f"{stem}-{str(meta['sha256'])[:8]}.{ext}"
         used.add(path)
         entries.append(_export_entry(meta, path))
-        sources.append(source)
-    body = {
-        "format": FORMAT,
-        "format_version": FORMAT_VERSION,
-        "app_version": app_version,
-        "exported": int(time.time()),
-        "kdf": backup_store.password_header(salt),
-        "entries": entries,
-    }
-    listed = [
-        {"path": path, "sha256": hashlib.sha256(content).hexdigest(), "size": len(content)} for path, content in backups
-    ]
-    if listed:
-        body["backups"] = listed
-    manifest = {**body, "seal": _seal(key, body)}
-    sums = "".join(f"{e['sha256']}  {e['path']}\n" for e in (*entries, *listed))
-    with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_STORED) as archive:
-        archive.writestr(MANIFEST, json.dumps(manifest, indent=1, ensure_ascii=False))
-        archive.writestr(SUMS, sums)
-        for entry, source in zip(entries, sources, strict=True):
-            archive.write(source, entry["path"])
-        for path, content in backups:
-            archive.writestr(path, content)
+        files.append((path, source))
+    _write_archive(target, key, salt, app_version, CONTENT_FIRMWARE, entries, files)
     counted = [e["source"] for e in entries]
     return {
         "files": len(entries),
@@ -235,8 +286,26 @@ def build_export(
         "imports": counted.count("import"),
         "size": sum(int(e["size"] or 0) for e in entries),
         "damaged": damaged,
-        "backups": len(listed),
     }
+
+
+def build_backup_export(
+    backups: Sequence[tuple[str, bytes]], key: bytes, salt: bytes, app_version: str, target: Path
+) -> dict[str, int]:
+    """Write the export of the backups of device settings to target (content
+    "backups", an empty firmware list). backups: (path, content), each encrypted with
+    key already (see backup_store.BackupStore.sealed_copy); the path is backup_path of
+    its ID. Returns {"backups", "size"}."""
+    listed: list[dict[str, Any]] = [
+        {"path": path, "sha256": hashlib.sha256(content).hexdigest(), "size": len(content)} for path, content in backups
+    ]
+    _write_archive(target, key, salt, app_version, CONTENT_BACKUPS, [], list(backups), listed)
+    return {"backups": len(listed), "size": sum(len(content) for _path, content in backups)}
+
+
+def backup_path(backup_id: str) -> str:
+    """Path of a backup inside an export: named by its ID only, no device (BACKUP_PATH_RE)."""
+    return f"{BACKUP_FOLDER}/{backup_id}{backup_store.EXTENSION}"
 
 
 def generate_password() -> str:
@@ -359,13 +428,18 @@ def _clean_backup(raw: object) -> dict[str, Any]:
     return {"path": path, "id": match.group(1), "sha256": sha, "size": size}
 
 
-def read_export(path: Path, password: str) -> dict[str, Any]:
-    """Check an export completely: manifest format, seal (password), every entry and
-    every file (size and SHA-256). Raises TransferError with a message for the user.
+def read_export(path: Path, password: str, part: str = CONTENT_FIRMWARE) -> dict[str, Any]:
+    """Check an export for the import of one part (CONTENT_FIRMWARE or CONTENT_BACKUPS)
+    completely: manifest format, seal (password) over the whole manifest, every entry and
+    every file of that part (size and SHA-256). The other part of a combined export is
+    neither checked nor read, only counted ("skipped"). A file of the other content, or
+    one without an entry of this part, is refused. Raises TransferError with a message
+    for the user.
 
-    Returns {"exported", "app_version", "prefix", "entries": [cleaned entries],
-    "backups": [cleaned entries of the backups], "key"}: key is the key of the export
-    password, which decrypts the backups at the confirmation (kept in memory only)."""
+    Returns {"exported", "app_version", "content", "prefix", "entries": [cleaned firmware
+    entries], "backups": [cleaned entries of the backups], "skipped", "key"}: entries or
+    backups is empty for the other part; key is the key of the export password, which
+    decrypts the backups at the confirmation (kept in memory only)."""
     try:
         check_directory(path)
         with zipfile.ZipFile(path) as archive:
@@ -376,7 +450,8 @@ def read_export(path: Path, password: str) -> dict[str, Any]:
                 manifest = json.loads(handle.read(MAX_MANIFEST + 1)[:MAX_MANIFEST])
             if not isinstance(manifest, dict) or manifest.get("format") != FORMAT:
                 raise TransferError("No firmware store export of this app")
-            if manifest.get("format_version") != FORMAT_VERSION:
+            content = manifest.get("content")
+            if manifest.get("format_version") != FORMAT_VERSION or content not in CONTENTS:
                 raise TransferError("Export format not supported by this version of the app")
             salt, seal = backup_store.kdf_salt(manifest.get("kdf")), manifest.get("seal")
             if salt is None or not isinstance(seal, str):
@@ -385,33 +460,60 @@ def read_export(path: Path, password: str) -> dict[str, Any]:
             key = backup_store.derive_key(password, salt)
             if not shelly.same_secret(seal, _seal(key, body)):
                 raise TransferError("Wrong export password, or the file list was changed after the export")
-            raw_entries = manifest.get("entries")
-            if not isinstance(raw_entries, list) or len(raw_entries) > MAX_ENTRIES:
-                raise TransferError("Damaged manifest: file list missing")
-            entries = [_clean_entry(raw) for raw in raw_entries]
-            if len({e["sha256"] for e in entries}) != len(entries) or len({e["path"] for e in entries}) != len(entries):
-                raise TransferError("Damaged manifest: a file is listed twice")
-            raw_backups = manifest.get("backups", [])
-            if not isinstance(raw_backups, list) or len(raw_backups) > MAX_ENTRIES:
-                raise TransferError("Damaged manifest: list of backups invalid")
-            backups = [_clean_backup(raw) for raw in raw_backups]
-            if len({b["id"] for b in backups}) != len(backups):
-                raise TransferError("Damaged manifest: a file is listed twice")
+            raw_entries, raw_backups = manifest.get("entries"), manifest.get("backups", [])
+            if part == CONTENT_BACKUPS:
+                if content == CONTENT_FIRMWARE:
+                    raise TransferError(FIRMWARE_ONLY)
+                entries, backups = [], _backup_entries(raw_backups)
+                skipped = len(raw_entries) if isinstance(raw_entries, list) else 0
+                if not backups:  # a combined file of an earlier version may hold the firmware only
+                    raise TransferError(FIRMWARE_ONLY if skipped else "The file holds no backups – nothing to import")
+            else:
+                if content == CONTENT_BACKUPS:
+                    raise TransferError(BACKUPS_ONLY)
+                entries, backups = _firmware_entries(raw_entries), []
+                skipped = len(raw_backups) if isinstance(raw_backups, list) else 0
+                if not entries:  # a combined file of an earlier version may hold backups only
+                    raise TransferError(BACKUPS_ONLY if skipped else "The file holds no firmware – nothing to import")
             for entry in (*entries, *backups):
                 _check_member(archive, prefix + entry["path"], entry)
     except TransferError:
         raise
-    except (OSError, ValueError, zipfile.BadZipFile, RuntimeError, NotImplementedError, KeyError) as err:
+    except (
+        OSError, ValueError, zipfile.BadZipFile, RuntimeError, NotImplementedError, KeyError, *UNPACK_ERRORS
+    ) as err:
         raise TransferError(f"The file is no readable firmware store export ({type(err).__name__})") from None
     exported = manifest.get("exported")
     return {
         "exported": exported if isinstance(exported, int) else None,
         "app_version": clip(manifest.get("app_version"), 32),
+        "content": content,
         "prefix": prefix,
         "entries": entries,
         "backups": backups,
+        "skipped": skipped,
         "key": key,
     }
+
+
+def _firmware_entries(raw_entries: object) -> list[dict[str, Any]]:
+    """The cleaned firmware entries of a manifest (see _clean_entry); raises TransferError."""
+    if not isinstance(raw_entries, list) or len(raw_entries) > MAX_ENTRIES:
+        raise TransferError("Damaged manifest: file list missing")
+    entries = [_clean_entry(raw) for raw in raw_entries]
+    if len({e["sha256"] for e in entries}) != len(entries) or len({e["path"] for e in entries}) != len(entries):
+        raise TransferError("Damaged manifest: a file is listed twice")
+    return entries
+
+
+def _backup_entries(raw_backups: object) -> list[dict[str, Any]]:
+    """The cleaned entries of the backups of a manifest (see _clean_backup); raises TransferError."""
+    if not isinstance(raw_backups, list) or len(raw_backups) > MAX_ENTRIES:
+        raise TransferError("Damaged manifest: list of backups invalid")
+    backups = [_clean_backup(raw) for raw in raw_backups]
+    if len({b["id"] for b in backups}) != len(backups):
+        raise TransferError("Damaged manifest: a file is listed twice")
+    return backups
 
 
 def _check_member(archive: zipfile.ZipFile, name: str, entry: dict[str, Any]) -> None:
@@ -435,15 +537,19 @@ def _check_member(archive: zipfile.ZipFile, name: str, entry: dict[str, Any]) ->
 
 def extract_entry(path: Path, prefix: str, entry: dict[str, Any], target: Path) -> None:
     """Copy the file of a checked entry to target, verifying size and SHA-256 again
-    (the staged export could change between check and confirmation)."""
+    (the staged export could change between check and confirmation); a file that cannot
+    be unpacked any more raises TransferError as well."""
     digest, size = hashlib.sha256(), 0
-    with zipfile.ZipFile(path) as archive, archive.open(prefix + entry["path"]) as src, target.open("wb") as dst:
-        while chunk := src.read(READ_CHUNK):
-            size += len(chunk)
-            if size > entry["size"]:
-                break
-            digest.update(chunk)
-            dst.write(chunk)
+    try:
+        with zipfile.ZipFile(path) as archive, archive.open(prefix + entry["path"]) as src, target.open("wb") as dst:
+            while chunk := src.read(READ_CHUNK):
+                size += len(chunk)
+                if size > entry["size"]:
+                    break
+                digest.update(chunk)
+                dst.write(chunk)
+    except UNPACK_ERRORS:
+        size = -1
     if size != entry["size"] or not hmac.compare_digest(digest.hexdigest(), entry["sha256"]):
         target.unlink(missing_ok=True)
         raise TransferError(f"File changed since the check: {entry['path']}")
@@ -451,9 +557,13 @@ def extract_entry(path: Path, prefix: str, entry: dict[str, Any], target: Path) 
 
 def read_backup(path: Path, prefix: str, entry: dict[str, Any]) -> bytes:
     """Content of the file of a checked backup entry, verifying size and SHA-256
-    again (the staged export could change between check and confirmation)."""
-    with zipfile.ZipFile(path) as archive, archive.open(prefix + entry["path"]) as src:
-        content = src.read(entry["size"] + 1)
+    again (the staged export could change between check and confirmation); a file that
+    cannot be unpacked any more raises TransferError as well."""
+    try:
+        with zipfile.ZipFile(path) as archive, archive.open(prefix + entry["path"]) as src:
+            content = src.read(entry["size"] + 1)
+    except UNPACK_ERRORS:
+        content = b""
     if len(content) != entry["size"] or not hmac.compare_digest(hashlib.sha256(content).hexdigest(), entry["sha256"]):
         raise TransferError(f"File changed since the check: {entry['path']}")
     return content

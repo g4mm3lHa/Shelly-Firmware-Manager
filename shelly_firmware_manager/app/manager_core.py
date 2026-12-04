@@ -44,25 +44,29 @@ import data_paths
 import device_tls
 import schedule
 import timetable
-from backup_store import BackupStore
+from backup_store import BackupStore, normalize_mac
 from changelog import Changelogs
-from credentials import Credentials
+from credentials import BackupKeys, Credentials, DefaultConfigPasswords
 from events import EventLog
 from shelly import (
+    ANOTHER_SHELLY,
     AuthError,
     CertificateChangedError,
     CertificateUntrustedError,
     DeviceAuth,
     HttpsGoneError,
     HttpsRequiredError,
+    OtherDeviceError,
     ShellyError,
     clip,
     error_text,
+    parse_json,
     plain,
     port_open,
     same_secret,
+    usable_time,
 )
-from shelly_net import HTTPS_PORT, origin_ip, resolve_lan_address
+from shelly_net import HTTPS_PORT, lan_origin, origin_ip, resolve_lan_address
 from tls import CertificatePins, format_fingerprint
 
 log = logging.getLogger("sfm.manager")
@@ -178,7 +182,7 @@ def valid_served(value: object) -> TypeGuard[dict[str, Any]]:
     if not isinstance(value, dict) or set(value) - {"device", "port"} != {"at", "url"}:
         return False
     at, url, device, port = value["at"], value["url"], value.get("device", ""), value.get("port")
-    number = isinstance(at, int) and not isinstance(at, bool) and at >= 0
+    number = isinstance(at, int) and usable_time(at)
     port_ok = port is None or (isinstance(port, int) and not isinstance(port, bool) and 1 <= port <= MAX_PORT)
     return number and port_ok and isinstance(url, str) and isinstance(device, str)
 
@@ -235,6 +239,28 @@ def needs_review(dev: Device) -> bool:
     """The certificate of the device is untrusted or changed, or HTTPS is switched off on
     it: the user has to review it."""
     return cert_state(dev) in (CERT_STATE_UNTRUSTED, CERT_STATE_CHANGED, CERT_STATE_HTTPS_OFF)
+
+
+def answers_other(dev: Device, gen: object, mac: object, known_mac: object = None) -> bool:
+    """True if the device that answers at the address of the listed device dev is not that
+    device, by the generation (gen) and MAC address (mac) it reports: its MAC address differs
+    from the known one – known_mac if it is a MAC address, else ha_mac (the MAC address of the
+    device registry entry, noted at the last check; never taken from a device), else the
+    stored one; a reported value that is no MAC address differs as well –, or its generation
+    differs from the stored one (the generation of a known device never changes). None
+    known: never (nothing to compare with); a generation not reported is not compared."""
+    known = normalize_mac(known_mac) or normalize_mac(dev.get("ha_mac")) or normalize_mac(dev.get("mac"))
+    if known is not None and normalize_mac(mac) != known:
+        return True
+    stored = dev.get("gen")
+    return isinstance(stored, int) and gen is not None and stored != gen
+
+
+def refuse_other(dev: Device, gen: object, mac: object, known_mac: object = None) -> None:
+    """Raise OtherDeviceError (ANOTHER_SHELLY) if another device answers at the address of
+    the listed device dev (see answers_other); called before anything else is sent to it."""
+    if answers_other(dev, gen, mac, known_mac):
+        raise OtherDeviceError(ANOTHER_SHELLY)
 
 
 def fingerprint(sha256_hex: str) -> str:
@@ -437,10 +463,11 @@ BLOCK_DOWNGRADE_GEN1 = "gen1"  # downgrades are offered for Gen2+ only
 BLOCK_DOWNGRADE_OFF = "off"  # the option "Allow downgrades" is off
 BLOCK_DOWNGRADE_FALLBACK = "store_fallback"  # a stored version is offered without the update server's answer
 BLOCK_REMOVED = "removed"  # removed from Home Assistant: no "Install at" (the plan would lapse at its time)
-BLOCK_STORE_IMPORT = "store_import"  # a store import writes its files to the firmware store
+BLOCK_STORE_IMPORT = "store_import"  # a store or backup import stores its files (text: "Import in progress")
 BLOCK_BACKUP_RUN = "backup_running"  # "Back up now" for several devices runs
-BLOCK_FIRST_START = "first_start"  # the first-start question (import a firmware store?) is not answered
+BLOCK_FIRST_START = "first_start"  # the first-start question (import a firmware store or backups?) is not answered
 BLOCK_CERTIFICATE = "certificate"  # certificate not trusted yet or changed, or HTTPS switched off (needs_review)
+BLOCK_OTHER_SHELLY = "other_shelly"  # the last check of the device found another Shelly at its address
 BLOCKER_TEXTS = {
     BLOCK_INSTALLING: "Installation in progress – please try again afterwards",
     BLOCK_CHECKING: "Device is being checked – please try again afterwards",
@@ -450,9 +477,10 @@ BLOCKER_TEXTS = {
     BLOCK_NOT_CHECKED: "Device has not been checked successfully yet",
     BLOCK_SCANNING: "Check in progress – please try again afterwards",
     BLOCK_REMOVED: "“Install at” is not possible: the device was removed from Home Assistant",
-    BLOCK_STORE_IMPORT: "Store import in progress – please try again in a moment",
+    BLOCK_STORE_IMPORT: "Import in progress – please try again in a moment",
     BLOCK_BACKUP_RUN: "A backup run is in progress – please wait",
     BLOCK_CERTIFICATE: "The certificate of the Shelly needs your review",
+    BLOCK_OTHER_SHELLY: ANOTHER_SHELLY,
 }
 
 PART_PREFIX = ".part-"  # temporary download files (see shelly_cloud._store)
@@ -488,15 +516,15 @@ DOWNLOAD_BASE_MESSAGES = {
 }
 
 # No check before the first-start question is answered (fresh installation)
-FIRST_START_BLOCK = "Not before the first-start question is answered: import a firmware store or skip it"
+FIRST_START_BLOCK = "Not before the first-start question is answered: import a firmware store or backups, or skip it"
 
 
 def severity_of(err: BaseException) -> str:
     """Log severity of a device error: authentication errors, a device that requires
     HTTPS, a certificate that needs a review, a pinned device that no longer answers over
-    HTTPS (all stay until the user acts) and internal errors are errors; unreachable
-    devices, timeouts and temporary/missing data warnings."""
-    if isinstance(err, (AuthError, HttpsRequiredError, HttpsGoneError, *CERTIFICATE_ERRORS)):
+    HTTPS, another Shelly at the address (all stay until the user acts) and internal errors
+    are errors; unreachable devices, timeouts and temporary/missing data warnings."""
+    if isinstance(err, (AuthError, HttpsRequiredError, HttpsGoneError, OtherDeviceError, *CERTIFICATE_ERRORS)):
         return "error"
     if not isinstance(err, (TimeoutError, ShellyError, aiohttp.ClientError, OSError)):
         return "error"
@@ -748,7 +776,7 @@ class ManagerCore:
         self.beta_firmware = options.get("beta_firmware") is True
         # Host name column: look up host names at every check (off: no lookup, no column)
         self.resolve_host_names = options["resolve_host_names"] is True
-        self.import_max = int(options["import_max_mb"]) * 1024 * 1024  # bytes; largest store import
+        self.import_max = int(options["import_max_mb"]) * 1024 * 1024  # bytes; largest store or backup import
         # Gen2+: also store the version a device runs while Shelly still offers it (way back)
         self.keep_installed = options["keep_installed"] is True
         # A new version is offered only once it is this many days old (build date); 0 = at once
@@ -825,6 +853,21 @@ class ManagerCore:
         # dialogs of the UI (memory only, see manager_backups)
         self.backup_job: dict[str, Any] | None = None
         self.restore_job: dict[str, Any] | None = None
+        # Keys of the device backups of the last run that are not stored: memory only, kept
+        # until the result dialog confirms them as saved (Backups.take_run_keys can fetch them
+        # again until then, clear_backup_run with keys_saved drops them; gone after a restart
+        # of the app); the key of a running restore of a device backup
+        self._run_keys: list[dict[str, str]] = []
+        self._restore_key: str | None = None
+        # Setting a default configuration (one device at a time) for its dialog: device, step,
+        # result (memory only, never the password); the password of the running one
+        self.default_config_job: dict[str, Any] | None = None
+        self._default_password: str | None = None
+        self._default_typed = False  # the password of the running one was typed (stored after success)
+        self._default_removing: set[str] = set()  # devices whose default configuration is being removed
+        # Devices held by the check after a failed default configuration (reserved, waiting or
+        # running): a scheduled check waits for them (Checks.scan) instead of being cancelled
+        self._rechecks: set[str] = set()
         self._backup_download = Pending()  # prepared download of one backup
         self._backup_import = Pending()  # staged backup file of an import
         # (firmware ID, version) -> running provide task (single flight)
@@ -864,15 +907,22 @@ class ManagerCore:
         self._upload_lock = asyncio.Lock()  # one upload transfer at a time
         self._export = Pending()  # prepared store export (see prepare_export)
         self._import = Pending()  # staged store import (see stage_import_part)
-        self._import_lock = asyncio.Lock()  # one import transfer / check / confirmation at a time
-        self._import_storing = False  # confirm_import is writing its files to the store
-        # File transfers in parts (upload, import) that are not complete yet, by kind;
-        # memory only (see Transfers._receive_part)
+        self._backup_store_export = Pending()  # prepared backup export (see prepare_backup_store_export)
+        self._backup_store_import = Pending()  # staged backup import (see stage_backup_store_import_part)
+        # One import transfer / check / confirmation at a time (store and backup import alike)
+        self._import_lock = asyncio.Lock()
+        self._import_storing = False  # a store or backup import is storing its files
+        # File transfers in parts (upload, store and backup import) that are not complete
+        # yet, by kind; memory only (see Transfers._receive_part)
         self._receiving: dict[str, dict[str, Any]] = {}
         # First start of a fresh installation (no state.json): no check runs until the
         # user answered the import question (import a store or skip); persisted
         self.first_start_open = False
         self.first_start_notified = False  # the HA notification about the question was sent
+        # An import confirmed while the question stays open for the other import of the
+        # welcome dialog (see Transfers._answer_first_start); persisted with the question
+        # (missing in older states = no such import)
+        self.first_start_imported = False
         # Card "Getting started" of the Devices tab: shown on a fresh installation until
         # the user hides it; persisted (missing in older states = not shown)
         self.getting_started = False
@@ -898,6 +948,13 @@ class ManagerCore:
         self.changelogs = Changelogs(data_paths.CHANGELOG_FILE)
         self.events = EventLog(data_paths.EVENTS_FILE, options["log_retention_days"], options["log_entry_limit"])
         self.backups = BackupStore(data_paths.BACKUP_DIR)
+        # Keys of device backups while the option "Store keys of device backups" is on
+        # (encrypted with the key of the backup store, see credentials.BackupKeys)
+        self.backup_keys = BackupKeys(data_paths.BACKUP_KEYS_FILE, lambda: self.backups.key)
+        # Passwords of default configurations while their storage is on (the same way)
+        self.default_config_passwords = DefaultConfigPasswords(
+            data_paths.DEFAULT_CONFIG_PASSWORDS_FILE, lambda: self.backups.key
+        )
         self._load()
         self._rebuild_pins()
         self.schedule, changed = schedule.configure(
@@ -917,7 +974,10 @@ class ManagerCore:
         file is missing (the app was stopped between the two renames of save).
         Without any readable state the app starts with an empty device list and an
         empty store registry; the firmware files are read again from the disk at the
-        start (see FirmwareStore.adopt_files) – no file is ever removed for that."""
+        start (see FirmwareStore.adopt_files) – no file is ever removed for that.
+        A stored device address (origin) that is not an IP address inside the private
+        networks (shelly_net.lan_origin) is dropped with a warning: nothing is sent to it,
+        the next check takes the address of the device registry."""
         state_file = data_paths.STATE_FILE
         backup = state_file.with_suffix(".bak")
         try:
@@ -944,6 +1004,11 @@ class ManagerCore:
             if "planned" in dev and not timetable.check_plan(dev["planned"]):
                 log.warning("%s: damaged scheduled installation dropped", plain(dev.get("name"), 64))
                 dev.pop("planned")
+            if "origin" in dev and not lan_origin(dev["origin"]):
+                # Only an address inside the private networks is ever contacted; the next
+                # check takes the address of the device registry again
+                log.warning("%s: stored address outside the local network dropped", plain(dev.get("name"), 64))
+                dev.pop("origin")
             self._check_certificates(dev)
 
     @staticmethod
@@ -1043,8 +1108,9 @@ class ManagerCore:
     @staticmethod
     def _read_state(path: Path) -> dict[str, Any]:
         """Content of a state file; ValueError if it is not a usable state (so a
-        damaged file is never taken for an empty device list or store registry)."""
-        data = json.loads(path.read_text())
+        damaged file is never taken for an empty device list or store registry), also for
+        JSON nested too deeply. Numbers that are not finite are read as None (parse_json)."""
+        data = parse_json(path.read_text(), finite=True)
         if not isinstance(data, dict):
             raise ValueError("state is not an object")
         for key in ("devices", "firmware"):
@@ -1060,12 +1126,14 @@ class ManagerCore:
             for dev in self.devices.values():
                 if isinstance(dev, dict):
                     dev.pop("host_name", None)
-        self.last_scan = data.get("last_scan")
+        last_scan = data.get("last_scan")
+        self.last_scan = int(last_scan) if usable_time(last_scan) else None
         self.firmware = data.get("firmware") or {}
         self.schedule = data["schedule"] if isinstance(data.get("schedule"), dict) else {}
         self.schedules = self._stored_schedules(data.get("schedules"))
         self.first_start_open = data.get("first_start_open") is True
         self.first_start_notified = data.get("first_start_notified") is True
+        self.first_start_imported = self.first_start_open and data.get("first_start_imported") is True
         self.gen1_marking_due = data.get("gen1_imports_marked") is not True
         self.getting_started = data.get("getting_started") is True
         test = data.get("connection_test")
@@ -1126,6 +1194,7 @@ class ManagerCore:
             "schedules": self.schedules,
             "first_start_open": self.first_start_open,
             "first_start_notified": self.first_start_notified,
+            "first_start_imported": self.first_start_imported,
             "gen1_imports_marked": not self.gen1_marking_due,
             "getting_started": self.getting_started,
             "connection_test": self.connection_test,
@@ -1478,6 +1547,7 @@ class ManagerCore:
         log.info("App options changed by %s (%s)%s", user, ", ".join(changed), " – restarting" if restart else "")
         self.events.add("options", changes=diff, user=user)
         self.options = new
+        self.options_saved(changed, user or "unknown")
         served = self.last_download is not None or any("served_ok" in d for d in self.devices.values())
         if {"download_base_url", "host_port"} & set(changed) and (self.connection_test is not None or served):
             # A test result or a recorded download never outlives a changed address or host port
@@ -1488,13 +1558,21 @@ class ManagerCore:
             self.save()
         return changed
 
+    def options_saved(self, changed: list[str], user: str) -> None:
+        """Saved options that need more than their new value (applied without a restart):
+        the layers above extend it (switching the key storage of device backups off deletes
+        the stored keys and pauses the schedules of device backups; switching the password
+        storage of default configurations off deletes the stored passwords)."""
+
     @property
     def download_base_issue(self) -> str | None:
         """Why installations are blocked by download_base_url, else None.
 
         "missing": not set (optional option without default). "not_private": an IP address
-        outside the private networks, saved before the option refused it. "invalid": not a
-        usable address (odd characters, bad host name). Both can only be corrected."""
+        outside the private networks, saved before the option refused it. "invalid": any other
+        part of the rule of a save (app_options.download_base_problem: odd characters, bad host
+        name, another scheme, an invalid port, user name or password, query or fragment). Both
+        can only be corrected."""
         if not self.download_base:
             return "missing"
         problem = app_options.download_base_problem(self.download_base)
@@ -1520,8 +1598,8 @@ class ManagerCore:
         Two quick requests (double tap, two browsers) can therefore never start the
         same check twice, and an approval arriving in between is refused.
         kind "all": only while nothing else runs (scan_blocker: no single-device check,
-        installation, Reload Device Info, restore, store import or run of a schedule). kind
-        "device": not during the full check or a store import, and not for a device that is
+        installation, Reload Device Info, restore, store or backup import or run of a schedule). kind
+        "device": not during the full check or a store or backup import, and not for a device that is
         being checked, installed, reloaded, restored or restarted from the app – other devices
         may be checked or installed at the same time; while a schedule runs only
         single-device checks start. Raises ShellyError otherwise."""
@@ -1563,7 +1641,7 @@ class ManagerCore:
     def scan_blocker(self) -> str | None:
         """Why a full check ("Check now") cannot start now (BLOCK_* code), else None – the
         rule of the button and of reserve_check: the first-start question, a running check, a
-        schedule run, a store import writing its files, Reload Device Info, a restore,
+        schedule run, a store or backup import storing its files, Reload Device Info, a restore,
         single-device checks, installations."""
         if self.first_start_open:
             return BLOCK_FIRST_START
@@ -1639,13 +1717,19 @@ class ManagerCore:
 
     def edit_blocker(self, device_id: str) -> str | None:
         """Why the settings of the device cannot be read or changed now (BLOCK_* code;
-        also restart, password and backup): device_busy, or the device was never
-        reached (no address or generation). None: possible."""
+        also restart, Wi-Fi signal, password, backup and default configuration): device_busy,
+        the device was never reached (no address or generation), or its last check found
+        another Shelly at its address (BLOCK_OTHER_SHELLY: no request goes there, so no stored
+        credentials either, until a check finds the device itself again). None: possible."""
         busy = self.device_busy(device_id)
         if busy:
             return busy
         dev = self.devices.get(device_id, {})
-        return None if dev.get("origin") and dev.get("gen") else BLOCK_NOT_CHECKED
+        if not (dev.get("origin") and dev.get("gen")):
+            return BLOCK_NOT_CHECKED
+        if dev.get("status") == STATUS_ERROR and dev.get("message") == ANOTHER_SHELLY:
+            return BLOCK_OTHER_SHELLY
+        return None
 
     def menu_blocker(self, device_id: str) -> str | None:
         """Why the device's own work (check, Reload Device Info, Offer update now, Remove

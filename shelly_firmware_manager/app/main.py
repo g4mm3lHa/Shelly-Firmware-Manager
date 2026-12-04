@@ -19,16 +19,20 @@ import app_options
 import manager_core
 import schedule
 from aiohttp import web
-from download_server import build_download_app
+from aiohttp.log import server_logger
+from download_server import ParserErrorLog, build_download_app
 from manager import Manager
 from tls import CertificatePins
 from web_ui import build_ui_app
 
-VERSION = "3.14.2"  # must match config.yaml
+VERSION = "3.15.0"  # must match config.yaml
 
 OPTIONS_FILE = Path("/data/options.json")
 UI_PORT = 8099  # Ingress (internal)
 DOWNLOAD_PORT = 8098  # Shelly downloads (published via "ports")
+# An idle connection to the download server is closed after this time (aiohttp's default is
+# about an hour): a LAN client cannot keep many connections open for nothing
+DOWNLOAD_KEEPALIVE_S = 30
 STARTUP_DELAY_S = 30  # let Home Assistant settle before the first check
 # Graceful stop: the Supervisor sends SIGTERM and kills the app after its stop timeout
 # (default 10 s). Open UI connections get at most this long to finish, so the whole
@@ -40,16 +44,21 @@ MAX_IDLE_WAIT_S = 3600
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("sfm")
+# Requests aiohttp's HTTP parser refuses (both servers): one counted warning per client
+# address and 10 minutes instead of an error with traceback per request
+server_logger.addFilter(ParserErrorLog())
 
 
 # Neutral User-Agent: tells the Shelly servers neither app name nor version
 USER_AGENT = "Mozilla/5.0"
 
 
-async def start_site(app: web.Application, port: int) -> web.AppRunner:
-    """Start an aiohttp application on all interfaces of the container."""
+async def start_site(app: web.Application, port: int, keepalive_s: float | None = None) -> web.AppRunner:
+    """Start an aiohttp application on all interfaces of the container. keepalive_s: idle
+    time after which a connection is closed (None: aiohttp's default)."""
     # access_log=None: own, concise logging instead of an access log
-    runner = web.AppRunner(app, access_log=None, shutdown_timeout=SHUTDOWN_TIMEOUT_S)
+    extra: dict[str, Any] = {} if keepalive_s is None else {"keepalive_timeout": keepalive_s}
+    runner = web.AppRunner(app, access_log=None, shutdown_timeout=SHUTDOWN_TIMEOUT_S, **extra)
     await runner.setup()
     # Binding to all interfaces is required in the container; access is
     # controlled by the middlewares (Ingress IP or file/device checks).
@@ -138,7 +147,7 @@ async def main() -> None:
         await mgr.start_timetable()
         runners = [
             await start_site(build_ui_app(mgr, app_version=VERSION), UI_PORT),
-            await start_site(build_download_app(mgr), DOWNLOAD_PORT),
+            await start_site(build_download_app(mgr), DOWNLOAD_PORT, DOWNLOAD_KEEPALIVE_S),
         ]
         # The tags of the stored backups are checked now, after the servers started
         # (the first read of the backup list finishes the check before it answers)

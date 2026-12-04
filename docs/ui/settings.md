@@ -1,7 +1,7 @@
 # UI decisions: Settings tab
 
 Part of `docs/UI_DECISIONS.md` (approved, binding; change only with approval, in the same commit
-as the UI change). Read when you change the Settings tab, the firmware store dialogs, device passwords or setting help texts.
+as the UI change). Read when you change the Settings tab, the firmware store or backup store dialogs, device passwords or setting help texts.
 
 ## Settings tab
 - Settings tab design approved.
@@ -10,10 +10,38 @@ as the UI change). Read when you change the Settings tab, the firmware store dia
   popup "Allow downgrades?", see `devices.md`, block
   "Firmware store" with export/import, Max. import size), Backups (3.11.0, F16: "Back up
   before every installation", on; "Keep backups per device", 10, 1–50, with the note how
-  many backups are stored; the firmware store hint, the export dialog and the import
-  summary name the backups as part of the export), Logs, Advanced (Max.
+  many backups are stored; after it the block "Backup store" with "Export backups" /
+  "Import backups" – BEFUNDE-rc2 A1: the backups no longer travel with the firmware store;
+  3.15.0, PLAN.md decisions 4-5: "Store keys
+  of device backups", off, and "Devices backed up at the same time (device backups)", 1,
+  1–5, both without a restart; PLAN.md points 12 and 15: "Manage default configurations", off, and
+  "Store passwords of default configurations", off, greyed out while the first is off, both
+  without a restart), Logs, Advanced (Max.
   parallel installations, Resolve host names, Pinned certificates; 3.8.0, mockup
   `3.8.0-hostname` B). Option labels with "Max." in front. Units in texts always "MB".
+- **Store keys of device backups (3.15.0, PLAN.md decision 5):** ticking it opens "Store keys of
+  device backups?" (what it changes, yellow box: whoever reads the app data can decrypt the
+  keys; only new backups are covered; Cancel / blue "Store keys"); unticking opens "Stop storing
+  keys?" (stored keys are deleted on save, red box: schedules of device backups are paused,
+  "Show key" disappears; Cancel / red "Delete keys"). Cancel restores the tick; the change
+  applies with "Save settings".
+- **Default configurations (3.15.0, PLAN.md points 12, 13a, 15, mockups `3.15.0-native-backup/7`, `11`):**
+  ticking "Manage default configurations" opens "Manage default configurations?" (what the
+  Devices tab offers, yellow box: the setup incl. Wi-Fi access data stays on the Shelly after a
+  factory reset, own password, without it only holding the device button for 30 seconds
+  removes it; tick "Also store these passwords in this app (encrypted, like the device
+  passwords)" – sets "Store passwords of default configurations"; hint that this setting can be
+  changed any time; Cancel / blue "Turn on"). Unticking it unticks and greys out "Store
+  passwords …"; while passwords are stored (saved value) it opens "Stop managing default
+  configurations?" (stored passwords are deleted on save, red box; Cancel / red "Delete
+  passwords"). Unticking "Store passwords …" while passwords are stored opens "Stop storing
+  passwords?" (same buttons); ticking it while none are stored opens "Store passwords of default
+  configurations?" (3.15.0-rc1 findings A7: stored encrypted in this app like the device
+  passwords, replacing and removing then use them automatically; yellow box: whoever reads the
+  app data can decrypt them; Cancel / blue "Store passwords"; Cancel leaves it off). The tick of
+  "Manage default configurations?" sets it without this popup. Cancel restores the ticks, and so does
+  ticking "Manage …" again before the save (back to its saved value: "Store passwords …" gets its
+  earlier tick back); the change applies with "Save settings".
 - **Base colour (live test 3.13.0-rc2, finding D; mockup `3.13.0-grundfarbe` variant B, approved
   2026-11-26):** card "Display", row "Base colour" below "Language", with the i-icon help
   "Colour of the surfaces, buttons and links of this app. Default: neutral grey surfaces;
@@ -67,9 +95,12 @@ as the UI change). Read when you change the Settings tab, the firmware store dia
 
 ## Firmware store and device passwords (approved 2026-11-19, 3.4.0)
 - **Entry points (8a B, 7a B; places changed in 3.5.0):** Settings tab: block
-  "Firmware store" in the card "Firmware & Storage" (buttons "Export store" /
-  "Import store" with export/import icons before the text) and card "Device Passwords"
-  (button "Device passwords" with lock icon; buttons without "…" since 2026-11-22).
+  "Firmware store" in the card "Firmware & Storage" (buttons "Export firmware" /
+  "Import firmware" with export/import icons before the text; their dialogs carry the same
+  titles, approved 2026-12-04) and card "Device Passwords"
+  (button "Device passwords" with lock icon; buttons without "…" since 2026-11-22). Block
+  "Backup store" in the card "Backups" after "Keep backups per device" (buttons "Export
+  backups" / "Import backups" with the same icons; BEFUNDE-rc2 A1).
 - **Export (8b B):** dialog with value list (files with downloaded/uploaded, size, file
   name), the generated password in a read-only field with copy icon (shown only here;
   if the browser refuses copying, the field's text is selected),
@@ -77,16 +108,44 @@ as the UI change). Read when you change the Settings tab, the firmware store dia
   "Export" is enabled only after it and starts the browser download. A prepared export
   that is older than its download period is refused in the dialog ("Export expired –
   please start it again.", 2026-11-21); too little free disk space is reported when the
-  dialog opens.
+  dialog opens. The firmware store export holds firmware only; its hint names the own
+  export of the backups in the card "Backups" (BEFUNDE-rc2 A1).
+- **Backup export (BEFUNDE-rc2 A1, no mockup – the dialog of the firmware store export one to
+  one):** "Export backups": value list (backups of device settings, with the device backups
+  among them, size, file name), its own generated password (copy icon, shown only here), the
+  same yellow seal box, "I have saved the password", "Export" only after it; the expiry check
+  and the free-space refusal as above; "No backups stored – nothing to export" when the dialog
+  opens. While the export holds device backups, a section "Keys of the device backups" with
+  "Show stored keys" lists the keys stored in this app (see `backups.md`, keys in the backup
+  export; BEFUNDE-rc1 A4).
 - **Import (8c A):** step 1 file + password + "Check file" (the hint names the maximum
   import size). Step 2: success icon, value list (file, exported, size), section
   "Result" with counts new / already stored – data added if missing / conflict – stored
   file kept; each group expandable, conflicts expanded; button "Import N files"
-  ("Finish import" without new files). Errors as error message.
-- **First start (8d both):** dialog "Welcome – import a firmware store?" (Skip /
-  Import store) once per browser; then the yellow notice bar with the same buttons
-  until answered (it takes precedence over the download base URL notice). "Check now"
-  is disabled with a tooltip; empty device list: "they are found by the first check".
+  ("Finish import" without new files). Errors as error message. A combined export of an
+  earlier version (firmware and backups in one file): the store import takes the firmware,
+  names the backups in a hint (use "Import backups") and the result counts them as left out;
+  a file holding backups only is refused in step 1 (BEFUNDE-rc2 A1).
+- **Backup import (BEFUNDE-rc2 A1, steps of 8c A):** "Import backups": step 1 file + password
+  + "Check file" (hint: a file of "Export backups", or a firmware store export of an earlier
+  version that holds backups; maximum import size; yellow box "Import only backups you
+  exported yourself …"), sent in parts like the store import. Step 2: success icon, value list
+  (file, exported, size, "n in the file · m new"), a hint when a combined file also holds
+  firmware (not imported here – use "Import firmware"), the hint about the marks ("Imported",
+  "Kept" kept), the trust tick, button "Import n backups" ("Finish import" without new
+  ones). Result: "n backups of device settings imported", already stored, damaged ones left
+  out (yellow), firmware files left out. A file holding the firmware store only is refused in
+  step 1.
+- **First start (8d both; both imports: BEFUNDE-rc2 A1 / Q5b):** dialog "Welcome – import a
+  firmware store or backups?" (Skip / Import backups / blue Import firmware; no check runs before
+  one is chosen) once per browser; then the yellow notice bar with the same buttons (Import
+  firmware, Import backups, Skip) until answered (it takes precedence over the download base URL
+  notice). An import started from either keeps the question open: Cancel of its step 1 or 2
+  returns to the welcome dialog (from the notice bar: closes), its result comes back into the
+  welcome dialog (success or warning line), which then offers the other import and "Close"
+  (also X / Escape) instead of "Skip"; closing it answers the question ("No check runs until
+  you close this dialog."). "Check now" is disabled with a tooltip; empty device list: "they
+  are found by the first check".
 - **Device passwords for several devices (7b, mockup `Passwoerter_Dialog_final`):**
   sections Action (store existing / set password, set preselected), Devices ("All
   devices that fit (n of m)", one row per device with name, "Gen n · protection state"
@@ -102,14 +161,15 @@ as the UI change). Read when you change the Settings tab, the firmware store dia
   button "Test & store" (blue); busy devices (installing, being checked, no
   IP) are greyed out with "busy or not reachable – try again later"; a password over 50
   characters is refused in the dialog while a Gen1 device is selected; the log entries
-  of export, import and the skipped first start appear under the filter "All" only.
+  of export, import and the skipped first start appear under the filter "All" only; those of
+  the backup export and import (kind backup, no device) also under "Backups".
 - **Gen1 user name for several devices (issue #26, spec of 2026-11-30):** section
   Password: optional field "Username (Gen1)" (prefilled `admin`) with the hint "Gen1
   devices whose password is changed keep their user name; Gen2+ devices always use
   “admin”." above the password, shown only while a ticked device is Gen1 (both actions);
   the password label is then "Password", else "Password (user “admin”)". The name is sent
   only while the field shows and is checked like in the single-device dialog.
-- **Upload progress (3.4.1):** firmware upload and store import send the file in parts
+- **Upload progress (3.4.1):** firmware upload, store import and backup import send the file in parts
   and show "Uploading <file> … n %" in the dialog, then "Checking <file> …" (import).
 
 ## Offer delay, previous version, import (3.9.0, mockups `3.9.0`, approved 2026-11-22)
@@ -117,8 +177,9 @@ as the UI change). Read when you change the Settings tab, the firmware store dia
   "Keep installed versions" in "Firmware & Storage" after "Allow downgrades", below it
   the line "n installed versions: x are stored (MB), y are downloaded at the next check
   (about z MB each). Free: …" (hidden while no version counts).
-- **Import (F16):** yellow box "Import only a store you exported yourself …" in step 1 and
-  in the first-start dialog; step 2 without the source per file, group "new – will be
+- **Import (F16):** yellow box "Import only a store you exported yourself …" in step 1 (the
+  backup import: "Import only backups you exported yourself …"; the first-start dialog: "Import
+  only files you exported yourself …", BEFUNDE-rc2 A1); step 2 without the source per file, group "new – will be
   stored as “Imported”", hint that every file is stored as "Imported", checkbox "I created
   this export myself or I trust its source" – the import button is enabled only then;
   result "n new files stored as “Imported”". Export and its log entry count
@@ -140,7 +201,8 @@ as the UI change). Read when you change the Settings tab, the firmware store dia
   errors (spaces, non-ASCII, bad host name) get no hint, the server names them on save. A stored address with a non-private IP
   shows the notice above the tabs (message of the server, only "Open settings") and
   installations stay disabled. A stored address with odd
-  characters or a bad host name shows the same notice with the message "Installations are
+  characters, a bad host name, another scheme, an invalid port, a user name or password, a
+  query or a fragment shows the same notice with the message "Installations are
   disabled: the download base URL is not a valid address (http(s)://host:port, letters,
   digits, dots and hyphens in the host). Correct it in the Settings tab." (approved).
 - **Suggested download base URL (2026-11-21):** an empty download base URL field is filled with

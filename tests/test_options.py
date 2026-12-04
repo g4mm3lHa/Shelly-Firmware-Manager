@@ -195,6 +195,35 @@ async def test_stored_public_ip_blocks_installations_until_corrected(net):
     assert make_manager(net, download_base_url="http://[fd00::2]:8098").download_base_issue is None
 
 
+@pytest.mark.parametrize("url", [
+    "http://user:pw@192.168.1.5:8098",
+    "http://user@192.168.1.5:8098",
+    "http://192.168.1.5:8098/?x=1",
+    "http://192.168.1.5:8098/#top",
+    "ftp://192.168.1.5:8098",
+    "http://192.168.1.5:99999",
+    "http://192.168.1.5:80a",
+    "http://192.168.1.5:8098/" + "a" * 200,
+])
+async def test_stored_url_is_checked_with_the_whole_rule(net, url):
+    """Options: a stored download base URL (older version, settings file changed by hand)
+    breaking any part of the rule of a save – scheme, port, user name or password, query,
+    fragment, length – blocks installations with the notice "invalid", as a save refuses it."""
+    m = make_manager(net, download_base_url=url)
+    assert m.download_base_issue == "invalid"
+    assert m.public_state()["download_base"]["message"] == manager_core.DOWNLOAD_BASE_MESSAGES["invalid"]
+    with pytest.raises(ValueError, match="download_base_url"):
+        app_options.merge(OPTIONS, {"download_base_url": url})
+
+
+@pytest.mark.parametrize("url", ["http://homeassistant.local:8098", "https://192.168.1.5:8443/fw"])
+async def test_stored_host_name_stays_allowed(net, url):
+    """Options: a host name (not checkable, discouraged in the Settings tab) and an address
+    with a path still pass the rule, stored and on save."""
+    assert make_manager(net, download_base_url=url).download_base_issue is None
+    assert app_options.download_base_problem(url) is None
+
+
 async def test_changing_the_url_drops_the_connection_test(net):
     """A new address drops the result of the last connection test and the recorded
     complete downloads (per device and the newest one)."""

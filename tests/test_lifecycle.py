@@ -56,6 +56,25 @@ async def test_sigterm_idle_returns_normally(app_env):
     assert await asyncio.wait_for(task, 5) is None
 
 
+async def test_download_server_closes_idle_connections(app_env, monkeypatch):
+    """Lifecycle: the download server is started with the keep-alive limit
+    DOWNLOAD_KEEPALIVE_S (idle connections closed, see test_security); the UI keeps
+    aiohttp's default."""
+    started = []
+    real_start_site = main.start_site
+
+    async def start_site(app, port, keepalive_s=None):
+        started.append(keepalive_s)
+        return await real_start_site(app, port, keepalive_s)
+
+    monkeypatch.setattr(main, "start_site", start_site)
+    task = asyncio.create_task(main.main())
+    await asyncio.sleep(0.2)
+    await _send_sigterm()
+    assert await asyncio.wait_for(task, 5) is None
+    assert started == [None, main.DOWNLOAD_KEEPALIVE_S]
+
+
 async def test_sigterm_cancels_running_check_and_saves_state(app_env, monkeypatch):
     """SIGTERM during an automatic check: the check is cancelled, no device stays
     'checking', the state is saved, main() returns normally."""

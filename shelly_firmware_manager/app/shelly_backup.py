@@ -18,17 +18,35 @@ device are removed. The network settings are a part of their own that is never w
 unless it is named. Afterwards the device is read again: a part counts as applied only
 as far as the device then reports the values of the backup.
 
-compare, digest and summary are pure; everything else talks to one device (Target)
-with the limits and the error handling of the shelly module.
+A device backup (native, Gen2+ firmware 2.2.0 and later) is the device's own complete
+backup: created with encryption always (the device makes the key and returns it once),
+written while the device restarts, downloaded and uploaded in blocks and restored as a
+whole (the device erases its file system). An archive that is not encrypted is refused
+everywhere (native_encrypted; native_refused logs the names of its entries).
+
+A default configuration (same firmware and detection) is a copy of the whole current setup
+that the device keeps itself: a factory reset restores it. It is set with its own password
+while the device restarts and removed without a restart (default_config_create / _clear);
+the password goes to the device only.
+
+compare, digest, summary, native_encrypted and native_entries are pure; everything else talks to one
+device (Target) with the limits and the error handling of the shelly module.
 """
 
 import asyncio
+import base64
 import contextlib
 import hashlib
+import io
 import json
+import logging
+import re
 import time
+import zipfile
+import zlib
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
+from pathlib import PurePosixPath
 from typing import Any
 
 import aiohttp
@@ -39,15 +57,20 @@ from shelly import (
     CertificateChangedError,
     CertificateUntrustedError,
     DeviceAuth,
+    DeviceError,
+    RejectedError,
     ShellyError,
     UnsupportedError,
     clip,
     error_text,
+    plain,
 )
 
 # Errors that stop a restore at once instead of counting as "no answer": a refused password
 # and a certificate that needs the user's review (the device answers, but must not be trusted)
 STOP_ERRORS = (AuthError, CertificateUntrustedError, CertificateChangedError)
+
+log = logging.getLogger("sfm.backups")
 
 PART_SETTINGS = "settings"
 PART_SCRIPTS = "scripts"
@@ -129,6 +152,19 @@ SCRIPT_READS = 512  # most Script.GetCode requests for one script
 
 MAX_SCRIPT = 256 * 1024  # bytes; a script that reports more is refused
 
+# Upper limits of what one backup reads from a device; far above what a Shelly holds (it
+# keeps at most about 10 scripts, 20 schedules and 20 webhooks and some 100 KB of code), so
+# a device that reports more is refused rather than filling the memory of the app
+MAX_SCRIPTS = 50  # scripts of one device
+MAX_SCHEDULES = 200  # schedules of one device
+MAX_WEBHOOKS = 200  # webhooks of one device
+MAX_CODE = 2 * 1024 * 1024  # bytes; code of all scripts of one device together
+
+# Refusals of a device beyond these limits (key: the list of _listed; size: in KB)
+TOO_MANY_LISTED = "The device lists more {key} than a backup holds (at most {limit})"
+SCRIPT_TOO_LARGE = "A script on the device is larger than a backup holds ({size} KB)"
+SCRIPTS_TOO_LARGE = "The scripts on the device are larger than a backup holds ({size} KB)"
+
 PUT_CHUNK = 1024  # bytes of code per Script.PutCode request
 
 SHOW_LIMIT = 120  # characters of a value in the list of differences
@@ -180,19 +216,22 @@ def _is_id(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
-async def _listed(target: Target, method: str, key: str) -> list[dict[str, Any]]:
+async def _listed(target: Target, method: str, key: str, limit: int) -> list[dict[str, Any]]:
     """Entries of a Gen2+ list (scripts, schedules, webhooks); empty if the device
-    does not offer the component."""
+    does not offer the component. ShellyError if it lists more than limit entries."""
     try:
         answer = await target.rpc(method)
     except UnsupportedError:
         return []
     rows = answer.get(key)
+    if isinstance(rows, list) and len(rows) > limit:
+        raise ShellyError(TOO_MANY_LISTED.format(key=key, limit=limit))
     return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
 
 
 async def _script_code(target: Target, script_id: int) -> str:
-    """Code of one script, read in the parts the device delivers."""
+    """Code of one script, read in the parts the device delivers; ShellyError if it is
+    larger than MAX_SCRIPT (also when the last part goes beyond it)."""
     parts: list[str] = []
     offset = 0
     for _ in range(SCRIPT_READS):
@@ -207,9 +246,11 @@ async def _script_code(target: Target, script_id: int) -> str:
         size = len(data.encode("utf-8", "surrogatepass"))
         parts.append(data)
         offset += size
+        if offset + max(left, 0) > MAX_SCRIPT:
+            raise ShellyError(SCRIPT_TOO_LARGE.format(size=MAX_SCRIPT // 1024))
         if left <= 0:
             return "".join(parts)
-        if not size or offset > MAX_SCRIPT:
+        if not size:
             break
     raise ShellyError("The code of a script could not be read completely")
 
@@ -224,23 +265,28 @@ async def read(target: Target) -> dict[str, Any]:
         if not config:
             raise ShellyError("The device reported no settings")
         scripts = []
-        for row in await _listed(target, "Script.List", "scripts"):
+        code_size = 0
+        for row in await _listed(target, "Script.List", "scripts", MAX_SCRIPTS):
             if row.get("name") == BLE_PROXY_SCRIPT or not _is_id(row.get("id")):
                 continue  # the Bluetooth proxy script belongs to Home Assistant, which writes it again itself
+            code = await _script_code(target, row["id"])
+            code_size += len(code.encode("utf-8", "surrogatepass"))
+            if code_size > MAX_CODE:
+                raise ShellyError(SCRIPTS_TOO_LARGE.format(size=MAX_CODE // 1024))
             scripts.append(
                 {
                     "id": row["id"],
                     "name": str(row.get("name") or ""),
                     "enable": row.get("enable") is True,
                     "running": row.get("running") is True,
-                    "code": await _script_code(target, row["id"]),
+                    "code": code,
                 }
             )
         return {
             "config": config,
             "scripts": scripts,
-            "schedules": await _listed(target, "Schedule.List", "jobs"),
-            "webhooks": await _listed(target, "Webhook.List", "hooks"),
+            "schedules": await _listed(target, "Schedule.List", "jobs", MAX_SCHEDULES),
+            "webhooks": await _listed(target, "Webhook.List", "hooks", MAX_WEBHOOKS),
         }
     settings = _without_secrets(await target.get("/settings"))
     actions: dict[str, Any] | None
@@ -774,7 +820,7 @@ async def _write_scripts(target: Target, rows: list[Row], errors: dict[str, str]
 async def _start_scripts(target: Target, backup: dict[str, Any], errors: dict[str, str]) -> int:
     """Start the scripts that ran when the backup was made (after the restart, which
     stops every script that does not start at boot). Returns how many of them run."""
-    listed = {row.get("name"): row for row in await _listed(target, "Script.List", "scripts")}
+    listed = {row.get("name"): row for row in await _listed(target, "Script.List", "scripts", MAX_SCRIPTS)}
     running = 0
     for script in backup.get("scripts") or []:
         current = listed.get(script.get("name"))
@@ -962,3 +1008,537 @@ async def restore(
             still += [{"key": key, "error": error} for key, error in refused.items()]  # e.g. a script not started
         results.append({"part": part, "total": len(rows), "open": still, "skipped": before[part]["skipped"]})
     return {"parts": results, "restart": restarted, "running": running, "confirmed": after is not None, "lost": lost}
+
+
+# ------------------------------------------------------------------ Device backup (native)
+# The device's own complete backup (component Sys, firmware 2.2.0 and later): the device
+# writes a ZIP archive while it boots, encrypted with a key only it creates; the app
+# downloads the archive in blocks and can upload it again to restore it. The key is
+# returned once by Sys.CreateBackup and never kept by the device.
+
+NATIVE_MIN_VERSION = (2, 2, 0)  # first firmware with a device backup and a default configuration
+
+NATIVE_METHOD = "Sys.CreateBackup"  # listed by Shelly.ListMethods on a device that can do it
+
+NATIVE_BLOCK = 8192  # bytes per Sys.DownloadBackup request
+
+NATIVE_UPLOAD_BLOCK = 6144  # bytes per Sys.UploadBackup request at first (8 KiB as base64)
+
+# Smallest block of an upload: a device that refuses a request as too large (HTTP 413)
+# gets the whole backup again from offset 0 in blocks of half the size, down to this one
+NATIVE_UPLOAD_MIN = 768
+
+HTTP_TOO_LARGE = 413  # HTTP status of a request body larger than the device accepts
+
+NATIVE_MAX = 2 * 1024 * 1024  # bytes; largest device backup accepted (a device reports about 40 KB)
+
+# Most Sys.DownloadBackup requests for one device backup: a device delivers its backup of
+# about 40 KB in a few full blocks; this still reads NATIVE_MAX in blocks of 1 KiB, and a
+# device that sends ever shorter blocks is stopped
+NATIVE_READS = 2048
+
+NATIVE_KEY_MAX = 128  # characters; longest key accepted (the device creates about 30)
+
+NATIVE_WAIT_S = 120  # longest wait for the device and its new backup after the restart
+
+# Steps of a device backup and of its restore (progress of the dialogs)
+NATIVE_CREATE = "create"
+NATIVE_RESTART = "restart"
+NATIVE_WAIT = "wait"
+NATIVE_DOWNLOAD = "download"
+NATIVE_UPLOAD = "upload"
+NATIVE_RESTORE = "restore"
+
+# The device did not answer again within NATIVE_WAIT_S (dialog, log)
+NATIVE_GONE = "the device did not come back within 2 minutes"
+
+# Outcome of Sys.RestoreBackup (native_restore; result of the restore dialog and its log entry)
+NATIVE_CONFIRMED = "confirmed"  # the device restarted after the command and answers again
+NATIVE_UNCONFIRMED = "unconfirmed"  # the command was sent, but no restart of the device was detected
+NATIVE_NOT_SENT = "not_sent"  # the command did not reach the device: nothing was restored
+
+# Texts of the two outcomes that are not confirmed (log entry; the dialog has its own)
+NATIVE_NO_RESTART = "No restart of the device was detected after the restore command"
+NATIVE_UNSENT = "The restore command did not reach the device – nothing was restored"
+
+# A device backup that is not encrypted holds the Wi-Fi password and other secrets in
+# clear: it is never stored, offered or uploaded (dialog, log)
+NATIVE_PLAIN = "The device backup is not encrypted – it was discarded"
+
+# A device backup delivered in more than NATIVE_READS blocks (nothing stored)
+NATIVE_TOO_MANY_PARTS = "The device delivered its backup in too many parts – nothing was stored"
+
+
+# The manifest of a device backup: the one entry the device leaves unencrypted (its fields,
+# among them "encrypt", are what Sys.UploadBackup reports); found by the base name of the
+# entry without its extension, in any case (e.g. manifest.json)
+NATIVE_MANIFEST = "manifest"
+
+NATIVE_MANIFEST_MAX = 64 * 1024  # bytes; largest manifest read (a device writes a few hundred)
+
+NATIVE_LOG_ENTRIES = 40  # entries named at most when an archive is refused as not encrypted
+
+# Errors of zipfile while an archive or the manifest in it is read
+_ZIP_ERRORS = (zipfile.BadZipFile, zipfile.LargeZipFile, ValueError, OSError, EOFError, RuntimeError,
+               NotImplementedError, zlib.error)  # fmt: skip
+
+
+def _encrypted_entry(entry: zipfile.ZipInfo) -> bool:
+    """True if the ZIP entry carries the flag of an encrypted entry (bit 0 of its general
+    purpose flags; AES entries of the WinZip format, compression method 99, set it too)."""
+    return bool(entry.flag_bits & 0x1)
+
+
+def _is_manifest(entry: zipfile.ZipInfo) -> bool:
+    """True if the entry is named like the manifest of a device backup (NATIVE_MANIFEST)."""
+    return not entry.is_dir() and PurePosixPath(entry.filename).stem.casefold() == NATIVE_MANIFEST
+
+
+def _manifest_of(packed: zipfile.ZipFile, entry: zipfile.ZipInfo) -> dict[str, Any] | None:
+    """The manifest entry as a JSON object if it is unencrypted and readable, else None.
+    At most NATIVE_MANIFEST_MAX bytes are read."""
+    if _encrypted_entry(entry) or entry.file_size > NATIVE_MANIFEST_MAX:
+        return None
+    try:
+        with packed.open(entry) as stream:
+            raw = stream.read(NATIVE_MANIFEST_MAX + 1)
+        manifest = shelly.parse_json(raw) if len(raw) <= NATIVE_MANIFEST_MAX else None
+    except (*_ZIP_ERRORS, UnicodeDecodeError):
+        return None
+    return manifest if isinstance(manifest, dict) else None
+
+
+def _manifest_encrypt(packed: zipfile.ZipFile, entry: zipfile.ZipInfo) -> bool:
+    """True if the manifest entry is unencrypted, readable as a JSON object and says
+    "encrypt": true (see _manifest_of)."""
+    manifest = _manifest_of(packed, entry)
+    return manifest is not None and manifest.get("encrypt") is True
+
+
+def native_manifest(archive: bytes) -> dict[str, Any]:
+    """The manifest of a device backup as the archive holds it (the one unencrypted entry,
+    see _manifest_of): its fields "model" and "app_name" name the model the backup was made
+    on. Empty if the archive has no single readable manifest."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(archive)) as packed:
+            manifests = [entry for entry in packed.infolist() if _is_manifest(entry)]
+            found = _manifest_of(packed, manifests[0]) if len(manifests) == 1 else None
+    except _ZIP_ERRORS:
+        return {}
+    return found or {}
+
+
+def native_encrypted(archive: bytes) -> bool:
+    """True if the archive is a device backup that is encrypted: a ZIP file with exactly one
+    manifest (unencrypted, see _manifest_encrypt) that says "encrypt": true, and at least one
+    other entry, every one of which carries the flag of an encrypted entry (directory entries
+    without data hold nothing and are not counted). Only the directory and the manifest are
+    read, nothing is decrypted. An archive that is no ZIP file, has no readable manifest or
+    nothing besides it counts as not encrypted."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(archive)) as packed:
+            entries = packed.infolist()
+            manifests = [entry for entry in entries if _is_manifest(entry)]
+            if len(manifests) != 1 or not _manifest_encrypt(packed, manifests[0]):
+                return False
+    except _ZIP_ERRORS:
+        return False
+    others = [e for e in entries if e is not manifests[0] and not (e.is_dir() and e.file_size == 0)]
+    return bool(others) and all(_encrypted_entry(entry) for entry in others)
+
+
+def native_entries(archive: bytes) -> str:
+    """The names of the entries of an archive with their encryption flag, for the log when
+    it is refused as not encrypted: "name (encrypted), name (plain), …" (names only, without
+    control characters, at most NATIVE_LOG_ENTRIES; never any content)."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(archive)) as packed:
+            entries = packed.infolist()
+    except _ZIP_ERRORS:
+        return "no ZIP archive"
+    if not entries:
+        return "no entries"
+    named = [
+        f"{shelly.plain(entry.filename, 120)} ({'encrypted' if _encrypted_entry(entry) else 'plain'})"
+        for entry in entries[:NATIVE_LOG_ENTRIES]
+    ]
+    more = len(entries) - len(named)
+    return ", ".join(named) + (f", … {more} more" if more > 0 else "")
+
+
+def native_refused(archive: bytes, where: str) -> bool:
+    """True if the archive must be refused because it is not encrypted (native_encrypted);
+    then a warning names where it was refused and its entries with their encryption flag
+    (native_entries), so that an archive of another layout can be recognised. `where` may
+    carry a device name from an imported file, so it is cleaned like plain."""
+    if native_encrypted(archive):
+        return False
+    entries = native_entries(archive)
+    log.warning("%s: device backup refused as not encrypted; entries: %s", shelly.plain(where, 120), entries)
+    return True
+
+
+def native_capable(gen: object, version: object, battery: object) -> bool:
+    """True if a device can have a device backup by what is known of it: Gen2+, no battery
+    device (it sleeps and cannot be restarted on demand), firmware 2.2.0 or later. Whether
+    it really has one says native_supported (the list of its methods)."""
+    if not isinstance(gen, int) or gen < 2 or battery is True:
+        return False
+    try:
+        return shelly.parse_version(version)[:3] >= NATIVE_MIN_VERSION
+    except ShellyError:
+        return False
+
+
+async def listed_methods(target: Target) -> frozenset[str]:
+    """The RPC methods the device lists (Shelly.ListMethods); empty for a device without
+    that list. A sign-in block is raised (no further request)."""
+    try:
+        answer = await target.rpc("Shelly.ListMethods")
+    except UnsupportedError:
+        return frozenset()
+    methods = answer.get("methods")
+    return frozenset(m for m in methods if isinstance(m, str)) if isinstance(methods, list) else frozenset()
+
+
+async def native_supported(target: Target) -> bool:
+    """True if the device lists Sys.CreateBackup (Shelly.ListMethods); a device without that
+    list has no device backup. A sign-in block is raised (no further request)."""
+    return NATIVE_METHOD in await listed_methods(target)
+
+
+def native_key(value: object) -> str:
+    """A key as the device creates and the user enters it: printable, 1 to NATIVE_KEY_MAX
+    characters, spaces around it removed; ValueError otherwise (the text names no value)."""
+    text = value.strip() if isinstance(value, str) else ""
+    if not 0 < len(text) <= NATIVE_KEY_MAX or not text.isprintable():
+        raise ValueError("Enter the key of the device backup")
+    return text
+
+
+async def _backup_status(target: Target) -> tuple[object, object, float | None]:
+    """(created, error, uptime) of the device backup as Sys.GetStatus reports it."""
+    status = await target.rpc("Sys.GetStatus")
+    found = status.get("backup")
+    backup: dict[str, Any] = found if isinstance(found, dict) else {}
+    uptime = status.get("uptime")
+    seconds = float(uptime) if isinstance(uptime, (int, float)) and not isinstance(uptime, bool) else None
+    return backup.get("created"), backup.get("error"), seconds
+
+
+async def native_create(target: Target, step: Callable[[str], None]) -> tuple[bytes, str]:
+    """Make a device backup and download it: Sys.CreateBackup with encryption (always: the
+    device creates the key), Shelly.Reboot (the device writes the backup while it starts),
+    wait until Sys.GetStatus reports a new backup, then download it in blocks. step is
+    called with each step that begins. Returns (archive, key); ShellyError if the device
+    refuses, returns no key, reports an error of the backup, does not come back within
+    NATIVE_WAIT_S or delivers an archive that is not encrypted (native_encrypted). Every
+    request goes through the transport of the shelly module (HTTPS with the device's pin
+    where it has one); a refused password or a certificate that needs a review
+    (STOP_ERRORS) is raised at once, also while waiting for the restart."""
+    before, _error, _uptime = await _backup_status(target)
+    step(NATIVE_CREATE)
+    answer = await target.rpc(NATIVE_METHOD, {"encrypt": True})
+    try:
+        key = native_key(answer.get("key"))
+    except ValueError:
+        raise ShellyError("The device returned no key for the backup – nothing was stored") from None
+    step(NATIVE_RESTART)
+    try:
+        await shelly.restart(target.session, target.gen, target.origin, target.auth)
+    except STOP_ERRORS:
+        raise
+    except (TimeoutError, aiohttp.ClientError, OSError):
+        pass  # the device may restart before its answer arrives
+    started = time.monotonic()
+    step(NATIVE_WAIT)
+    await asyncio.sleep(RESTART_FIRST_S)
+    answered = False
+    while time.monotonic() - started < NATIVE_WAIT_S:
+        try:
+            created, error, uptime = await _backup_status(target)
+        except STOP_ERRORS:
+            raise  # a refused password or a certificate to review: no silence, no further wait
+        except (TimeoutError, ShellyError, aiohttp.ClientError, OSError):
+            await asyncio.sleep(RESTART_POLL_S)
+            continue
+        # Restarted: running for less time than has passed since the restart was asked for
+        restarted = uptime is not None and uptime < time.monotonic() - started + RESTART_POLL_S
+        answered = answered or restarted
+        if created is not None and created != before and not error:
+            break
+        if restarted and error:
+            raise ShellyError(f"The device could not create the backup ({plain(error, 120)})")
+        await asyncio.sleep(RESTART_POLL_S)
+    else:
+        if answered:
+            raise ShellyError("The device restarted but reported no new backup – nothing was stored")
+        raise ShellyError(f"Not stored – {NATIVE_GONE}")
+    step(NATIVE_DOWNLOAD)
+    archive = await native_download(target)
+    if native_refused(archive, f"{clip(target.origin, 80)}: new device backup"):
+        raise ShellyError(NATIVE_PLAIN)
+    return archive, key
+
+
+async def native_download(target: Target) -> bytes:
+    """The device backup the device holds, read in blocks of NATIVE_BLOCK (Sys.DownloadBackup:
+    base64 data and the bytes left; a shorter block is accepted). ShellyError for a broken
+    answer, a backup larger than NATIVE_MAX or one that needs more than NATIVE_READS requests."""
+    blob = bytearray()
+    for _ in range(NATIVE_READS):
+        answer = await target.rpc("Sys.DownloadBackup", {"offset": len(blob), "len": NATIVE_BLOCK})
+        data, left = answer.get("data"), answer.get("left")
+        try:
+            part = base64.b64decode(data if isinstance(data, str) else "", validate=True)
+        except ValueError:
+            raise ShellyError("Invalid backup data from the device") from None
+        if isinstance(left, bool) or not isinstance(left, int) or left < 0 or (left and not part):
+            raise ShellyError("Invalid backup data from the device")
+        blob += part
+        if len(blob) + left > NATIVE_MAX:
+            raise ShellyError("The device backup is too large for this app")
+        if not left:
+            break
+    else:
+        raise ShellyError(NATIVE_TOO_MANY_PARTS)
+    if not blob:
+        raise ShellyError("The device holds no backup")
+    return bytes(blob)
+
+
+async def native_upload(target: Target, blob: bytes) -> tuple[dict[str, Any], int]:
+    """Upload a device backup in blocks (Sys.UploadBackup; offset 0 starts anew) and return
+    the manifest the device reads from it: {"model", "app_name", "fw_ver", "device_name",
+    "encrypt", "created_at"} (texts clipped; missing fields None), with the block size used.
+    Blocks start at NATIVE_UPLOAD_BLOCK bytes; a device that refuses a request as too large
+    (HTTP 413) gets the whole backup again from offset 0 in blocks of half the size, down to
+    NATIVE_UPLOAD_MIN; a refusal at that size is raised like any other."""
+    block = NATIVE_UPLOAD_BLOCK
+    while True:
+        try:
+            answer = await _upload_blocks(target, blob, block)
+            break
+        except RejectedError as err:
+            if err.status != HTTP_TOO_LARGE or block // 2 < NATIVE_UPLOAD_MIN:
+                raise
+            log.info(
+                "%s: device backup upload in blocks of %d bytes refused as too large, again in blocks of %d bytes",
+                clip(target.origin, 80), block, block // 2,
+            )  # fmt: skip
+            block //= 2
+    found = answer.get("manifest")
+    manifest: dict[str, Any] = found if isinstance(found, dict) else {}
+    # Device texts: cleaned like plain, they reach log lines and the activity log
+    view: dict[str, Any] = {key: plain(manifest.get(key), 64) or None for key in ("model", "app_name", "fw_ver")}
+    view["device_name"] = plain(manifest.get("device_name"), 64) or None
+    view["encrypt"] = manifest.get("encrypt") if isinstance(manifest.get("encrypt"), bool) else None
+    created = manifest.get("created_at")
+    view["created_at"] = created if isinstance(created, int) and not isinstance(created, bool) else None
+    if view["encrypt"] is False:
+        raise ShellyError("The device reads the backup as not encrypted – nothing was restored")
+    return view, block
+
+
+async def _upload_blocks(target: Target, blob: bytes, block: int) -> dict[str, Any]:
+    """Send the whole backup from offset 0 in blocks of block bytes (the last one with
+    final true) and return the device's answer to the last request."""
+    answer: dict[str, Any] = {}
+    for offset in range(0, len(blob), block):
+        part = blob[offset : offset + block]
+        final = offset + len(part) >= len(blob)
+        answer = await target.rpc(
+            "Sys.UploadBackup", {"offset": offset, "data": base64.b64encode(part).decode(), "final": final}
+        )
+    return answer
+
+
+async def native_restore(target: Target, key: str | None, step: Callable[[str], None]) -> tuple[str, bool]:
+    """Restore the uploaded device backup (Sys.RestoreBackup: the device erases its file
+    system, writes the backup and restarts at once) and wait until it answers again (step
+    NATIVE_WAIT). Returns (outcome, back): NATIVE_CONFIRMED once a restart is seen – the
+    device answers with an uptime shorter than the time since the command was sent; while the
+    uptime can be asked, nothing else counts. Only once it cannot be asked (e.g. the restored
+    setup has another password) does a sign of a restart stand in for it: the command went
+    without an answer in time, the connection closed without an answer, or the device stopped
+    answering for a while and answers again. NATIVE_UNCONFIRMED if no restart is detected within NATIVE_WAIT_S
+    (back: whether the device answered at all); NATIVE_NOT_SENT if no connection to the
+    device could be made for the command, also none within its connection limit (nothing was
+    restored, no wait).
+    A refusal of the device (e.g. a wrong key) is raised as ShellyError, and so is a
+    password refused for the command or a certificate to review while waiting. The uptime
+    is asked with the credentials of the device until it refuses them (the restored setup
+    may carry another password); /shelly needs none."""
+    sent = time.monotonic()  # the device cannot restart before the command is sent
+    gone = answered = silent = False
+    try:
+        await target.rpc("Sys.RestoreBackup", {"key": key} if key else {})
+    except (aiohttp.ClientConnectorError, aiohttp.ConnectionTimeoutError):
+        return NATIVE_NOT_SENT, True  # no connection: the request never reached the device
+    except aiohttp.ServerDisconnectedError:
+        gone = True  # the connection closed before an answer: a restart, or only a stale keep-alive connection
+    except TimeoutError:
+        silent = True  # sent, no answer in time: a slow device answers with its uptime
+    except (aiohttp.ClientError, OSError):
+        pass  # sent: the device may restart before its answer
+    step(NATIVE_WAIT)
+    await asyncio.sleep(RESTART_FIRST_S)
+    deadline = time.monotonic() + NATIVE_WAIT_S
+    ask_uptime = True
+    while time.monotonic() < deadline:
+        try:
+            await shelly.device_get(target.session, target.origin, "/shelly")
+        except STOP_ERRORS:
+            raise  # e.g. another certificate after the restore: the device answers, but is not trusted
+        except (TimeoutError, ShellyError, aiohttp.ClientError, OSError):
+            gone = True  # a restart, or only one request lost (e.g. weak Wi-Fi): the uptime tells
+            await asyncio.sleep(RESTART_POLL_S)
+            continue
+        answered = True
+        if ask_uptime:
+            try:
+                _created, _error, uptime = await _backup_status(target)
+            except (CertificateUntrustedError, CertificateChangedError):
+                raise
+            except (TimeoutError, ShellyError, aiohttp.ClientError, OSError):
+                uptime = None  # e.g. the restored setup has another password
+            ask_uptime = uptime is not None
+            if uptime is not None and uptime < time.monotonic() - sent + RESTART_POLL_S:
+                return NATIVE_CONFIRMED, True
+        if (gone or silent) and not ask_uptime:
+            return NATIVE_CONFIRMED, True  # no uptime to tell: the sign of a restart counts
+        await asyncio.sleep(RESTART_POLL_S)
+    return NATIVE_UNCONFIRMED, answered
+
+
+# ------------------------------------------------------------------ Default configuration
+# The device keeps a copy of its whole current setup (component Sys, firmware 2.2.0 and
+# later, detected like the device backup): a factory reset then restores that setup instead
+# of emptying the device. The first Sys.CreateDefaultConfig sets its password; replacing and
+# removing it need the same password (lost: only the button on the device itself, held for
+# 30 seconds, returns it to its true factory settings). The device stores it while it
+# restarts; Sys.ClearDefaultConfig removes it without a restart. The password is sent to the
+# device only (through the transport of the shelly module) and never kept here.
+
+DEFAULT_CONFIG_METHOD = "Sys.CreateDefaultConfig"  # listed by Shelly.ListMethods on a device that can do it
+
+DEFAULT_CONFIG_TOO_BIG = -108  # error code: the setup does not fit ("Not enough space (N > M bytes)"); nothing changed
+
+# Steps of setting a default configuration (progress of the dialog)
+DEFAULT_REQUEST = "request"
+DEFAULT_RESTART = "restart"
+
+# The numbers of the device's "Not enough space (61234 > 57344 bytes)"
+_SPACE_RE = re.compile(r"\(\s*(\d+)\s*>\s*(\d+)\s*bytes\s*\)")
+
+
+class DefaultConfigTooBig(ShellyError):
+    """The device refused the default configuration: the setup needs more space than it may
+    take (error DEFAULT_CONFIG_TOO_BIG). Nothing was changed and the device was not
+    restarted. needed / limit: the bytes the device named (None if its message had none)."""
+
+    def __init__(self, detail: str) -> None:
+        """Error with the device's message; its numbers are read from it."""
+        found = _SPACE_RE.search(detail)
+        self.needed = int(found.group(1)) if found else None
+        self.limit = int(found.group(2)) if found else None
+        super().__init__(f"Not enough space on the device – nothing was changed ({clip(detail, 120)})")
+
+
+def _number(value: object) -> int | None:
+    """A whole number reported by the device (a float is cut), else None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return int(value)
+
+
+def default_config_view(found: object) -> dict[str, Any] | None:
+    """The default configuration as Sys.GetStatus reports it ("default_config"), cleaned:
+    {"exists", "created" (seconds or None), "error" (device text or None), "max_size"
+    (bytes or None)}; None if the device reports no such object."""
+    if not isinstance(found, dict):
+        return None
+    error = shelly.plain(found.get("error"), 160) if found.get("error") else ""
+    return {
+        "exists": found.get("exists") is True,
+        "created": _number(found.get("created")),
+        "error": error or None,
+        "max_size": _number(found.get("max_size")),
+    }
+
+
+async def _default_status(target: Target) -> tuple[dict[str, Any] | None, float | None]:
+    """(default configuration as default_config_view returns it, uptime) from Sys.GetStatus."""
+    status = await target.rpc("Sys.GetStatus")
+    uptime = status.get("uptime")
+    seconds = float(uptime) if isinstance(uptime, (int, float)) and not isinstance(uptime, bool) else None
+    return default_config_view(status.get("default_config")), seconds
+
+
+async def default_config_status(target: Target) -> dict[str, Any] | None:
+    """The default configuration of the device now (see default_config_view)."""
+    view, _uptime = await _default_status(target)
+    return view
+
+
+async def default_config_create(
+    target: Target, password: str, step: Callable[[str], None]
+) -> tuple[dict[str, Any], int]:
+    """Set the current setup as the default configuration of the device (or replace it):
+    Sys.CreateDefaultConfig with the password, Shelly.Reboot (the device stores it while it
+    starts), then wait until Sys.GetStatus reports it. step is called with each step that
+    begins. Returns (default configuration as default_config_view reports it, seconds from
+    the restart until the device confirmed it).
+
+    Raised: DefaultConfigTooBig when the setup does not fit (nothing changed, no restart);
+    the device's refusal (e.g. a wrong password) as DeviceError (nothing changed, no
+    restart); ShellyError if the device reports an error of the default configuration after
+    the restart or does not confirm it within NATIVE_WAIT_S. A refused password or a
+    certificate that needs a review (STOP_ERRORS) is raised at once, also while waiting."""
+    before = await default_config_status(target)
+    created_before = before["created"] if before and before["exists"] else None
+    step(DEFAULT_REQUEST)
+    try:
+        await target.rpc(DEFAULT_CONFIG_METHOD, {"password": password})
+    except DeviceError as err:
+        if err.code == DEFAULT_CONFIG_TOO_BIG:
+            raise DefaultConfigTooBig(err.detail) from None
+        raise
+    step(DEFAULT_RESTART)
+    try:
+        await shelly.restart(target.session, target.gen, target.origin, target.auth)
+    except STOP_ERRORS:
+        raise
+    except (TimeoutError, aiohttp.ClientError, OSError):
+        pass  # the device may restart before its answer arrives
+    started = time.monotonic()
+    await asyncio.sleep(RESTART_FIRST_S)
+    answered = False
+    while time.monotonic() - started < NATIVE_WAIT_S:
+        try:
+            view, uptime = await _default_status(target)
+        except STOP_ERRORS:
+            raise  # a refused password or a certificate to review: no silence, no further wait
+        except (TimeoutError, ShellyError, aiohttp.ClientError, OSError):
+            await asyncio.sleep(RESTART_POLL_S)
+            continue
+        # Restarted: running for less time than has passed since the restart was asked for
+        restarted = uptime is not None and uptime < time.monotonic() - started + RESTART_POLL_S
+        answered = answered or restarted
+        if view and view["exists"]:
+            fresh = view["created"] is not None and view["created"] != created_before
+            if fresh or (restarted and view["created"] is None):
+                return view, max(1, round(time.monotonic() - started))
+        if restarted and view and view["error"]:
+            raise ShellyError(f"The device could not store the default configuration ({view['error']})")
+        await asyncio.sleep(RESTART_POLL_S)
+    if answered:
+        raise ShellyError("The device restarted but reported no new default configuration")
+    raise ShellyError(f"Not confirmed – {NATIVE_GONE}")
+
+
+async def default_config_clear(target: Target, password: str) -> None:
+    """Remove the default configuration of the device (Sys.ClearDefaultConfig with its
+    password; no restart). The device's refusal (e.g. a wrong password) is raised as
+    DeviceError – nothing was changed."""
+    await target.rpc("Sys.ClearDefaultConfig", {"password": password})

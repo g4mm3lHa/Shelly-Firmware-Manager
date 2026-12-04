@@ -1,5 +1,109 @@
 # Changelog
 
+## 3.15.0
+
+Released 2026-12-04. Shellys with firmware 2.2.0 or newer make complete device backups
+and keep a default configuration. Firmware and backups are exported separately; another
+Shelly at a device's address is refused before any password is sent.
+
+Added
+- Device backups (native): Shellys with firmware 2.2.0 or newer back up themselves
+  completely (also cloud, Bluetooth, Matter, counters); the device restarts once.
+- "Back up now" and schedules choose the backup type; a Shelly that cannot make a device
+  backup gets an app backup (yellow line), for one device the option is greyed out.
+- The key of a new device backup is shown with copy buttons and "Copy all" and kept in
+  memory (not stored) until you confirm that you saved it; an app restart drops it.
+- While such keys wait, the Backups tab says so and no new backup run starts; a failed
+  key fetch shows an error with "Try again" and keeps the keys.
+- Option "Store keys of device backups" (off): keys kept encrypted, "Show key", device
+  backups in schedules; switching it off deletes the keys and pauses those schedules.
+- Option "Devices backed up at the same time (device backups)": 1 to 5, default 1.
+- Restore of a device backup with check list, key and a required confirmation (the file
+  system is replaced), also to another listed Shelly of the same model.
+- A restored device backup is confirmed only once the uptime shows a restart, else not
+  confirmed or not restored; one cut off by an app restart is logged.
+- Download of a device backup as the Shelly's own ZIP file, encrypted with its key.
+- Default configuration (option "Manage default configurations", off): a dialog saves
+  the setup on the Shelly (`Sys.CreateDefaultConfig`); a factory reset restores it.
+- Default configuration: replace or remove it with its password; option "Store passwords
+  of default configurations" (off, asks to confirm) keeps them encrypted for reuse.
+- Devices: yellow mark "Default config" next to the status and a row in the device
+  details when a Shelly keeps a default configuration.
+- Devices (desktop): the icon in the head of the Action column chooses and orders its
+  icons; device menu entries such as Check for updates or Backups can be added.
+- Settings, card Backups: "Export backups" / "Import backups" move all app and device
+  backups as one sealed ZIP file with its own one-time password; no MAC in file names.
+- Backup export dialog: "Show stored keys" lists the keys of device backups with a copy
+  button per row and "Copy all" (not cached, never written to a file or the log).
+- First start: the welcome dialog and the notice also offer "Import backups"; after one
+  import the other is offered, and checks start once you close the dialog.
+- Logs: default configurations log under their own kind "config" with its own filter;
+  passwords never appear.
+
+Changed
+- Settings: "Export store" and "Import store" are now "Export firmware" and "Import
+  firmware" and carry only the firmware; file format unchanged.
+- Export files of earlier versions (firmware and backups) work in both imports, each
+  takes only its own part; a file of the other kind is refused and nothing is stored.
+- Logs: the kinds "Store export" and "Store import" are "Firmware export" and "Firmware
+  import"; while an import stores its files, actions say "Import in progress".
+- While the last check found another Shelly at the address, settings, Restart, Wi-Fi
+  signal, Reload device info, backups and the device password are unavailable.
+- An install refused with "Not committed" (code -109, e.g. right after a downgrade) says
+  the Shelly must restart first; the Install dialog offers Restart & install at once.
+- Errors of the Shelly update server and storage errors (e.g. a full disk) show as
+  "Shelly update server: …" instead of "not reachable" or "asleep".
+- Download server: a firmware file is served only while its device installs it (also
+  while a two-step update waits); a provided update (Ready) is no longer served.
+- A scheduled installation lapses when the certificate of the Shelly needs your review;
+  "Install now" is refused then as well.
+- A check that finds another Shelly at the address keeps the scheduled installation; it
+  runs if a later check reaches the device in time, else it lapses at its time.
+- Backup runs: each device has 10 minutes; an app backup reads at most 50 scripts
+  (256 KB each, 2 MB in all), 200 schedules and 200 webhooks.
+- Requests that are not valid HTTP (port 8098 or the app page) log one warning per
+  address and 10 minutes instead of an error with traceback each time.
+
+Fixed
+- Devices: a single check of a device that vanished before it started (e.g. a channel
+  row) no longer stays "running" and blocks "Check all" until the app restarts.
+- Installations over the device WebSocket no longer hang: connecting, the answer to the
+  update command and every wait for an update event have a time limit.
+- Damaged files in `/data` (state, activity log, passwords, keys, settings, caches,
+  backup list) no longer stop the app or the page; the state falls back to `state.bak`.
+- Changelog pages with a version of thousands of digits or very deeply nested lists no
+  longer stop or hold up a check; they are read as UTF-8 with a limit of 2 minutes.
+- Retention never removes the backup that was just stored.
+- Import of backups: a damaged deflate stream gives a clear error, two files with the
+  same backup ID count as damaged and a backup nested too deeply is skipped.
+
+Security
+- Check, Reload device info, restore and its preview, the password dialog and backups
+  refuse a Shelly at the address with another MAC or generation; no password is sent.
+- The MAC address of Home Assistant's device registry is compared first, so a wrong or
+  missing stored MAC no longer lets another Shelly take over the entry.
+- An installation counts as confirmed only when the target version comes from the same
+  MAC address and generation.
+- A removed device whose old address is answered by another Shelly counts as not
+  reachable; its stored password is not used.
+- Stored device addresses other than `http(s)://<private IP>` are dropped at the start;
+  a stored download base URL must pass the full save rule, else installs stay disabled.
+- Device backups are always requested encrypted; one with an unencrypted entry besides
+  its manifest is discarded and never stored, offered or restored.
+- A device backup is restored only when the manifest of its archive names the model and
+  app of the device and the file holds the backup its list entry names.
+- Keys of device backups never reach the log or the state file and are not cached in the
+  browser; stored keys and default-configuration passwords are sealed.
+- Import refuses ZIP64 archives, also behind a long comment; a device backup download
+  takes at most 2048 requests.
+- Names, model, MAC, OTA error texts and backup labels lose line breaks and bidi control
+  characters before they reach the app log and the activity log.
+- Closed dialogs keep no one-time passwords, keys or typed passwords in the page; a HEAD
+  request no longer uses up a one-time export or download token.
+- Download server: idle connections close after 30 s.
+- The Wi-Fi signal of the installation dialog is read with a POST carrying the CSRF
+  token.
+
 ## 3.14.2
 
 Released 2026-12-02. Channels of multi-channel Shellys no longer show up as devices with

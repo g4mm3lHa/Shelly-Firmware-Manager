@@ -17,6 +17,7 @@ from credentials import GEN2_FIXED_USER, MAX_GEN1_PASSWORD, max_password, valida
 from manager_core import (
     ACTIVITY_RELOADING,
     BATTERY_FROM_DEVICE,
+    BLOCK_OTHER_SHELLY,
     BLOCKER_TEXTS,
     CERT_TRUSTING,
     CERTIFICATE_ERRORS,
@@ -26,17 +27,20 @@ from manager_core import (
     STATUS_READY,
     STATUS_UNCLEAR,
     Device,
+    refuse_other,
     severity_of,
     unexpected_text,
 )
 from manager_transfer import Transfers
 from shelly import (
+    ANOTHER_SHELLY,
     AUTO,
     UNSUPPORTED,
     AuthBlockedError,
     AuthError,
     DeviceAuth,
     HttpsRequiredError,
+    OtherDeviceError,
     ShellyError,
     clip,
     error_text,
@@ -76,9 +80,12 @@ class DeviceSettings(Transfers):
     # ---------------------------------------------------------------------------------- Reading the device
 
     @staticmethod
-    def _apply_info(dev: Device, info: dict[str, Any]) -> None:
+    def _apply_info(dev: Device, info: dict[str, Any], mac: str | None = None) -> None:
         """Take over the identity read from the device; a changed version (e.g.
-        update via the Shelly app) sets last_update."""
+        update via the Shelly app) sets last_update. Another Shelly (another MAC address
+        than mac, else the stored one, or another generation, see refuse_other) raises
+        OtherDeviceError and changes nothing."""
+        refuse_other(dev, info.get("gen"), info.get("mac"), mac)
         if dev.get("version") and dev["version"] != info["version"]:
             dev["last_update"] = int(time.time())
         dev.update(**info)
@@ -121,12 +128,19 @@ class DeviceSettings(Transfers):
         dev["settings_at"] = int(time.time())
         return True
 
-    def _settings_device(self, device_id: str) -> Device:
+    def _settings_device(self, device_id: str, local: bool = False) -> Device:
         """Device whose settings may be read/changed now (edit_blocker: reachable; not
         installing, checked – in a full check also while it waits for the Shelly update
-        server or downloads its firmware –, reloading, restoring or restarting). Raises
-        ShellyError with the text of the reason otherwise."""
+        server or downloads its firmware –, reloading, restoring or restarting; its last check
+        found no other Shelly at its address). Raises ShellyError with the text of the reason
+        otherwise – OtherDeviceError (ANOTHER_SHELLY) for another Shelly, like the check.
+        local: nothing is sent to the device (forgetting the stored password), so another
+        Shelly at its address does not block it."""
         blocker = self.edit_blocker(device_id)
+        if blocker == BLOCK_OTHER_SHELLY and local:
+            return self.devices[device_id]
+        if blocker == BLOCK_OTHER_SHELLY:
+            raise OtherDeviceError(ANOTHER_SHELLY)
         if blocker:
             raise ShellyError(BLOCKER_TEXTS[blocker])
         return self.devices[device_id]
@@ -149,11 +163,15 @@ class DeviceSettings(Transfers):
         opens (/shelly, no authentication): {"protected": True | False | None (not
         reported), "password_set"}, for Gen1 also "username" (the stored user name, else
         "admin"; not secret). The value replaces the one of the last check (the lock
-        icon shows it too). A Gen2+ answer of another Shelly at the address is refused."""
+        icon shows it too). An answer of another Shelly at the address is refused
+        (ANOTHER_SHELLY): another MAC address (than the one of the device registry noted at
+        the last check, else the stored one) or generation (refuse_other), or a Gen2+ ID of
+        another device."""
         dev = self._settings_device(device_id)
         state = await shelly.protection_status(self.session, dev["origin"])
+        refuse_other(dev, state.gen, state.mac)
         if (dev.get("gen") or 1) >= 2 and not state.same_device(dev.get("shelly_id"), dev.get("mac")):
-            raise ShellyError("Another Shelly answers at this address – check the device again")
+            raise ShellyError(ANOTHER_SHELLY)
         self._pin_accepted(dev)
         dev["auth_enabled"] = state.enabled
         self.save()
@@ -172,19 +190,26 @@ class DeviceSettings(Transfers):
         update information and its check time stay; only info_refreshed is set.
         If the installed version reached the known offer, the device is shown as
         up to date (derived locally, the offer is not re-checked). Returns
-        {"warning": text or None}; raises ShellyError if the device is unavailable."""
+        {"warning": text or None}; raises ShellyError if the device is unavailable.
+        Another Shelly at the address (another MAC address than the one of the device
+        registry noted at the last check, else the stored one, or another generation, see
+        refuse_other) raises OtherDeviceError before any credentials are sent; the entry
+        stays as it is."""
         if self.checking:
             raise ShellyError("Check in progress – please try again afterwards")
         dev = self._settings_device(device_id)
         self.reloading.add(device_id)
+
+        def identified(gen: int, sid: str | None, mac: str) -> None:
+            """Compare the /shelly answer with the known device, then take its identity over."""
+            refuse_other(dev, gen, mac)
+            dev.update(gen=gen, shelly_id=sid)
+            if mac:
+                dev["mac"] = mac
+
         self.activity[device_id] = ACTIVITY_RELOADING
         try:
-            info = await shelly.device_info(
-                self.session,
-                dev["origin"],
-                self._auth_for(device_id),
-                lambda gen, sid: dev.update(gen=gen, shelly_id=sid),
-            )
+            info = await shelly.device_info(self.session, dev["origin"], self._auth_for(device_id), identified)
             self._pin_accepted(dev)
             self._apply_info(dev, info)
             ok = await self._read_settings(device_id, dev, extended=True)
@@ -328,11 +353,11 @@ class DeviceSettings(Transfers):
         if err is no such refusal or keeps its text. Only a change of the access point form
         alone is read this way: with other settings in the same request (possible through the
         API only) the refusal may belong to another call, so it keeps its text. Only the
-        device's own refusal (a plain ShellyError of the RPC answer) is rewritten; a password,
+        device's own refusal (shelly.DeviceError of the RPC answer, or a plain ShellyError) is rewritten; a password,
         sign-in or HTTPS error keeps its kind and text. dev is not read again after a failed
         write, so its ap_config is the state read just before the dialog opened: open False
         means the access point had a password."""
-        if set(clean) != {"ap_config"} or type(err) is not ShellyError:
+        if set(clean) != {"ap_config"} or type(err) not in (ShellyError, shelly.DeviceError):
             return ""
         text = str(err)
         readable = shelly.ap_refusal(
@@ -503,7 +528,7 @@ class DeviceSettings(Transfers):
             raise ValueError("Confirm that the new password is stored securely")
         if not isinstance(keep, bool) or (not keep and mode not in ("enable", "change")):
             raise ValueError("Invalid storage choice")
-        dev = self._settings_device(device_id)
+        dev = self._settings_device(device_id, local=mode == "forget")
         name = dev.get("name")
         if username is not None:
             validate_username(username)
@@ -681,8 +706,14 @@ class DeviceSettings(Transfers):
         password under that realm, "store" tests it once more under the device ID. A
         stored HA1 answers only a challenge of its own realm (DeviceAuth), so at most
         one of both tests signs a request. Nothing is changed on the device by
-        "store"."""
+        "store".
+
+        Another Shelly at the address (another MAC address than the one of the device
+        registry noted at the last check, else the stored one, or another generation, see
+        refuse_other) is refused first (OtherDeviceError): no
+        password, stored or typed, is sent to it and nothing is stored."""
         state = await shelly.protection_status(self.session, origin)
+        refuse_other(dev, state.gen, state.mac)
         self._pin_accepted(dev)
         protected = state.enabled
         dev["auth_enabled"] = protected

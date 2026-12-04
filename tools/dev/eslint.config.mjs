@@ -22,7 +22,7 @@ const RECOMMENDED = [
 // Browser globals the UI uses (an unknown name is a no-undef error: add it here on purpose)
 const BROWSER = [
   "Blob", "Element", "Event", "File", "HTMLElement", "Intl", "MutationObserver", "NodeFilter", "Response", "URL", "addEventListener",
-  "clearTimeout", "document", "encodeURIComponent", "fetch", "getComputedStyle", "history", "innerHeight", "innerWidth",
+  "clearTimeout", "crypto", "document", "encodeURIComponent", "fetch", "getComputedStyle", "history", "innerHeight", "innerWidth",
   "localStorage", "location", "matchMedia", "navigator", "parent", "screen", "setTimeout", "window",
 ];
 // HTML as text and code from text are never used: the DOM is built with el/box/textContent

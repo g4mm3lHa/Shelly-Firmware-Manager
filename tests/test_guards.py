@@ -11,6 +11,7 @@ import io
 import ipaddress
 import json
 import socket
+import struct
 import zipfile
 from pathlib import Path
 
@@ -301,9 +302,30 @@ def test_version_order():
     assert parse("1.4.4") < parse("1.5.0") < parse("1.10.0") < parse("2.0.0")
     assert parse("1.5.0-alpha1") < parse("1.5.0-beta1") < parse("1.5.0-beta2") < parse("1.5.0-rc1") < parse("1.5.0")
     assert parse("20230913-112003/v1.14.0-gcb84623") == parse("1.14.0")
-    for text in ("", None, "latest", "1.4"):
-        with pytest.raises(ShellyError):
+    for text in ("", None, "latest", "1.4", "1" * 5000 + ".0.0", "1.0.0-beta" + "9" * 5000):
+        with pytest.raises(ShellyError):  # also a number too long to convert (never a ValueError)
             parse(text)
+
+
+@pytest.mark.parametrize(("origin", "kept"), [
+    ("http://192.168.1.10", True),
+    ("http://192.168.1.10:8080", True),
+    ("https://192.168.1.10:443", True),
+    ("http://[fd00::10]:80", True),
+    ("https://192.168.1.10:8443", False),     # HTTPS only at port 443
+    ("http://8.8.8.8", False),                # outside the private networks
+    ("http://127.0.0.1", False),
+    ("http://shelly.local", False),           # a host name, not an address
+    ("http://user:pw@192.168.1.10", False),
+    ("http://192.168.1.10/path", False),
+    ("http://192.168.1.10?x=1", False),
+    ("ftp://192.168.1.10", False),
+    ("http://192.168.1.10:99999", False),
+    (None, False),
+])
+def test_lan_origin(origin, kept):
+    """Origins read from the state file: only http(s)://<IP inside LAN_NETWORKS> is kept."""
+    assert shelly_net.lan_origin(origin) is kept
 
 
 # ---------------------------------------------------------------- Strict patterns
@@ -399,6 +421,37 @@ def test_zip_directory_limit(tmp_path, monkeypatch):
         path.write_bytes(content)
         with pytest.raises(TransferError, match="no ZIP"):
             store_transfer.check_directory(path)
+
+
+def zip64_with_comment(comment: int) -> bytes:
+    """A ZIP64 archive (locator before the end record) whose end record carries a
+    comment of the given length, built from a normal one-entry ZIP."""
+    data = zip_bytes()
+    end = data.rfind(store_transfer.ZIP_END)
+    record = bytearray(data[end : end + store_transfer.ZIP_END_SIZE])
+    struct.pack_into("<H", record, 20, comment)
+    locator = store_transfer.ZIP64_LOCATOR + bytes(16)
+    return data[:end] + locator + bytes(record) + b"c" * comment
+
+
+def test_zip64_is_refused_behind_a_long_comment(tmp_path):
+    """A long archive comment does not hide the ZIP64 locator, and ZIP64 markers in
+    the end record are refused as well."""
+    path = tmp_path / "a.zip"
+    for comment in (65516, 65534, 65535):
+        path.write_bytes(zip64_with_comment(comment))
+        with pytest.raises(TransferError, match="ZIP64"):
+            store_transfer.check_directory(path)
+    data = zip_bytes()
+    end = data.rfind(store_transfer.ZIP_END)
+    for offset, fmt, value in ((10, "<H", 0xFFFF), (8, "<H", 0xFFFF), (12, "<L", 0xFFFFFFFF), (16, "<L", 0xFFFFFFFF)):
+        changed = bytearray(data)
+        struct.pack_into(fmt, changed, end + offset, value)
+        path.write_bytes(bytes(changed))
+        with pytest.raises(TransferError, match="ZIP64"):
+            store_transfer.check_directory(path)
+    path.write_bytes(data[:end] + data[end : end + 20] + struct.pack("<H", 65535) + b"c" * 65535)
+    store_transfer.check_directory(path)
 
 
 async def test_device_address_problems_have_a_reason(monkeypatch):

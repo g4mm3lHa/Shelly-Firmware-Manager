@@ -49,6 +49,8 @@ Six base colours (Settings → Display), each in the light and the dark theme of
 - Schedules restart Shellys or switch their cloud or Bluetooth at fixed times.
 - Backups of the device settings (scripts, schedules and webhooks included): by hand,
   before every installation and on a schedule; compare and restore part by part.
+  Shellys with firmware 2.2.0 or newer also make complete device backups and keep a
+  default configuration for a factory reset.
 - English, German, Dutch, French, Italian, Spanish, Polish, Portuguese (machine translated).
 
 ## Requirements

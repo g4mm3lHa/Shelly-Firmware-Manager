@@ -36,7 +36,6 @@ from manager_core import (
     BLOCKER_TEXTS,
     CERTIFICATE_ERRORS,
     DOWNLOAD_BASE_MESSAGES,
-    PENDING,
     STATUS_ASLEEP,
     STATUS_AVAILABLE,
     STATUS_CURRENT,
@@ -45,13 +44,14 @@ from manager_core import (
     STATUS_READY,
     STATUS_UNCLEAR,
     Device,
+    answers_other,
     holds_file,
     markdown_text,
     needs_review,
     section_of,
     unexpected_text,
 )
-from shelly import AuthError, DeviceAuth, ShellyError, error_text
+from shelly import ANOTHER_SHELLY, AuthError, DeviceAuth, ShellyError, error_text
 
 log = logging.getLogger("sfm.manager")
 
@@ -116,6 +116,14 @@ LINK_TIMEOUT_S = 5
 SIGNIN_REFUSED_COMPARISON = (
     "The Shelly refused or blocked the sign-in during the installation – settings not read again"
 )
+# Refusal of the update command with this code ("Failed precondition") and a message that
+# names the commit ("Not committed"): the Shelly has not yet committed its running firmware
+# (e.g. right after a downgrade) and does so at its next restart. An installation then fails
+# with RESTART_BEFORE_UPDATE; the installation dialog offers "Restart & install" (the retry
+# of a failed installation, pre-ticked). Another message of this code, and any refusal of a
+# downgrade (no such option), keep the device's own answer.
+UPDATE_NOT_COMMITTED = -109
+RESTART_BEFORE_UPDATE = "The Shelly must restart before the next update – use Restart & install"
 WEAK_RSSI = -80  # dBm and lower: weak signal (as the check list of the installation dialog)
 
 # Steps of an installation as the status pill shows them (install_step_view), in their
@@ -256,10 +264,12 @@ class Installs(Checks):
         downgrade (Gen2+ only): install the stored older version with this
         SHA-256 instead of the provided update. The confirmation flags are checked by
         the web UI; the same install path (pre-check, download server, OTA events,
-        verification of the exact target version) is used."""
+        verification of the exact target version) is used. A certificate that needs the
+        user's review (needs_review) starts nothing, as for "Install now"."""
         if (
             self.checking
             or self.download_base_issue
+            or needs_review(self.devices.get(device_id) or {})
             or device_id in self.installing
             or device_id in self.reloading
             or device_id in self.restoring
@@ -527,9 +537,11 @@ class Installs(Checks):
         """Step "precheck": pre-check (_verify_unchanged) and update command, tolerant of
         a weak Wi-Fi. While the Shelly does not answer (time-out, connection error) both
         are tried again, up to PRECHECK_ATTEMPTS attempts within PRECHECK_WINDOW_S; a
-        refusal of the device is raised at once. The command is sent again only if it
-        surely never left (no connection); without an answer to a sent command the
-        installation waits for the device as usual (never a second command).
+        refusal of the device is raised at once (for an installation, the refusal
+        UPDATE_NOT_COMMITTED that names the commit as RESTART_BEFORE_UPDATE). The command
+        is sent again only if it surely never left (no connection); without an answer to
+        a sent command the installation waits for the device as usual (never a second
+        command).
 
         After the first answer the Wi-Fi signal is read (longer download tolerance when
         it is weak). After an answer that followed unanswered attempts, the running time
@@ -556,9 +568,15 @@ class Installs(Checks):
                 if missed or not linked:
                     await self._after_answer(device_id, dev, last_alive if missed else None)
                 last_alive, missed, linked = answered, False, True
-                reader = await self._update_over_websocket(dev, url, auth, ota) if dev["gen"] >= 2 else None
-                if reader is None:
-                    await self._update_over_http(dev, url, auth)
+                try:
+                    reader = await self._update_over_websocket(dev, url, auth, ota) if dev["gen"] >= 2 else None
+                    if reader is None:
+                        await self._update_over_http(dev, url, auth)
+                except shelly.DeviceError as err:
+                    if not self._not_committed(dev, err):
+                        raise
+                    log.info("%s: update command refused until the Shelly restarts (%s)", dev["name"], err)
+                    raise ShellyError(RESTART_BEFORE_UPDATE) from None
                 return reader
             except (TimeoutError, aiohttp.ClientError, OSError) as err:
                 # No answer, or the command never left: try again while the window lasts
@@ -574,6 +592,12 @@ class Installs(Checks):
                         f"{f' Wi-Fi signal: {weak} dBm (weak).' if weak is not None else ''}"
                     ) from None
                 await asyncio.sleep(PRECHECK_PAUSE_S)
+
+    @staticmethod
+    def _not_committed(dev: Device, err: shelly.DeviceError) -> bool:
+        """The update command of an installation (not a downgrade) was refused until the
+        Shelly restarts: code UPDATE_NOT_COMMITTED with a message that names the commit."""
+        return not dev.get("downgrade") and err.code == UPDATE_NOT_COMMITTED and "commit" in err.detail.lower()
 
     async def _after_answer(self, device_id: str, dev: Device, last_alive: float | None) -> None:
         """The device answered the pre-check: read its running time and Wi-Fi signal
@@ -817,7 +841,7 @@ class Installs(Checks):
             if info is None:
                 restarted = True
             elif shelly.parse_version(info["version"]) == target:
-                return await self._confirm(device_id, dev, info), None  # restarted between two queries
+                return await self._confirm(device_id, dev, info)  # restarted between two queries
             else:
                 await self._wait_ota(ota, OTA_POLL_S, "closed")
                 restarted = ota["closed"].is_set()
@@ -837,7 +861,7 @@ class Installs(Checks):
                 continue
             reported = shelly.parse_version(info["version"])
             if reported == target:
-                return await self._confirm(device_id, dev, info), None
+                return await self._confirm(device_id, dev, info)
             if reported == old:
                 if await self._two_step_expected(device_id, dev, info["version"]):
                     return await self._await_second_pass(device_id, dev, ota, info["version"])
@@ -987,7 +1011,7 @@ class Installs(Checks):
             reported = shelly.parse_version(info["version"])
             if reported == target:
                 log.info("%s: installed in two steps", dev["name"])
-                return await self._confirm(device_id, dev, info), None
+                return await self._confirm(device_id, dev, info)
             if reported != old:
                 return failed(ShellyError(
                     f"After the restart the Shelly reports {info['version']} instead of {dev['pending_version']}"
@@ -1055,8 +1079,13 @@ class Installs(Checks):
         if ota["failed"].is_set():
             raise shelly.OtaError(self._ota_error_text(ota["dev"], ota["error"]))
 
-    async def _confirm(self, device_id: str, dev: Device, info: dict[str, Any]) -> bool:
-        """The device reports the target version: installed."""
+    async def _confirm(self, device_id: str, dev: Device, info: dict[str, Any]) -> tuple[bool, str | None]:
+        """The device reports the target version: installed, (True, None) – only if it is the
+        device of the installation (its MAC address and generation, see answers_other);
+        another Shelly at the address leaves the result unconfirmed (ANOTHER_SHELLY as the
+        diagnosis) and the entry as it is."""
+        if answers_other(dev, info.get("gen"), info.get("mac")):
+            return self._unconfirmed(dev, ANOTHER_SHELLY)
         dev.update(
             info,
             status=STATUS_CURRENT,
@@ -1069,7 +1098,7 @@ class Installs(Checks):
         title = "Shelly downgraded" if dev.get("downgrade") else "Shelly updated"
         if device_id not in self.notify_muted:
             await self.notify(f"{title}: {dev['name']}", markdown_text(info["version"]), f"sfm_{device_id}")
-        return True
+        return True, None
 
     @staticmethod
     def _unconfirmed(dev: Device, diagnosis: str) -> tuple[bool, str | None]:
@@ -1111,7 +1140,7 @@ class Installs(Checks):
                 reported = shelly.parse_version(info["version"])
                 last_alive = time.monotonic()  # a valid answer: the device runs
                 if reported == target:
-                    return await self._confirm(device_id, dev, info), None
+                    return await self._confirm(device_id, dev, info)
                 # Neither old nor target: keep waiting (polling is unchanged), but the
                 # result can only be "unconfirmed" with this version as hint
                 unexpected = info["version"] if reported != old else None
@@ -1240,11 +1269,13 @@ class Installs(Checks):
     # ----------------------------------------------------------------------------- Download server support
 
     def may_download(self, name: str, client_ip: str) -> bool:
-        """May client_ip download the file name? Only provided files, optionally only to Shellys.
-        Rejected attempts on provided files are recorded for the installation diagnosis;
-        served downloads are counted by record_download (GET only)."""
-        # Only while an update is provided or being installed (not for a failed one)
-        owners = [d for d in self.devices.values() if d.get("status") in PENDING and d.get("file") == name]
+        """May client_ip download the file name? Only the file of a running installation
+        (the device is in installing: from its start to its result, also while a two-step
+        update waits for its second pass), optionally only to the installing Shellys. A
+        provided update that is not being installed is never served. Rejected attempts on
+        such files are recorded for the installation diagnosis; served downloads are counted
+        by record_download (GET only). The connection test has its own address (test_fetched)."""
+        owners = [d for i, d in self.devices.items() if i in self.installing and d.get("file") == name]
         if not owners:
             return False  # unknown file: record nothing
         allowed = not self.restrict_downloads or any(

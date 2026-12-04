@@ -6,12 +6,15 @@ import asyncio
 import json
 import re
 
+import aiohttp
 import data_paths
+import manager_core
 import manager_devices
 import pytest
 import shelly
 import shelly_cloud
 from conftest import A, B, C
+from helpers import OtherShelly
 from shelly import ShellyError
 
 
@@ -56,6 +59,59 @@ async def test_settings_refused_while_full_check_waits_for_the_server(mgr, net, 
     server.set()
     await task
     mgr._settings_device(B)  # allowed again
+
+
+@pytest.mark.parametrize("gen", [1, 2], ids=["gen1-basic", "gen2-digest"])
+async def test_nothing_goes_to_another_shelly_found_by_the_last_check(mgr, net, gen):
+    """The last check of a device found another Shelly at its address: reading and changing
+    the settings, Restart and the Wi-Fi signal are refused with that text (edit_blocker
+    other_shelly) before any request – over the real transport nothing reaches the other
+    Shelly, which asks for the stored password (Gen1 Basic, Gen2+ Digest in the realm of the
+    stored password). Without the blocker the same Restart would carry the password."""
+    await mgr.scan()
+    dev = mgr.devices[A]
+    dev["gen"] = gen
+    realm = "shelly-A" if gen >= 2 else None
+    mgr.credentials.store(A, mgr.credentials.candidate(gen, realm, "secret-pw"))
+    net.other_device[A] = {"mac": "FFFFFFFFFFFF", "gen": gen}
+    await mgr.check_device(A)
+    assert dev["message"] == shelly.ANOTHER_SHELLY and mgr.edit_blocker(A) == manager_core.BLOCK_OTHER_SHELLY
+    info = {"gen": gen, "id": realm, "mac": "FFFFFFFFFFFF", "type": "SHSW-1", "auth": True}
+    async with aiohttp.ClientSession() as session, OtherShelly(info, realm) as other:
+        mgr.session = session
+        dev["origin"] = other.origin
+        for action in (
+            lambda: mgr.refresh_settings(A),
+            lambda: mgr.change_settings(A, {"eco": True}, "u"),
+            lambda: mgr.restart_device(A),
+            lambda: mgr.wifi_signal(A),
+        ):
+            with pytest.raises(ShellyError, match=shelly.ANOTHER_SHELLY):
+                await action()
+        assert other.requests == []
+        dev["status"], dev["message"] = manager_core.STATUS_READY, None  # as after a check that found the device
+        with pytest.raises(shelly.AuthError):
+            await mgr.restart_device(A)
+    assert len(other.signed) == 1 and other.signed[0][2].startswith("Basic " if gen == 1 else "Digest ")
+
+
+async def test_stored_password_can_be_forgotten_while_another_shelly_answers(mgr, net):
+    """The last check found another Shelly at the address: the password dialog offers only
+    "forget" (the protection read is refused), and forgetting the stored password stays
+    possible – it sends nothing – while every action that reaches the device is refused."""
+    await mgr.scan()
+    mgr.credentials.store(A, mgr.credentials.candidate(2, "shelly-A", "secret-pw"))
+    net.other_device[A] = {"mac": "FFFFFFFFFFFF", "gen": 2}
+    await mgr.check_device(A)
+    assert mgr.edit_blocker(A) == manager_core.BLOCK_OTHER_SHELLY
+    with pytest.raises(ShellyError, match=shelly.ANOTHER_SHELLY):
+        await mgr.read_protection(A)
+    with pytest.raises(ShellyError, match=shelly.ANOTHER_SHELLY):
+        await mgr.set_device_password(A, "remove", confirm=True)
+    assert mgr.credentials.has_device_password(A)
+    await mgr.set_device_password(A, "forget", confirm=True, user="u")
+    assert not mgr.credentials.has_device_password(A)
+    assert mgr.events.entries[-1]["action"] == "forgotten"
 
 
 @pytest.fixture
@@ -407,15 +463,16 @@ def fake_set_auth(box, realm, new_auth):
 @pytest.fixture
 async def device(mgr, net, monkeypatch):
     """Checked Gen2 device A with a fake protection state on the device: device_id is the
-    ID its /shelly answer reports, auth_domain the realm its password is bound to (None
-    while unprotected), realms the realms Shelly.SetAuth received."""
+    ID its /shelly answer reports, mac its MAC address, auth_domain the realm its password
+    is bound to (None while unprotected), gen the generation it reports (None: not
+    reported), realms the realms Shelly.SetAuth received."""
     await mgr.scan()
     box = {"protected": False, "ha1": None, "fail_write": None, "apply": True, "writes": 0,
-           "device_id": mgr.devices[A]["shelly_id"], "auth_domain": None, "realms": []}
+           "device_id": mgr.devices[A]["shelly_id"], "mac": mgr.devices[A]["mac"], "auth_domain": None, "realms": []}
 
     async def status(_session, _origin):
         domain = box["auth_domain"] if box["protected"] else None
-        return shelly.Protection(box["protected"], box["device_id"], domain)
+        return shelly.Protection(box["protected"], box["device_id"], domain, gen=box.get("gen"), mac=box["mac"])
 
     async def protect(_session, gen, _origin, realm, new_auth, auth=None):
         box["writes"] += 1
@@ -645,18 +702,80 @@ async def test_store_falls_back_to_device_id(mgr, device):
 
 
 async def test_live_id_of_another_device_is_kept_out(mgr, device):
-    """A live ID with another MAC suffix (another Shelly at the address) never replaces
-    the known ID: Shelly.SetAuth gets the known one and "store" tests against it."""
-    sid = mgr.devices[A]["shelly_id"]
+    """Another Shelly at the address (its /shelly answer reports another MAC address) is
+    refused before anything is sent: no Shelly.SetAuth, no signed test of the password,
+    nothing stored, the known ID, MAC address and generation kept, the refusal logged. A
+    live ID with another MAC suffix from the known MAC address still never replaces the
+    known ID: Shelly.SetAuth gets the known one."""
+    sid, mac = mgr.devices[A]["shelly_id"], mgr.devices[A]["mac"]
     other = "shellyplus1-ffffffffffff"
-    device["device_id"] = other
+    device.update(device_id=other, mac="FFFFFFFFFFFF")
+    with pytest.raises(shelly.OtherDeviceError, match="^Another Shelly answers at this address$"):
+        await mgr.set_device_password(A, "enable", "pw-1", confirm=True, acknowledged=True)
+    assert device["writes"] == 0 and not mgr.credentials.has_device_password(A)
+    device.update(protected=True, auth_domain=other, ha1=shelly.gen2_ha1(other, "pw-1"), signed=0)
+    with pytest.raises(shelly.OtherDeviceError, match="^Another Shelly answers at this address$"):
+        await mgr.set_device_password(A, "store", "pw-1", confirm=True)
+    assert device["signed"] == 0 and not mgr.credentials.has_device_password(A)
+    assert (mgr.devices[A]["shelly_id"], mgr.devices[A]["mac"], mgr.devices[A]["gen"]) == (sid, mac, 2)
+    assert mgr.events.entries[-1]["error"] == "Another Shelly answers at this address"
+    device.update(mac=mac, protected=False, auth_domain=None)
     await mgr.set_device_password(A, "enable", "pw-1", confirm=True, acknowledged=True)
     assert device["realms"] == [sid] and mgr.devices[A]["shelly_id"] == sid
     assert mgr.credentials.entries[A]["realm"] == sid
-    device.update(auth_domain=other, ha1=shelly.gen2_ha1(other, "pw-1"), signed=0)
-    with pytest.raises(shelly.AuthError, match="^The Shelly rejected the password$"):
+
+
+async def test_password_dialog_refuses_another_generation(mgr, device, monkeypatch):
+    """A Gen1 answer with the known MAC address at the address of a Gen2 device is another
+    Shelly: the protection read and "store" and "enable" are refused before anything is sent
+    (no password test, no Shelly.SetAuth, no signed request or Basic header), nothing is
+    stored and the known generation, ID and MAC address stay."""
+    dev = mgr.devices[A]
+    before = (dev["gen"], dev["shelly_id"], dev["mac"])
+    tested = []
+
+    async def auth_works(_dev, auth):
+        tested.append(auth)
+        return True
+
+    monkeypatch.setattr(mgr, "_auth_works", auth_works)
+    device.update(gen=1, device_id=None)
+    with pytest.raises(shelly.OtherDeviceError, match="^Another Shelly answers at this address$"):
+        await mgr.read_protection(A)
+    device["protected"] = True
+    for mode in ("store", "enable"):
+        with pytest.raises(shelly.OtherDeviceError, match="^Another Shelly answers at this address$"):
+            await mgr.set_device_password(A, mode, "pw-1", confirm=True, acknowledged=True)
+    assert not tested and device["writes"] == 0 and device.get("signed", 0) == 0
+    assert not mgr.credentials.has_device_password(A)
+    assert (dev["gen"], dev["shelly_id"], dev["mac"]) == before
+
+
+async def test_password_dialog_compares_with_the_registry_mac(mgr, net, device, monkeypatch):
+    """The MAC address of the device registry noted by the check decides, not a stored one
+    that differs from it: with a wrong stored MAC address (the one of the Shelly that answers)
+    the check refuses, and so do the protection read and "store" – the typed password is
+    never tested against that Shelly and nothing is stored."""
+    dev = mgr.devices[A]
+    known = dev["mac"]
+    tested = []
+
+    async def auth_works(_dev, auth):
+        tested.append(auth)
+        return True
+
+    monkeypatch.setattr(mgr, "_auth_works", auth_works)
+    dev["mac"] = "FFFFFFFFFFFF"
+    net.other_device[A] = {"mac": "FFFFFFFFFFFF"}
+    await mgr.check_device(A)
+    assert dev["message"] == shelly.ANOTHER_SHELLY and dev["ha_mac"] == known
+    device.update(mac="FFFFFFFFFFFF", protected=True)
+    with pytest.raises(shelly.OtherDeviceError, match="^Another Shelly answers at this address$"):
+        await mgr.read_protection(A)
+    with pytest.raises(shelly.OtherDeviceError, match="^Another Shelly answers at this address$"):
         await mgr.set_device_password(A, "store", "pw-1", confirm=True)
-    assert mgr.devices[A]["shelly_id"] == sid and device["signed"] == 0
+    assert not tested and device.get("signed", 0) == 0 and not mgr.credentials.has_device_password(A)
+    assert "ha_mac" not in next(d for d in mgr.public_state()["devices"] if d["id"] == A)
 
 
 @pytest.mark.parametrize("domain", [
@@ -702,14 +821,15 @@ async def several(mgr, net, monkeypatch):
     await mgr.scan()
     boxes = {
         f"http://{d[1]}": {"protected": False, "ha1": None, "fail": None, "auth_domain": None,
-                           "device_id": mgr.devices[i]["shelly_id"]}
+                           "device_id": mgr.devices[i]["shelly_id"], "mac": mgr.devices[i]["mac"]}
         for i, d in net.devices.items()
     }
     running = {"now": 0, "max": 0}
 
     async def status(_session, origin):
         box = boxes[origin]
-        return shelly.Protection(box["protected"], box["device_id"], box["auth_domain"] if box["protected"] else None)
+        domain = box["auth_domain"] if box["protected"] else None
+        return shelly.Protection(box["protected"], box["device_id"], domain, mac=box["mac"])
 
     async def protect(_session, gen, origin, realm, new_auth, auth=None):
         running["now"] += 1
@@ -1208,8 +1328,10 @@ async def test_access_point_open_refused_after_a_password(client, mgr, net, monk
     readable text is raised, logged in full and answered with 409; a refused password form
     gets the -103 text; sign-in errors, other refusals and a form sent together with other
     settings keep their kind and text; nothing is read back after a refusal."""
-    await mgr.scan()
-    refusal: list[Exception] = [ShellyError("Device reports: Invalid argument (code -103)")]
+    await mgr.scan()  # the device's refusal comes as shelly.DeviceError (see shelly._rpc)
+    refusal: list[Exception] = [
+        shelly.DeviceError("Device reports: Invalid argument (code -103)", -103, "Invalid argument")
+    ]
     reads = []
 
     async def write(*_args, **_kwargs):
@@ -1231,33 +1353,33 @@ async def test_access_point_open_refused_after_a_password(client, mgr, net, monk
     assert entry["error"] == AP_OPEN_REFUSED.format("Invalid argument (code -103)")
     # A long device message stays in the log entry in full
     long_answer = "x" * 160 + " (code -109)"
-    refusal[0] = ShellyError(f"Device reports: {long_answer}")
+    refusal[0] = shelly.DeviceError(f"Device reports: {long_answer}", -109, "x" * 160)
     with pytest.raises(ShellyError):
         await mgr.change_settings(A, open_form, "u")
     assert mgr.events.entries[-1]["error"] == AP_OPEN_REFUSED.format(long_answer)
     # Without a message the device answer is the bare code
-    refusal[0] = ShellyError("Device reports: code -103")
+    refusal[0] = shelly.DeviceError("Device reports: code -103", -103, "")
     with pytest.raises(ShellyError, match=re.escape(AP_OPEN_REFUSED.format("code -103"))):
         await mgr.change_settings(A, open_form, "u")
     # A refused password form: the -103 text
-    refusal[0] = ShellyError("Device reports: Invalid argument (code -103)")
+    refusal[0] = shelly.DeviceError("Device reports: Invalid argument (code -103)", -103, "Invalid argument")
     password_form = {"ap_config": {"enable": True, "security": "password", "password": "secret 12"}}
     with pytest.raises(ShellyError, match=re.escape(AP_INVALID.format("Invalid argument (code -103)"))):
         await mgr.change_settings(A, password_form, "u")
     # A sign-in error and another code of a password form pass unchanged
     for form, error in ((open_form, shelly.AuthError("The Shelly rejected the password")),
-                        (password_form, ShellyError("Device reports: x (code -113)"))):
+                        (password_form, shelly.DeviceError("Device reports: x (code -113)", -113, "x"))):
         refusal[0] = error
         with pytest.raises(ShellyError) as err:
             await mgr.change_settings(A, form, "u")
         assert err.value is error and mgr.events.entries[-1]["error"] == str(error)
     # With another setting in the same request the refusal may belong to that call: its text stays
-    refusal[0] = ShellyError("Device reports: Invalid argument (code -103)")
+    refusal[0] = shelly.DeviceError("Device reports: Invalid argument (code -103)", -103, "Invalid argument")
     with pytest.raises(ShellyError) as err:
         await mgr.change_settings(A, {"name": "Garden", **open_form}, "u")
     assert err.value is refusal[0] and mgr.events.entries[-1]["error"] == str(refusal[0])
     assert reads == []
     # The UI answer: 409 with the readable text
-    refusal[0] = ShellyError("Device reports: Invalid argument (code -103)")
+    refusal[0] = shelly.DeviceError("Device reports: Invalid argument (code -103)", -103, "Invalid argument")
     r = await client.post(f"/api/devices/{A}/settings", json=open_form, headers={"X-CSRF-Token": client.csrf})
     assert r.status == 409 and AP_OPEN_REFUSED.format("Invalid argument (code -103)") in await r.text()

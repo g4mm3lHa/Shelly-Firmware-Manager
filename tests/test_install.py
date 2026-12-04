@@ -11,6 +11,7 @@ import os
 import time
 from types import SimpleNamespace
 
+import aiohttp
 import data_paths
 import device_tls
 import download_server
@@ -112,19 +113,22 @@ async def test_old_version_after_download_keeps_waiting(run_install):
 
 
 REAL_CHANNEL = shelly.OtaChannel  # conftest replaces it with a fake per test
+REAL_TRIGGER = shelly.trigger_update  # the ota_install fixture replaces it
 
 
 class FakeShelly:
     """Local Gen2 RPC WebSocket at /rpc with optional Digest auth (official format)."""
 
-    def __init__(self, password=None, events=(), redirect=None, keep_open=False, blocked=None, ssl=None):
+    def __init__(self, password=None, events=(), redirect=None, keep_open=False, blocked=None, ssl=None, refusal=None):
         """redirect: target URL the device redirects the WebSocket request to (None: no
         redirect). keep_open: after the events the WebSocket stays open until release
         is set (a device still running; closing it stands for the restart). blocked(frame)
         -> bool answers the frame with error code 429 before the password check (the
         sign-in block of firmware 2.0+). ssl: TLS context of the server (origin
-        https://127.0.0.1:<port>, the channel uses wss)."""
+        https://127.0.0.1:<port>, the channel uses wss). refusal: error object the device
+        answers the update command with after the sign-in (None: accepted)."""
         self.password, self.events, self.redirect, self.blocked = password, list(events), redirect, blocked
+        self.refusal = refusal
         self.ssl, self.requests = ssl, 0
         self.keep_open, self.release = keep_open, asyncio.Event()
         self.realm = "shellyplus1-aabbcc"
@@ -157,6 +161,9 @@ class FakeShelly:
             if self.password and not (frame.get("auth") and self.valid(frame["auth"])):
                 await ws.send_json({"id": frame["id"], "src": self.realm, "dst": frame["src"],
                                     "error": {"code": 401, "message": json.dumps(self.challenge())}})
+                continue
+            if self.refusal is not None:
+                await ws.send_json({"id": frame["id"], "src": self.realm, "dst": frame["src"], "error": self.refusal})
                 continue
             await ws.send_json({"id": frame["id"], "src": self.realm, "dst": frame["src"], "result": None})
             for event in self.events:
@@ -312,6 +319,106 @@ def device_certificate(make_certificate):
     return make_certificate("shellyplus1-aabbcc")
 
 
+class FloodingShelly:
+    """Local WebSocket at /rpc that never answers a frame: it sends the given frames over
+    and over (binary data or text that is no JSON object) until the client leaves."""
+
+    def __init__(self, frames):
+        """frames: bytes are sent as binary frames, str as text frames."""
+        self.frames = frames
+
+    async def handler(self, request):
+        ws = web.WebSocketResponse()
+        await ws.prepare(request)
+        try:
+            while not ws.closed:
+                for frame in self.frames:
+                    await (ws.send_bytes(frame) if isinstance(frame, bytes) else ws.send_str(frame))
+                await asyncio.sleep(0.001)
+        except (ConnectionError, RuntimeError):
+            pass  # the client closed the connection
+        return ws
+
+    async def __aenter__(self):
+        app = web.Application()
+        app.router.add_get("/rpc", self.handler)
+        self.server = TestServer(app, host="127.0.0.1")
+        await self.server.start_server()
+        self.origin = str(self.server.make_url("")).rstrip("/")
+        return self
+
+    async def __aexit__(self, *_exc):
+        await self.server.close()
+
+
+def test_channel_limits_lie_above_the_install_deadlines():
+    """OTA WebSocket: opening takes at most as long as one device request; the wait for the
+    next frame of an open channel is longer than every deadline the installation applies
+    to a silent device, so it never ends a running installation."""
+    assert shelly.OTA_WS_OPEN_S == shelly.DEVICE_TIMEOUT.total
+    assert shelly.OTA_WS_IDLE_S > max(
+        manager_installs.OTA_STALL_WEAK_S,
+        manager_installs.INSTALL_NO_DOWNLOAD_S,
+        manager_installs.OTA_RESTART_WAIT_S + manager_installs.OTA_BOOT_WAIT_S,
+        manager_installs.TWO_STEP_START_S,
+    )
+
+
+async def test_channel_open_ends_when_the_upgrade_is_never_answered(monkeypatch):
+    """OTA WebSocket: a device that accepts the connection but never answers the upgrade
+    request ends the opening with TimeoutError after OTA_WS_OPEN_S (the caller then sends
+    the update command over HTTP)."""
+    monkeypatch.setattr(shelly, "OTA_WS_OPEN_S", 0.2)
+    held = []
+
+    async def silent(reader, writer):
+        held.append(writer)
+        await reader.read(65536)  # the upgrade request; no answer follows
+
+    server = await asyncio.start_server(silent, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    try:
+        started = time.monotonic()
+        with pytest.raises(TimeoutError):
+            async with REAL_CHANNEL(f"http://127.0.0.1:{port}"):
+                pass
+        assert time.monotonic() - started < 2
+    finally:
+        for writer in held:
+            writer.close()
+        server.close()
+        await server.wait_closed()
+
+
+@pytest.mark.parametrize("frames", [[b"\x00" * 512], ["not json", "[1, 2]", "{"]], ids=["binary", "no-object"])
+async def test_channel_flood_without_answer_ends_in_time(monkeypatch, frames):
+    """OTA WebSocket: a device that floods frames without a JSON object never answers the
+    update command: update() gives up after OTA_WS_ANSWER_S for the whole wait (None: the
+    update may run), and the event reader ends with TimeoutError after OTA_WS_IDLE_S."""
+    monkeypatch.setattr(shelly, "OTA_WS_ANSWER_S", 0.3)
+    monkeypatch.setattr(shelly, "OTA_WS_IDLE_S", 0.3)
+    async with FloodingShelly(frames) as dev, REAL_CHANNEL(dev.origin) as ch:
+        started = time.monotonic()
+        assert await ch.update("http://192.168.1.2:8098/x.zip") is None
+        with pytest.raises(TimeoutError):
+            await collect(ch)
+        assert time.monotonic() - started < 3
+
+
+@pytest.mark.parametrize("value", ["1e999", "-1e999", "NaN", "Infinity"])
+def test_progress_that_is_not_finite_is_no_percentage(value):
+    """OTA WebSocket: a progress_percent that is not a finite number (NaN, 1e999) gives an
+    event without a percentage instead of an error."""
+    frame = shelly.parse_json(
+        '{"method": "NotifyEvent", "params": {"events": [{"component": "sys", "event": "ota_progress", '
+        f'"progress_percent": {value}}}]}}}}'
+    )
+    assert shelly._ota_events(frame) == [{"event": "ota_progress", "msg": "", "progress": None}]
+    huge = {"method": "NotifyEvent", "params": {"events": [
+        {"component": "sys", "event": "ota_progress", "progress_percent": 10**400}]}}
+    assert shelly._ota_events(huge)[0]["progress"] == 100
+
+
 async def test_channel_over_wss_with_the_pin(device_certificate):
     """An https origin: the channel uses wss://<host>:<port>/rpc with the pinned
     self-signed certificate; update, Digest auth and OTA events work as over ws."""
@@ -427,6 +534,63 @@ async def test_ota_error_marks_install_failed(mgr, ota_install, monkeypatch):
         assert await mgr.install(A, "s", "u") is False
     assert dev["status"] == manager_core.STATUS_ERROR and "Bad url" in dev["message"]
     assert mgr.events.entries[-1]["event"] == "failed"
+
+
+NOT_COMMITTED = {"code": -109, "message": "Not committed"}  # refusal of the update command until a restart
+
+
+@pytest.mark.parametrize(("refusal", "text"), [
+    (NOT_COMMITTED, manager_installs.RESTART_BEFORE_UPDATE),
+    ({"code": -109, "message": "Failed precondition"}, "Device reports: Failed precondition (code -109)"),
+    ({"code": -103, "message": "Invalid argument"}, "Device reports: Invalid argument (code -103)"),
+])
+async def test_refused_update_command_over_the_websocket(mgr, ota_install, monkeypatch, refusal, text):
+    """The update command refused with code -109 ("Not committed", e.g. right after a
+    downgrade): a failed installation with its own text, kept for the retry (Restart &
+    install); another message of that code and another refusal keep the device's answer,
+    failed and kept for the retry like any refused installation. Nothing is sent over HTTP."""
+    async with FakeShelly(refusal=refusal) as fake:
+        monkeypatch.setattr(shelly, "OtaChannel", lambda _origin, *a: REAL_CHANNEL(fake.origin, *a))
+        dev = install_device(mgr)
+        dev["sha256"] = "s"
+        monkeypatch.setattr(mgr, "approval_matches", lambda *_a: True)
+        assert await mgr.install(A, "s", "u") is False
+    assert dev["status"] == manager_core.STATUS_ERROR and dev["message"] == text and dev["install_failed"] is True
+    assert mgr.events.entries[-1]["event"] == "failed" and mgr.events.entries[-1]["detail"] == text
+    assert len(fake.frames) == 1 and ota_install["http"] == 0
+
+
+async def test_not_committed_downgrade_keeps_the_device_answer(mgr, ota_install, monkeypatch):
+    """A downgrade refused with "Not committed" keeps the device's answer: the downgrade
+    dialog offers no Restart & install."""
+    async with FakeShelly(refusal=NOT_COMMITTED) as fake:
+        monkeypatch.setattr(shelly, "OtaChannel", lambda _origin, *a: REAL_CHANNEL(fake.origin, *a))
+        dev = install_device(mgr)
+        dev["downgrade"] = True
+        with pytest.raises(shelly.DeviceError) as err:
+            await mgr._install(A, dev, "s")
+    assert str(err.value) == "Device reports: Not committed (code -109)"
+    assert len(fake.frames) == 1 and ota_install["http"] == 0
+
+
+async def test_not_committed_over_http(mgr, ota_install, monkeypatch):
+    """The same refusal over HTTP (the device WebSocket is not usable), through the real
+    transport: the installation fails with the text that asks for Restart & install."""
+    async def rpc(_request):
+        return web.json_response({"id": 1, "error": NOT_COMMITTED})
+
+    app = web.Application()
+    app.router.add_post("/rpc", rpc)
+    monkeypatch.setattr(shelly, "trigger_update", REAL_TRIGGER)
+    async with TestServer(app, host="127.0.0.1") as server, aiohttp.ClientSession() as session:
+        origin = str(server.make_url("")).rstrip("/")
+        monkeypatch.setattr(shelly, "OtaChannel", lambda _origin, *a: REAL_CHANNEL(origin, *a))  # GET /rpc: no WebSocket
+        monkeypatch.setattr(mgr, "session", session)
+        dev = install_device(mgr)
+        dev["origin"] = origin
+        with pytest.raises(shelly.ShellyError) as err:
+            await mgr._install(A, dev, "s")
+    assert str(err.value) == manager_installs.RESTART_BEFORE_UPDATE
 
 
 async def test_progress_is_shown_and_success_confirmed(mgr, ota_install, monkeypatch):
@@ -1197,9 +1361,25 @@ async def test_no_websocket_falls_back_to_http(mgr, ota_install, monkeypatch):
     assert ota_install["http"] == 2
 
 
+async def test_target_version_from_another_shelly_is_unconfirmed(mgr):
+    """An installation succeeds only on the device itself: the target version reported with
+    another MAC address (or generation) leaves the result unconfirmed with the reason and the
+    entry as it is; the same MAC address confirms it."""
+    dev = install_device(mgr)
+    dev["mac"] = "AABBCC00000A"
+    for other in ({"mac": "FFFFFFFFFFFF", "gen": 2}, {"mac": "AABBCC00000A", "gen": 1}):
+        result = await mgr._confirm(A, dev, {**other, "version": "1.5.0", "build": "b-new"})
+        assert result == (False, shelly.ANOTHER_SHELLY)
+        assert dev["status"] == manager_core.STATUS_UNCLEAR and dev["version"] == "1.4.0"
+        assert (dev["mac"], dev["gen"], dev["file"]) == ("AABBCC00000A", 2, "x.zip")
+    result = await mgr._confirm(A, dev, {"mac": "AABBCC00000A", "gen": 2, "version": "1.5.0", "build": "b-new"})
+    assert result == (True, None) and dev["status"] == manager_core.STATUS_CURRENT and dev["version"] == "1.5.0"
+
+
 async def test_download_diagnosis_per_device(mgr):
     for key, ip in ((A, "192.168.1.10"), (B, "192.168.1.11")):
         mgr.devices[key] = {"status": manager_core.STATUS_READY, "file": "x.zip", "origin": f"http://{ip}"}
+    mgr.installing.update({A, B})
     assert mgr.may_download("x.zip", "192.168.1.10")
     mgr.record_download("x.zip", "192.168.1.10")
     assert mgr._downloaded(mgr.devices[A]) and not mgr._downloaded(mgr.devices[B])
@@ -1215,6 +1395,7 @@ async def test_only_get_counts_as_served(mgr, monkeypatch):
     data_paths.FW_DIR.mkdir(parents=True, exist_ok=True)
     (data_paths.FW_DIR / name).write_bytes(content)
     mgr.devices[A] = {"status": manager_core.STATUS_READY, "file": name, "origin": "http://127.0.0.1"}
+    mgr.installing.add(A)
     async with TestClient(TestServer(download_server.build_download_app(mgr))) as client:
         assert (await client.head(f"/{name}")).status == 200
         assert not mgr._downloaded(mgr.devices[A])
@@ -1223,11 +1404,29 @@ async def test_only_get_counts_as_served(mgr, monkeypatch):
     assert mgr.downloads[name]["served"] == {"127.0.0.1": 1}
 
 
+async def test_file_served_only_during_its_installation(mgr):
+    """Download server: a provided update is served only while its device is installing –
+    never while it is only provided (Ready), also not from the device's own address, and
+    no longer after the installation, whatever its status says; while a two-step update
+    waits for its second pass (the device stays in installing) the file stays served. By
+    default only to the installing Shelly's own address."""
+    mgr.devices[A] = {"status": manager_core.STATUS_READY, "file": "x.zip", "origin": "http://192.168.1.10"}
+    assert not mgr.may_download("x.zip", "192.168.1.10")
+    assert "x.zip" not in mgr.downloads  # nothing recorded for a file that is not served
+    mgr.installing.add(A)
+    assert mgr.may_download("x.zip", "192.168.1.10") and not mgr.may_download("x.zip", "192.168.1.99")
+    mgr.devices[A]["status"] = manager_core.STATUS_INSTALLING  # also between both passes of a two-step update
+    assert mgr.may_download("x.zip", "192.168.1.10")
+    mgr.installing.discard(A)  # the installation ended (a retry keeps the file provided)
+    assert not mgr.may_download("x.zip", "192.168.1.10")
+
+
 async def test_a_complete_download_counts_as_a_passed_test(mgr):
     """Only a GET of the installing device from its own address that sent the whole file
     (200, or 206 up to the last byte) is recorded (served_ok, last_download, persisted):
-    never HEAD, a partial range or a device that is not installing. The file answer carries
-    the security headers. Shown only while the download base URL stays the same."""
+    never HEAD or a partial range; a device that is not installing is not served at all.
+    The file answer carries the security headers. Shown only while the download base URL
+    stays the same."""
     content = b"x" * 2048
     name = hashlib.sha256(content).hexdigest() + ".zip"
     data_paths.FW_DIR.mkdir(parents=True, exist_ok=True)
@@ -1235,9 +1434,7 @@ async def test_a_complete_download_counts_as_a_passed_test(mgr):
     dev = mgr.devices[A] = {"name": "Kitchen", "status": manager_core.STATUS_READY, "file": name, "origin": "http://127.0.0.1"}
     async with TestClient(TestServer(download_server.build_download_app(mgr))) as client:
         r = await client.get(f"/{name}")
-        assert r.status == 200 and await r.read() == content and "served_ok" not in dev  # not installing
-        assert "sandbox" in r.headers["Content-Security-Policy"] and r.headers["X-Content-Type-Options"] == "nosniff"
-        assert r.headers["Cache-Control"] == "no-store" and "Server" not in r.headers
+        assert r.status == 404 and "served_ok" not in dev  # provided, not installing: not served
         dev["status"] = manager_core.STATUS_INSTALLING
         mgr.installing.add(A)
         assert (await client.head(f"/{name}")).status == 200 and "served_ok" not in dev
@@ -2006,6 +2203,19 @@ async def test_certificate_that_needs_a_review_blocks_the_installation(mgr, net,
     assert mgr.install_block_text(manager_core.BLOCK_CERTIFICATE) == "The certificate of the Shelly needs your review"
     dev.pop("tls")
     assert mgr.install_blocker(A) == manager_core.BLOCK_CERTIFICATE
+
+
+async def test_installation_start_refused_while_the_certificate_needs_a_review(mgr, net, updating):
+    """The start of an installation itself (also a scheduled one) refuses a device whose
+    certificate changed or that switched HTTPS off: nothing is started, nothing logged."""
+    dev = await trusted_https_kitchen(mgr, net)
+    dev["tls_seen"] = {"sha256": CERT_TWO.hex(), "issuer": None, "not_before": None, "not_after": None, "at": 1}
+    assert await mgr.install(A, dev["sha256"], "alice") is False
+    dev.pop("tls_seen")
+    dev["https_off"] = {"at": 1}
+    assert await mgr.install(A, dev["sha256"], "alice") is False
+    assert dev["version"] == "1.4.0" and dev["status"] == manager_core.STATUS_READY and A not in mgr.installing
+    assert not [e for e in mgr.events.entries if e["kind"] == "install"]
 
 
 async def test_certificate_that_needs_a_review_blocks_the_downgrade(mgr, net, updating):
