@@ -255,6 +255,65 @@ def _model_key(text: object) -> str:
     return key.removeprefix("shelly")
 
 
+def _checked_entry(entry: object) -> dict[str, Any] | None:
+    """One stored changelog entry in the shape marked and the UI read: None if it is no
+    object with a text; a category that is no text becomes None, models keep only texts
+    (no list: none). Other fields stay."""
+    if not isinstance(entry, dict) or not isinstance(entry.get("text"), str):
+        return None
+    clean = dict(entry)
+    if clean.get("category") is not None and not isinstance(clean["category"], str):
+        clean["category"] = None
+    models = clean.get("models")
+    if models is not None:
+        clean["models"] = [m for m in models if isinstance(m, str)] if isinstance(models, list) else []
+    return clean
+
+
+def checked_version(info: object) -> dict[str, Any] | None:
+    """The changelog of one version as stored ({"date", "entries"}: a version of a page in
+    /data/changelog.json or the changelog kept with a stored firmware in the state file),
+    checked for its shape: None if it is no object; a date that is no text becomes None,
+    entries that are no list become none and an entry of another shape is left out (see
+    _checked_entry). A file edited by hand or damaged otherwise cannot break the lists."""
+    if not isinstance(info, dict):
+        return None
+    clean = dict(info)
+    if clean.get("date") is not None and not isinstance(clean["date"], str):
+        clean["date"] = None
+    entries = clean.get("entries")
+    if entries is not None:
+        checked = (_checked_entry(entry) for entry in entries) if isinstance(entries, list) else ()
+        clean["entries"] = [entry for entry in checked if entry is not None]
+    return clean
+
+
+def _checked_pages(data: dict[str, Any]) -> tuple[dict[str, Any], int]:
+    """The pages of /data/changelog.json ({"1"|"2": {"fetched", "versions": {version:
+    {"date", "entries"}}}}) checked for their shape, with the number of parts left out or
+    corrected: a page that is no object, versions that are no object and a version that
+    is no object are left out, every version is checked by checked_version. "fetched" is
+    checked where it is read (_recently_fetched)."""
+    pages: dict[str, Any] = {}
+    damaged = 0
+    for gen, page in data.items():
+        versions = page.get("versions") if isinstance(page, dict) else None
+        if not isinstance(page, dict) or (versions is not None and not isinstance(versions, dict)):
+            damaged += 1
+            continue
+        clean = dict(page)
+        if versions is not None:
+            clean["versions"] = {}
+            for version, info in versions.items():
+                checked = checked_version(info)
+                if checked is not None:
+                    clean["versions"][version] = checked
+                if checked != info:
+                    damaged += 1
+        pages[gen] = clean
+    return pages, damaged
+
+
 def marked(version: str, info: dict[str, Any], model: str | None = None) -> dict[str, Any]:
     """One version {"version", "date", "entries"} for the UI. Each entry is marked:
     security (category "Security" or security keywords), model_specific (refers to a
@@ -279,7 +338,9 @@ class Changelogs:
     """Stored changelogs per generation, refreshed by the firmware check."""
 
     def __init__(self, path: Path) -> None:
-        """Load stored changelogs; missing or broken file = none."""
+        """Load stored changelogs; missing or broken file = none. Parts of another shape
+        (see _checked_pages) are left out with a warning; the next fetch of a page
+        replaces it."""
         self.path = path
         self.data: dict[str, Any] = {}  # "1" | "2" -> {"fetched": ts, "versions": {...}}
         try:
@@ -289,6 +350,9 @@ class Changelogs:
             pass
         except (ValueError, OSError) as err:
             log.warning("Changelog file unreadable, ignoring it: %s", err)
+        self.data, damaged = _checked_pages(self.data)
+        if damaged:
+            log.warning("Changelog file partly damaged: %d part(s) left out or corrected", damaged)
 
     def _recently_fetched(self, gen: int, now: int) -> bool:
         """True if the page of gen was fetched less than CACHE_MIN_AGE_S ago: a

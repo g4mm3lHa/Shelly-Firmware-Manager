@@ -85,6 +85,8 @@ from manager_core import (
     https_refused,
     is_https,
     markdown_text,
+    note_other_shelly,
+    own_shelly_answered,
     refuse_other,
     seen_entry,
     severity_of,
@@ -101,6 +103,7 @@ from shelly import (
     CertificateUntrustedError,
     HttpsGoneError,
     HttpsRequiredError,
+    OtherDeviceError,
     ShellyError,
     clip,
     error_text,
@@ -993,7 +996,9 @@ class Checks(Backups):
         A success drops the kept certificate of a failed attempt (tls_seen); a success or
         a changed certificate (the device answered over HTTPS) drops the markers of HTTPS
         switched off (https_off) and of a new IP (new_ip); without a pin only a certificate
-        read again drops https_off (see _unpinned_https_off)."""
+        read again drops https_off (see _unpinned_https_off). Another Shelly at the address
+        (OtherDeviceError) sets the marker other_shelly (note_other_shelly); only an answer
+        of the device itself drops it (see _identify)."""
         try:
             await self._scan_device(device_id, dev, configuration_url, offers, mac)
         except (TimeoutError, ShellyError, aiohttp.ClientError, KeyError, ValueError, OSError) as err:
@@ -1001,6 +1006,8 @@ class Checks(Backups):
             text = error_text(err, 500) or type(err).__name__
             if isinstance(err, AddressError):
                 dev["address_issue"] = {"reason": err.reason, "message": text}
+            if isinstance(err, OtherDeviceError):
+                note_other_shelly(dev)  # kept until the device itself answers again (see _identify)
             await self._note_certificate(dev, err)
             if isinstance(err, CertificateChangedError):
                 dev.pop("https_off", None)  # the device answered over HTTPS again
@@ -1217,11 +1224,13 @@ class Checks(Backups):
         the known device (refuse_other: the MAC address mac of the registry entry, else the
         stored one, and the stored generation); another Shelly raises OtherDeviceError and
         leaves the entry as it is. The same device has its generation, Shelly ID and MAC
-        address taken over at once (a device whose password is missing is still identified)."""
+        address taken over at once (a device whose password is missing is still identified),
+        and a marker of another Shelly found before is dropped (own_shelly_answered)."""
 
         def identified(gen: int, sid: str | None, reported: str) -> None:
             """Compare the /shelly answer with the known device, then take its identity over."""
             refuse_other(dev, gen, reported, mac)
+            own_shelly_answered(dev)
             dev.update(gen=gen, shelly_id=sid)
             if reported:
                 dev["mac"] = reported

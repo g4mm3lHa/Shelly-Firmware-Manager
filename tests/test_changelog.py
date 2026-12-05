@@ -1,6 +1,7 @@
 """Changelogs: page fetch limits, changelog of one version (kept with the stored
 firmware since 3.1.0), display between installed and offered version."""
 
+import json
 import time
 
 import changelog
@@ -80,6 +81,35 @@ def test_between_takes_the_target_from_the_store_entry(store):
     assert [v["version"] for v in both] == ["1.6.0", "1.5.0"]  # newest first, installed excluded
     assert both[0]["entries"][0]["text"] == "Kept with the file"
     assert store.between(2, "1.4.0", "1.6.0")[0]["entries"][0]["text"] == "From the page"
+
+
+def test_parts_of_another_shape_in_the_changelog_file_are_left_out(net, caplog):
+    """A changelog file edited by hand or damaged otherwise: a page, a list of versions or a
+    version that is no object is left out, an entry that is no object with a text too, and a
+    date or category that is no text becomes None (models: texts only) – with a warning. The
+    changelog of a device and of a stored firmware can be shown again instead of failing at
+    every call."""
+    path = net.data / "changelog.json"
+    good = {"category": "Fix", "text": "Kept", "models": ["Plus1"]}
+    path.write_text(json.dumps({
+        "1": {"fetched": 1, "versions": [1]},
+        "2": {"fetched": 1, "versions": {
+            "1.6.0": {"date": 5, "entries": [5, {"text": 5}, good, {"text": "Odd", "category": 5, "models": [1, "Pro"]}]},
+            "1.5.0": 5,
+            "1.4.1": {"date": "2026-01-01", "entries": "x"},
+        }},
+        "3": [1],
+    }))
+    store = changelog.Changelogs(path)
+    assert set(store.data) == {"2"} and set(store.data["2"]["versions"]) == {"1.6.0", "1.4.1"}
+    assert store.version_entry(2, "1.6.0") == {"date": None, "entries": [
+        good, {"text": "Odd", "category": None, "models": ["Pro"]}]}
+    assert store.version_entry(2, "1.4.1") == {"date": "2026-01-01", "entries": []}
+    shown = store.between(2, "1.4.0", "1.6.0", "Plus1")
+    assert [v["version"] for v in shown] == ["1.6.0", "1.4.1"] and shown[0]["entries"][0]["this_model"]
+    assert any("Changelog file partly damaged" in r.getMessage() for r in caplog.records)
+    assert changelog.checked_version([1]) is None
+    assert changelog.checked_version({"entries": [{"text": "a"}]}) == {"entries": [{"text": "a"}]}  # nothing added
 
 
 async def test_page_is_parsed_in_a_worker_thread(store, monkeypatch):

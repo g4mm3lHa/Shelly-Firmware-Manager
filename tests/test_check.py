@@ -6,6 +6,7 @@ Offer logic and the manufacturer's server: test_offers.py.
 All HA/Shelly/vendor traffic is mocked (conftest.FakeNet) or goes to local test servers."""
 
 import asyncio
+import ipaddress
 import json
 import logging
 import time
@@ -1368,6 +1369,47 @@ async def test_registry_entry_without_usable_address(mgr, net, monkeypatch):
     assert "address_issue" not in dev
 
 
+REAL_RESOLVE = shelly_net.resolve_device_origin  # the real address check (the mgr fixture replaces it)
+
+
+async def test_registry_address_of_home_assistant_is_refused(mgr, net, monkeypatch):
+    """Device addresses: a registry entry pointing into the internal network of Home Assistant
+    (172.30.32.0/23) or at an address of the app itself gets address_issue with the reason
+    home_assistant and section Attention; the full check, the single check and "Try again"
+    send nothing there (no device request, no port test). A device at a usual LAN address is
+    checked as before."""
+    monkeypatch.setattr(shelly_net, "resolve_device_origin", REAL_RESOLVE)
+    monkeypatch.setattr(shelly_net, "own_addresses", lambda: {ipaddress.ip_address("192.168.1.40")})
+    net.devices[B] = ("Hall", "172.30.32.1", "1.5.0", "1.5.0")
+    net.devices[C] = ("Garage", "192.168.1.40", "1.4.0", "1.5.0")
+    opened = []
+
+    async def port_open(ip, port):
+        opened.append((ip, port))
+        return 0.01
+
+    monkeypatch.setattr(shelly, "port_open", port_open)
+    await mgr.scan()
+    for device_id, address in ((B, "172.30.32.1"), (C, "192.168.1.40")):
+        dev = mgr.devices[device_id]
+        assert dev["address_issue"] == {"reason": "home_assistant", "message": shelly_net.home_assistant_text(address)}
+        assert "origin" not in dev and dev["status"] == manager_core.STATUS_ERROR
+        assert manager_core.section_of(dev) == manager_core.SECTION_ATTENTION
+    assert mgr.devices[A]["origin"] == "http://192.168.1.10:80" and "address_issue" not in mgr.devices[A]
+    assert mgr.devices[A]["status"] == manager_core.STATUS_READY
+    await mgr.check_device(B)
+    assert mgr.devices[B]["address_issue"]["reason"] == shelly_net.ADDRESS_HOME_ASSISTANT
+    steps = await mgr.probe_device(C)
+    assert steps["address"] == {"state": "error", "text": shelly_net.home_assistant_text("192.168.1.40")}
+    assert steps["port"]["state"] == "skipped" and opened == []
+    assert {shelly_net.origin_ip(origin) for origin in net.asked} == {"192.168.1.10"}
+    assert not {"172.30.32.1", "192.168.1.40"} & set(net.http_probes)
+    # The Shelly integration reports a LAN address again: checked there, the marker is gone
+    net.devices[B] = ("Hall", "192.168.1.11", "1.5.0", "1.5.0")
+    await mgr.check_device(B)
+    assert mgr.devices[B]["origin"] == "http://192.168.1.11:80" and "address_issue" not in mgr.devices[B]
+
+
 def test_sections_of_the_device_list():
     """Section of a device: removed and ignored first, then updates, attention,
     not checked, asleep and up to date."""
@@ -1479,6 +1521,40 @@ async def test_check_refuses_another_shelly_at_the_address(mgr, net, other):
     net.other_device.clear()
     await mgr.check_device(A)
     assert dev["status"] == manager_core.STATUS_READY and net.auth_lookups and dev.get("planned")
+
+
+async def test_another_shelly_is_released_only_by_the_device_itself(mgr, net):
+    """Checks: once a check found another Shelly at the address, a later result without an
+    answer of the device itself (not reachable) shows its own error but keeps the finding –
+    the settings stay refused and nothing goes to the address with credentials – and so does
+    another finding (the state from before the first one is kept). Only a check that finds
+    the device itself ends it. A state of an earlier version (the error without the marker)
+    counts as such a finding."""
+    await mgr.scan()
+    dev = mgr.devices[A]
+    net.other_device[A] = {"mac": "FFFFFFFFFFFF"}
+    await mgr.check_device(A)
+    assert dev["other_shelly"]["before"]["status"] == manager_core.STATUS_READY
+    net.other_device.clear()
+    net.unreachable.add(A)
+    await mgr.check_device(A)
+    assert dev["status"] == manager_core.STATUS_ERROR and dev["message"] != shelly.ANOTHER_SHELLY
+    assert mgr.edit_blocker(A) == manager_core.BLOCK_OTHER_SHELLY
+    net.auth_lookups.clear()
+    with pytest.raises(shelly.OtherDeviceError, match="^Another Shelly answers at this address$"):
+        await mgr.refresh_settings(A)
+    assert not net.auth_lookups
+    net.unreachable.discard(A)
+    net.other_device[A] = {"mac": "FFFFFFFFFFFF"}
+    await mgr.check_device(A)
+    assert dev["other_shelly"]["before"]["status"] == manager_core.STATUS_READY
+    net.other_device.clear()
+    await mgr.check_device(A)
+    assert "other_shelly" not in dev and mgr.edit_blocker(A) is None and dev["status"] == manager_core.STATUS_READY
+    dev.update(status=manager_core.STATUS_ERROR, message=shelly.ANOTHER_SHELLY)  # saved by an earlier version
+    assert mgr.edit_blocker(A) == manager_core.BLOCK_OTHER_SHELLY
+    await mgr.check_device(A)
+    assert mgr.edit_blocker(A) is None
 
 
 async def test_registry_mac_decides_and_without_known_mac_the_answer_is_taken(mgr, net):

@@ -5,6 +5,7 @@ All HA/Shelly/vendor traffic is mocked (conftest.FakeNet) or goes to local test 
 import asyncio
 import datetime
 import json
+import logging
 import re
 import time
 from types import SimpleNamespace
@@ -277,6 +278,34 @@ async def test_password_endpoint_validation(client, mgr, net):
         r = await client.post(url, json={"mode": "enable", "password": "Secret-9", "confirm": True,
                                          "acknowledged": True, "username": name}, headers=hdr(client))
         assert r.status == 400 and text in await r.text() and "Secret-9" not in await r.text()
+
+
+async def test_storage_errors_name_no_path(client, mgr, monkeypatch, caplog):
+    """API: a file system error while an upload, a store import or a backup import is stored
+    (e.g. a full disk) answers 409 with the reason only (web_base.STORAGE_FAILED), never a
+    path below /data; the log keeps the whole error."""
+    error = OSError(28, "No space left on device", "/data/firmware/.part-0123")
+
+    def failing(*_args, **_kwargs):
+        raise error
+
+    async def failing_async(*_args, **_kwargs):
+        raise error
+
+    monkeypatch.setattr(mgr, "confirm_upload", failing)
+    monkeypatch.setattr(mgr, "confirm_import", failing_async)
+    monkeypatch.setattr(mgr, "confirm_backup_store_import", failing_async)
+    calls = (
+        ("/api/firmware/upload/confirm", {"token": "t", "type": "Plus1", "version": "1.3.0"}),
+        ("/api/firmware/import/confirm", {"token": "t", "acknowledged": True}),
+        ("/api/backups/store/import/confirm", {"token": "t", "acknowledged": True}),
+    )
+    with caplog.at_level(logging.ERROR):
+        for url, body in calls:
+            r = await client.post(url, json=body, headers=hdr(client))
+            text = await r.text()
+            assert r.status == 409 and text == web_base.STORAGE_FAILED.format(error="No space left on device"), url
+    assert caplog.text.count("/data/firmware/.part-0123") == 3
 
 
 async def test_http_upload_flow(client, mgr, net):

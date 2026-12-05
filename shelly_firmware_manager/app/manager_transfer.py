@@ -495,7 +495,9 @@ class Transfers(FirmwareStore):
         combined export of earlier versions can be large), with the free disk space of
         the file itself. Replaces an earlier staged backup import, never a staged store
         import. Returns {"transfer", "received"} while parts are missing, then {"token",
-        "size"}."""
+        "size"}. Refused while the list of the backups could not be read
+        (backup_store.BackupStore.check_marks)."""
+        self.backups.check_marks()
         return await self._stage_archive(
             self._backup_store_import, BACKUP_STORE_IMPORT, BACKUP_IMPORT_PREFIX, 1, chunks, length, total, offset,
             transfer,
@@ -538,6 +540,7 @@ class Transfers(FirmwareStore):
                     raise ShellyError("The file has not been checked yet")
                 if acknowledged is not True:
                     raise ValueError("Confirmation incomplete")
+                self.backups.check_marks()  # the marks of the import could not be saved
                 self._backup_store_import.take(token)  # used from here on: removed in any case
                 try:
                     stored, unreadable, unwritten = await self._import_backups(staged)

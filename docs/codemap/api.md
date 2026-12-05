@@ -2,7 +2,8 @@
 
 Part of `docs/CODEMAP.md`; read when you change routes: the table and the middleware are in
 `web_ui.py`, the handlers in the area modules `web_devices.py`, `web_firmware.py`, `web_backups.py`,
-`web_schedules.py`, `web_settings.py` (shared checks and error translation: `web_base.py`).
+`web_schedules.py`, `web_settings.py` (shared checks and error translation: `web_base.py`; a file
+system error while an upload or import is stored answers 409 `STORAGE_FAILED` without a path, `not_stored`).
 
 **HTTP API (`web_ui.py`, Ingress only; writes need `X-CSRF-Token` + JSON ≤ 32 KB; binary bodies only on `BINARY_ROUTES` (upload, store import, backup export import, backup file import), each part with its own CSRF token; every answer – also refusals of the middleware and the 500 for an unexpected error – carries `SECURITY_HEADERS`)**
 

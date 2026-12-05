@@ -204,16 +204,56 @@ async def test_stored_public_ip_blocks_installations_until_corrected(net):
     "http://192.168.1.5:99999",
     "http://192.168.1.5:80a",
     "http://192.168.1.5:8098/" + "a" * 200,
+    "http://192.168.1.5:8098?",
+    "http://192.168.1.5:8098#",
+    "http://192.168.1.5:8098/?",
+    "http://192.168.1.5:8098/a#",
+    "http://192.168.1.5:",
+    "http://192.168.1.5:0",
+    "http://[fd00::2]:",
+    "http://:pw@192.168.1.5:8098",
 ])
 async def test_stored_url_is_checked_with_the_whole_rule(net, url):
     """Options: a stored download base URL (older version, settings file changed by hand)
-    breaking any part of the rule of a save – scheme, port, user name or password, query,
-    fragment, length – blocks installations with the notice "invalid", as a save refuses it."""
+    breaking any part of the rule of a save – scheme, port (1 to 65535, not empty), user name
+    or password, "?" or "#" (also an empty query or fragment), length – blocks installations
+    with the notice "invalid", as a save refuses it."""
     m = make_manager(net, download_base_url=url)
     assert m.download_base_issue == "invalid"
     assert m.public_state()["download_base"]["message"] == manager_core.DOWNLOAD_BASE_MESSAGES["invalid"]
     with pytest.raises(ValueError, match="download_base_url"):
         app_options.merge(OPTIONS, {"download_base_url": url})
+
+
+async def test_stored_url_with_credentials_is_shown_without_them(net, monkeypatch, caplog):
+    """Options: a stored download base URL with user name and password (only possible by
+    editing the settings file) is refused, and the state, the Settings tab, the start log line
+    (download_base_shown) and the log entry of its replacement show it without them; the host
+    port check does not use the refused address."""
+    url = "http://admin:s3cret@192.168.1.5:8098"
+    m = make_manager(net, download_base_url=url)
+    assert m.download_base_issue == "invalid" and m.download_base == url  # stored value unchanged
+    shown = "http://***@192.168.1.5:8098"
+    assert m.download_base_shown == shown and m.public_state()["download_base"]["url"] == shown
+    assert m.options_view()["download_base_url"] == shown
+    assert "s3cret" not in json.dumps(m.public_state()) and "admin" not in json.dumps(m.options_view())
+    assert app_options.shown_base_url("http://u:p/w@ha.lan:8098") == "http://***@ha.lan:8098"  # "/" in the password
+    assert app_options.shown_base_url("u:p@ha.lan") == "***@ha.lan"  # no scheme
+    assert app_options.shown_base_url("http://ha.lan:8098/a@b") == "http://ha.lan:8098/a@b"  # valid: as stored
+    asked = []
+
+    async def port_open(host, port):
+        asked.append((host, port))
+        raise ConnectionRefusedError
+
+    monkeypatch.setattr(manager_core, "port_open", port_open)
+    with caplog.at_level("WARNING"):
+        await m._check_port_free(8100, url)
+    assert asked == [] and "no valid download base URL" in caplog.text
+    await m.save_options({"download_base_url": "http://192.168.1.6:8098"}, user="Admin")
+    entry = [e for e in m.events.entries if e["kind"] == "options"][-1]
+    assert {"option": "download_base_url", "old": shown, "new": "http://192.168.1.6:8098"} in entry["changes"]
+    assert "s3cret" not in json.dumps(m.events.entries)
 
 
 @pytest.mark.parametrize("url", ["http://homeassistant.local:8098", "https://192.168.1.5:8443/fw"])
