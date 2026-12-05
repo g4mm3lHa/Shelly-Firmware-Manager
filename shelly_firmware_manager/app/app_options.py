@@ -160,26 +160,40 @@ def download_base_problem(url: str) -> str | None:
     also for an address stored earlier (options saved by an older version can hold anything
     the Supervisor accepted, and the settings file can be changed by hand).
 
-    Printable ASCII without spaces, at most 200 characters, http or https, a valid port, a
-    host by the allow-list (download_host_problem); no user name or password, query or
-    fragment: the file name is appended to this address and the address is shown in the UI
-    and the log."""
+    Printable ASCII without spaces, at most 200 characters, http or https, a port from 1 to
+    65535 if one is given (an empty port after the colon or port 0 is refused), a host by the
+    allow-list (download_host_problem); no user name or password and no "?" or "#" anywhere
+    (also an empty query or fragment): the file name is appended to this address and the
+    address is shown in the UI and the log."""
     if not url.isascii() or not url.isprintable() or " " in url or len(url) > 200:
         return DOWNLOAD_BASE_FORMAT
     try:
         parts = urlsplit(url)
         host = parts.hostname
-        _ = parts.port  # raises ValueError for an invalid port
+        port = parts.port  # raises ValueError for a port that is no number or above 65535
     except ValueError:
         return DOWNLOAD_BASE_FORMAT
-    if parts.scheme not in ("http", "https") or not host:
+    if parts.scheme not in ("http", "https") or not host or port == 0 or parts.netloc.endswith(":"):
         return DOWNLOAD_BASE_FORMAT
     problem = download_host_problem(host)
     if problem == DOWNLOAD_BASE_FORMAT:
         return problem
-    if parts.username is not None or parts.password is not None or parts.query or parts.fragment:
+    if parts.username is not None or parts.password is not None or "?" in url or "#" in url:
         return DOWNLOAD_BASE_PARTS
     return problem
+
+
+def shown_base_url(url: str) -> str:
+    """The download base URL as the UI, the log and the bug ticket text show it: an address
+    that breaks the rule (download_base_problem) loses everything between "://" and its last
+    "@" – a user name or password, which only a settings file changed by hand can hold –
+    replaced by "***". An address the rule accepts holds no credentials and is shown as stored."""
+    if download_base_problem(url) is None:
+        return url
+    start = url.find("://")
+    start = 0 if start < 0 else start + 3
+    at = url.rfind("@")
+    return url if at < start else f"{url[:start]}***{url[at:]}"
 
 
 def with_defaults(options: dict[str, Any]) -> dict[str, Any]:
@@ -191,8 +205,14 @@ def with_defaults(options: dict[str, Any]) -> dict[str, Any]:
 
 
 def public_view(options: dict[str, Any]) -> dict[str, Any]:
-    """Options for the UI (there are no secret options)."""
-    return with_defaults(options)
+    """Options for the UI (there are no secret options); a download base URL with a user name
+    or password (refused, only possible by editing the settings file) is shown without them
+    (shown_base_url). The form sends only changed fields, so the stored value stays until the
+    user replaces it."""
+    view = with_defaults(options)
+    if isinstance(view.get("download_base_url"), str):
+        view["download_base_url"] = shown_base_url(view["download_base_url"])
+    return view
 
 
 def needs_restart(changed: list[str]) -> bool:
@@ -267,8 +287,15 @@ def change_list(old: dict[str, Any], new: dict[str, Any], changed: list[str]) ->
     """Activity-log view of changed options: [{"option", "old", "new"}].
 
     There are no secret options; historic entries of the removed shared password
-    ({"option", "redacted": True}) stay readable in the UI."""
-    return [{"option": key, "old": _display(old.get(key)), "new": _display(new.get(key))} for key in changed]
+    ({"option", "redacted": True}) stay readable in the UI. A download base URL is logged
+    as shown_base_url shows it (never a user name or password of a replaced address)."""
+
+    def value(options: dict[str, Any], key: str) -> Any:
+        """The value of one option as the log may show it."""
+        found = options.get(key)
+        return shown_base_url(found) if key == "download_base_url" and isinstance(found, str) else found
+
+    return [{"option": key, "old": _display(value(old, key)), "new": _display(value(new, key))} for key in changed]
 
 
 def _display(value: Any) -> str:

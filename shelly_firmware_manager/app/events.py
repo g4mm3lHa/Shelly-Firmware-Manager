@@ -13,7 +13,8 @@ Storage: JSON Lines – one entry per line, a new entry is appended, so adding
 an entry does not rewrite the whole log. The file is rewritten (atomically) only
 when the dropped entries on disk exceed COMPACT_SLACK lines, at start after a trim,
 and once to convert the JSON array written by 3.0.0. A damaged line (e.g. a write cut
-off by a power loss) and an entry without a numeric time are skipped.
+off by a power loss), an entry without a numeric time and one whose fields have another
+type than the app writes (see _well_formed; with a warning) are skipped.
 
 Severity: every new entry carries "severity" = success | warning | error.
 Historic entries without it are never rewritten; readers derive it from "ok".
@@ -84,6 +85,24 @@ def _has_time(entry: dict[str, Any]) -> bool:
     return usable_time(entry.get("ts"))
 
 
+# Fields of an entry that are lists whenever they are present (the Logs tab and the text of
+# "Details for a bug ticket" go through them)
+LIST_FIELDS = (
+    "adopted", "changed_keys", "conflicts_list", "findings", "ignored", "left_out", "released", "restored",
+    "scripts_stopped",
+)
+
+
+def _well_formed(entry: dict[str, Any]) -> bool:
+    """True if the fields the app and the Logs tab read have their type: "event" a text and
+    every field of LIST_FIELDS a list (each one may be missing). An entry of another shape
+    (e.g. a file edited by hand) would break every reading of the log."""
+    event = entry.get("event")
+    return (event is None or isinstance(event, str)) and all(
+        isinstance(entry[name], list) for name in LIST_FIELDS if entry.get(name) is not None
+    )
+
+
 class EventLog:
     """Log entries with time and size based retention; new entries are appended, single
     entries or the whole log can be deleted by an administrator."""
@@ -120,6 +139,10 @@ class EventLog:
                 except ValueError:
                     rewrite = True  # damaged line: dropped by the next rewrite
         self.entries = [e for e in rows if isinstance(e, dict) and e.get("kind") in KINDS and _has_time(e)]
+        damaged = [e for e in self.entries if not _well_formed(e)]
+        if damaged:
+            log.warning("%d damaged log entries dropped (fields of another type)", len(damaged))
+            self.entries = [e for e in self.entries if _well_formed(e)]
         for entry in self.entries:  # entries written before 3.1.1 (or with a damaged ID)
             if not ENTRY_ID_RE.fullmatch(str(entry.get("id") or "")):
                 entry["id"] = secrets.token_hex(6)

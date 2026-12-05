@@ -68,6 +68,7 @@ export default {
   "Add entry": "Dodaj wpis",
   "Add schedule": "Dodaj harmonogram",
   "Address": "Adres",
+  "Address not allowed (Home Assistant itself)": "Adres niedozwolony (sam Home Assistant)",
   "Address not allowed (public IP)": "Adres niedozwolony (publiczny IP)",
   "Advanced": "Zaawansowane",
   "After a factory reset the device comes back with this setup, including the Wi-Fi access data. Remove the default configuration before you pass the device on.":
@@ -296,6 +297,7 @@ export default {
   "Copy text": "Kopiuj tekst",
   "Copying is not possible here – select the text and copy it.": "Kopiowanie tu nie jest możliwe – zaznacz tekst i skopiuj go.",
   "Could not be read from Home Assistant – change it in the Configuration tab of the app (Network).": "Nie można odczytać z Home Assistant – zmień go na karcie „Konfiguracja” aplikacji (Sieć).",
+  "Could not be stored: {error} – details in the app log": "Nie można zapisać: {error} – szczegóły w dzienniku aplikacji",
   "Creating the backup on the device": "Tworzenie kopii na urządzeniu",
   "Current": "Bieżąca",
   "Daily": "Codziennie",
@@ -339,6 +341,8 @@ export default {
   "Detected from the device": "Wykryte z urządzenia",
   "Device": "Urządzenie",
   "Device (newer version installed)": "Urządzenie (zainstalowana nowsza wersja)",
+  "Device address {address} belongs to Home Assistant itself or its internal network – check the IP address of the device in the Shelly integration":
+    "Adres urządzenia {address} należy do samego Home Assistant lub jego sieci wewnętrznej – sprawdź adres IP urządzenia w integracji Shelly",
   "Device address {address} is not in a private network": "Adres urządzenia {address} nie należy do sieci prywatnej",
   "device backup": "kopia urządzenia",
   "Device backup (native)": "Kopia urządzenia (natywna)",
@@ -647,6 +651,7 @@ export default {
   "Invalid access point password (8 to 63 characters)": "Nieprawidłowe hasło punktu dostępu (od 8 do 63 znaków)",
   "Invalid authentication request from the Shelly": "Nieprawidłowe żądanie uwierzytelnienia od Shelly",
   "Invalid device address": "Nieprawidłowy adres urządzenia",
+  "Invalid firmware ID reported by the device": "Urządzenie zgłasza nieprawidłowy identyfikator firmware",
   "Invalid response from the device": "Nieprawidłowa odpowiedź urządzenia",
   "Invalid value for {key} in the answer": "Nieprawidłowa wartość {key} w odpowiedzi",
   "is removed": "zostanie usunięte",
@@ -1199,6 +1204,7 @@ export default {
   "The app stopped during the restore – check the device": "Aplikacja zatrzymała się podczas przywracania – sprawdź urządzenie",
   "The app then accepts only this certificate for this device. Anyone able to answer in your network while you confirm could present a different one: compare the fingerprint in your browser (padlock, certificate details of the device page) if you want to be sure.":
     "Aplikacja będzie wtedy akceptować dla tego urządzenia tylko ten certyfikat. Każdy, kto może odpowiadać w twojej sieci, gdy potwierdzasz, mógłby przedstawić inny: porównaj odcisk w przeglądarce (kłódka, szczegóły certyfikatu strony urządzenia), jeśli chcesz mieć pewność.",
+  "The backup cannot be compared or restored: its content is damaged": "Nie można porównać ani przywrócić kopii: jej zawartość jest uszkodzona",
   "The backup cannot be compared: its content is nested too deeply": "Nie można porównać kopii: jej zawartość jest zbyt głęboko zagnieżdżona",
   "The backup file does not match its entry in the list – nothing was restored":
     "Plik kopii nie zgadza się ze swoim wpisem na liście – niczego nie przywrócono",
@@ -1229,7 +1235,10 @@ export default {
   "The device did not answer again after the restart.": "Urządzenie nie odpowiedziało ponownie po restarcie.",
   "The device did not answer within 2 minutes after its restart – nothing was installed": "Urządzenie nie odpowiedziało w ciągu 2 minut po restarcie – nic nie zainstalowano",
   "The device did not answer. Home Assistant may still show it as available.": "Urządzenie nie odpowiedziało. Home Assistant może mimo to pokazywać je jako dostępne.",
+  "the device did not come back within 2 minutes": "urządzenie nie wróciło w ciągu 2 minut",
   "The device did not finish within 10 minutes – nothing was stored": "Urządzenie nie skończyło w ciągu 10 minut – niczego nie zapisano",
+  "The device did not take the device backup within 10 minutes – nothing was restored":
+    "Urządzenie nie przyjęło kopii urządzenia w ciągu 10 minut – niczego nie przywrócono",
   "The device does not list device backups (firmware older than 2.2.0, or a model without them).":
     "Urządzenie nie zgłasza kopii urządzenia (firmware starszy niż 2.2.0 lub model bez tej funkcji).",
   "The device fetches the test address …": "Urządzenie pobiera adres testowy …",

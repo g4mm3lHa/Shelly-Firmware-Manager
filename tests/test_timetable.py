@@ -146,6 +146,25 @@ def test_stored_times_must_be_finite_and_in_range():
         assert not timetable.check_plan({"sha256": "x", **plan}), plan
 
 
+@pytest.mark.parametrize("value", [7, "x", True, 1.5, [], [1], [{}], {}, {"a": 1}, {"kind": {}}, {"areas": [{}]},
+                                   {"kind": "weekdays", "days": [{}]}, {"kind": "every", "n": "2"}])
+def test_stored_schedule_fields_of_another_type_are_refused_as_damaged(value):
+    """A schedule in state.json edited by hand: any field of another type (also inside the
+    repeat rule and the areas) is refused with ValueError, TypeError or KeyError – the
+    errors for which the start drops the schedule with a warning – never with another error
+    that would stop the start or break the Schedules tab at every call."""
+    good = {**timetable.validate(schedule_data(action="backup", backup_type="app", devices={"areas": ["Hall"]},
+                                               repeat={"kind": "weekdays", "days": [1]}), None),
+            "id": "a" * 12, "anchor": "2026-01-01", "next": 1_800_000_000, "last": {"at": 1_800_000_000}}
+    assert timetable.check_stored(good)["devices"] == {"areas": ["Hall"]}
+    for key in [*good, "paused"]:
+        try:
+            checked = timetable.check_stored({**good, key: value})
+        except (ValueError, TypeError, KeyError):
+            continue
+        assert checked["id"] == good["id"] and isinstance(checked["name"], str), key  # kept: still of its shape
+
+
 async def test_damaged_schedule_in_the_state_file_is_dropped(mgr, net):
     """A damaged schedule or scheduled installation in state.json is dropped with a
     warning; the app starts with the rest."""
@@ -768,6 +787,35 @@ async def test_plan_kept_while_another_shelly_answers(mgr, net, updating):
     at = mgr.plan_install(A, mgr.devices[A]["sha256"], soon(), "alice")
     net.other_device[A] = {"mac": "FFFFFFFFFFFF"}
     await mgr.check_device(A)
+    await run_jobs(mgr, at)
+    entry = mgr.events.entries[-1]
+    assert entry["event"] == "plan_lapsed" and entry["detail"] == "another Shelly answers at the device's address"
+    assert mgr.devices[A]["version"] == "1.4.0"
+
+
+async def test_plan_runs_after_a_reload_finds_the_device_again(mgr, net, updating):
+    """"Install at": a check found another Shelly at the device's address and kept the plan;
+    Reload Device Info before the time finds the device itself again, so the plan runs. A
+    later check that reaches nobody keeps the finding: the plan stays and lapses at its time
+    with that reason."""
+    await mgr.scan()
+    at = mgr.plan_install(A, mgr.devices[A]["sha256"], soon(), "alice")
+    net.other_device[A] = {"mac": "FFFFFFFFFFFF"}
+    await mgr.check_device(A)
+    net.other_device.clear()
+    await mgr.reload_device(A)
+    await run_jobs(mgr, at)
+    assert mgr.devices[A]["version"] == "1.5.0"
+    net.devices[A] = (*net.devices[A][:2], "1.4.0", "1.5.0")
+    await mgr.check_device(A)
+    at = mgr.plan_install(A, mgr.devices[A]["sha256"], soon(), "alice")
+    net.other_device[A] = {"mac": "FFFFFFFFFFFF"}
+    await mgr.check_device(A)
+    net.other_device.clear()
+    net.unreachable.add(A)
+    await mgr.check_device(A)
+    await asyncio.gather(*list(mgr._timetable_tasks))
+    assert mgr.devices[A]["planned"]["at"] == int(at)
     await run_jobs(mgr, at)
     entry = mgr.events.entries[-1]
     assert entry["event"] == "plan_lapsed" and entry["detail"] == "another Shelly answers at the device's address"

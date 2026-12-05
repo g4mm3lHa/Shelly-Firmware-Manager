@@ -76,12 +76,17 @@ log = logging.getLogger("sfm.manager")
 BACKUP_PARALLEL = 4  # devices read at the same time by "Back up now" and by a schedule run
 
 # Longest time one device may take in a run of "Back up now" or a schedule (its waits for a
-# free slot not counted): far above a device backup (restart, up to 2 minutes of waiting,
-# download) and the reading of a slow device, so that one device cannot hold a run
+# free slot not counted), for the reading of every app backup (also "Back up now" for one
+# device, the backups before an installation and before a restore) and for the upload of a
+# device backup to restore: far above a device backup (restart, up to 2 minutes of waiting,
+# download) and the reading of a slow device, so that one device cannot hold a run, an
+# installation or a restore
 DEVICE_RUN_S = 600
 
-# A device of a run that did not finish within DEVICE_RUN_S (result of the run, log)
+# A device that did not finish its backup within DEVICE_RUN_S (result of the run, dialog, log)
 DEVICE_RUN_SLOW = "The device did not finish within 10 minutes – nothing was stored"
+# A device that did not take the upload of a device backup within DEVICE_RUN_S (result of the restore, log)
+UPLOAD_SLOW = "The device did not take the device backup within 10 minutes – nothing was restored"
 
 DOWNLOAD_TTL_S = 600  # a prepared download must be fetched within 10 min
 
@@ -182,6 +187,10 @@ OTHER_SHELLY_NOT_STORED = f"{ANOTHER_SHELLY} – no backup was stored"
 # A backup whose content is nested too deeply to be compared (preview of a restore)
 TOO_DEEP = "The backup cannot be compared: its content is nested too deeply"
 
+# An app backup whose content is not shaped like one (shelly_backup.well_formed; e.g. a
+# damaged file imported earlier): refused by the preview and the restore before any change
+NOT_WELL_FORMED = "The backup cannot be compared or restored: its content is damaged"
+
 ENTRY_VIEW = ("id", "at", "reason", "kind", "note", "fw", "size", "parts", "kept", "imported")
 
 
@@ -207,7 +216,7 @@ class _UnexpectedAnswer(ShellyError):
 
 
 class _TooSlow(ShellyError):
-    """A device of a run did not finish within DEVICE_RUN_S: an error in the log."""
+    """A device did not finish its backup within DEVICE_RUN_S: an error in the log."""
 
 
 class _NotChecked(ShellyError):
@@ -303,12 +312,21 @@ class Backups(DeviceSettings):
         only_changed is set and the device reports the same settings as in its newest
         backup. A failure is noted on the device (backup_failed), logged (unless
         log_entry is False: a run over several devices writes one entry for all of
-        them) and raised. The retention never removes the backup with the ID spare (the
-        one being restored). No guard here: the callers
-        decide whether the device may be read now."""
+        them) and raised. A device that is not read within DEVICE_RUN_S (e.g. one that
+        answers ever so slowly) is stopped and fails with DEVICE_RUN_SLOW, so it cannot
+        hold an installation or a restore that waits for its backup. The retention never
+        removes the backup with the ID spare (the one being restored). No guard here: the
+        callers decide whether the device may be read now."""
         name = dev.get("name")
+        limit = asyncio.timeout(DEVICE_RUN_S)
         try:
-            meta, data = await self._read_backup(device_id, dev)
+            try:
+                async with limit:
+                    meta, data = await self._read_backup(device_id, dev)
+            except TimeoutError:
+                if not limit.expired():
+                    raise  # a request to the device: noted below like any other
+                raise _TooSlow(DEVICE_RUN_SLOW) from None
             newest = next(iter(self.backups.of(meta["mac"])), None)
             if only_changed and newest is not None and newest["digest"] == meta["digest"]:
                 if dev.pop("backup_failed", None) is not None:
@@ -1602,6 +1620,10 @@ class Backups(DeviceSettings):
         if entry.get("kind") == backup_store.KIND_NATIVE:
             return await self._preview_native(entry, target)
         entry, device_id, dev = self._restore_subject(backup_id, target)
+        # The backup is read and its shape checked before any request goes to the device
+        _meta, data = self.backups.load(backup_id)
+        if not shelly_backup.well_formed(entry["gen"], data):
+            raise ShellyError(NOT_WELL_FORMED)
         answer: dict[str, Any] = {
             "backup": self._entry_view(entry),
             "device": {"id": device_id, "name": dev.get("name"), "model": dev.get("model"), "gen": dev.get("gen")},
@@ -1615,7 +1637,6 @@ class Backups(DeviceSettings):
             if answer["other"] is not None or int(info["gen"]) != entry["gen"]:
                 answer["other"] = answer["other"] or self._other_device({**entry, "mac": ""}, info.get("mac"), None)
                 return answer
-            _meta, data = self.backups.load(backup_id)
             target = shelly_backup.Target(self.session, entry["gen"], dev["origin"], self._auth(device_id, dev))
             current = await shelly_backup.read(target)
         except OtherDeviceError:
@@ -1835,6 +1856,8 @@ class Backups(DeviceSettings):
             self._pin_accepted(dev)
             meta, data = self.backups.load(job["backup"])
             self._sealed_match(entry, meta)
+            if not shelly_backup.well_formed(entry["gen"], data):
+                raise ShellyError(NOT_WELL_FORMED)  # before the backup "Before restore": nothing is changed
             try:
                 safety = await self._backup(device_id, dev, "restore", user=user, spare=job["backup"])
             except (TimeoutError, ShellyError, aiohttp.ClientError, OSError, KeyError, ValueError) as err:
@@ -1873,8 +1896,8 @@ class Backups(DeviceSettings):
         (another device of that model is allowed), the file must hold the backup of its list
         entry, and the manifest of the archive must name the model and app of the device (a
         missing one stops it), then its app backup "Before restore" (no restart; refused like
-        any backup if another device answers), the upload (the manifest the device reads must
-        not name another model or app), Sys.RestoreBackup with the key and the wait for the
+        any backup if another device answers), the upload within DEVICE_RUN_S (else UPLOAD_SLOW; the manifest the
+        device reads must not name another model or app), Sys.RestoreBackup with the key and the wait for the
         device (see shelly_backup.native_restore). The result {"native", "same_device",
         "outcome", "restart", "confirmed", "parts", "lost"} is kept in the job and logged (with
         the block size of the upload); errors are raised to run_restore."""
@@ -1908,7 +1931,17 @@ class Backups(DeviceSettings):
         job["safety"] = safety["at"] if safety else None
         target = shelly_backup.Target(self.session, int(info["gen"]), dev["origin"], self._auth(device_id, dev))
         step(shelly_backup.NATIVE_UPLOAD)
-        manifest, block = await shelly_backup.native_upload(target, archive)
+        # A device that takes the blocks ever so slowly (up to four passes after HTTP 413)
+        # cannot hold the restore: the upload stops after DEVICE_RUN_S with UPLOAD_SLOW, before
+        # the restore command is sent (a request without an answer stays "not reachable")
+        limit = asyncio.timeout(DEVICE_RUN_S)
+        try:
+            async with limit:
+                manifest, block = await shelly_backup.native_upload(target, archive)
+        except TimeoutError:
+            if not limit.expired():
+                raise
+            raise ShellyError(UPLOAD_SLOW) from None
         for field, own in (("model", info.get("model")), ("app_name", info.get("type"))):
             if manifest.get(field) and own and manifest[field] != own:
                 raise ShellyError(OTHER_MODEL.format(model=manifest[field]))
@@ -2071,9 +2104,11 @@ class Backups(DeviceSettings):
     ) -> dict[str, Any]:
         """Step 1 of an import for a device: take the file (at most
         backup_store.MAX_FILE) into memory and look at its header. Nothing is stored;
-        a file staged before is dropped. Returns {"token", "size"}."""
+        a file staged before is dropped. Returns {"token", "size"}. Refused while the list
+        of the backups could not be read (backup_store.BackupStore.check_marks)."""
         if device_id not in self.devices:
             raise KeyError(device_id)
+        self.backups.check_marks()
         too_large = "The file is too large for a backup"
         if length is not None and length > backup_store.MAX_FILE:
             raise ValueError(too_large)
@@ -2132,6 +2167,7 @@ class Backups(DeviceSettings):
         if staged["checked"] is None:
             raise ShellyError("The file has not been checked, or it cannot be imported")
         clean, data = staged["checked"]
+        self.backups.check_marks()  # the marks of the import could not be saved: the file stays staged
         self._backup_import.take(token)
         entry = self.backups.add(clean, data, kept=True, imported=True)
         name = (self.devices.get(staged["device"]) or {}).get("name")

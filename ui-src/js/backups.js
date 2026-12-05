@@ -884,7 +884,7 @@ function restoreResult(job, s, back) {
     const outcome = r.outcome || (r.confirmed ? "confirmed" : "unconfirmed"), vars = {name: job.name, time: when};
     const lines = [outcome === "confirmed" ? checkLine("ok", t("Restart"), t("The device restarted and answers again."))
       : outcome === "not_sent" ? checkLine("err", t("Restore"), t("The restore command did not reach the device."))
-        : r.lost ? checkLine("err", t("Restart"), r.lost) : checkLine("warn", t("Restart"), t("No restart of the device was detected."))];
+        : r.lost ? checkLine("err", t("Restart"), serverText(r.lost)) : checkLine("warn", t("Restart"), t("No restart of the device was detected."))];
     if (!r.same_device && outcome !== "not_sent") {
       lines.push(checkLine("warn", t("Another device of the same model"),
         t("Set up the cloud connection, Bluetooth pairings and Matter again on this device.")));
@@ -912,7 +912,7 @@ function restoreResult(job, s, back) {
   }
   if (r.restart === true) list.append(checkLine("ok", t("Restart"), t("The device restarted and answers again.")));
   if (r.restart === false) { attention++; list.append(checkLine("err", t("Restart"), t("The device did not answer again after the restart."))); }
-  if (r.lost) { attention++; list.append(checkLine("err", t("Connection lost"), r.lost)); }
+  if (r.lost) { attention++; list.append(checkLine("err", t("Connection lost"), serverText(r.lost))); }
   const text = !r.confirmed ? t("{name}: backup of {time} written, but the result could not be read back.", {name: job.name, time: when})
     : attention ? tn(attention, "{name}: backup of {time} restored – {n} point needs attention.", "{name}: backup of {time} restored – {n} points need attention.", {name: job.name, time: when})
       : t("{name}: backup of {time} restored.", {name: job.name, time: when});

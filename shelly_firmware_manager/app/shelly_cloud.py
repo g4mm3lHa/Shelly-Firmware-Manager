@@ -30,7 +30,7 @@ from urllib.parse import quote, urljoin, urlsplit
 
 import aiohttp
 from shelly import ShellyError, clip, int_field, parse_json, plain, read_limited
-from tls import CertificatePins, explain_tls_error
+from tls import CertificatePins, explain_tls_error, is_shelly_host
 
 MAX_FW_SIZE = 64 * 1024 * 1024  # upper limit for a firmware file
 MIN_FW_SIZE = 1024  # anything smaller is certainly no firmware
@@ -44,6 +44,12 @@ MAX_CLOUD_JSON = 2 * 1024 * 1024  # upper limit for a version offer / firmware l
 GEN2_META_URL = "https://updates.shelly.cloud/update/{app}"
 # Request header of a Shelly's own update check (JSON); only "app" and "ver" are sent
 SHELLY_INFO_HEADER = "Shelly-Info"
+# A Gen2+ firmware ID as the device reports it ("app", e.g. Plus1PM): checked before it becomes
+# part of the offer URL and of the header Shelly-Info
+FW_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+INVALID_FW_ID = "Invalid firmware ID reported by the device"
+# Default ports of the schemes: the only ports a manufacturer URL may name
+DEFAULT_PORTS = {"http": 80, "https": 443}
 GEN1_META_URL = "https://api.shelly.cloud/files/firmware"
 
 
@@ -146,7 +152,12 @@ async def fetch_offer(
 
     beta: also take the optional beta offer of the same answer (no further request);
     it is added as 'beta_version', 'beta_url' and 'beta_build' when the server names
-    one with a URL. Without a stable offer the answer is None, also with a beta."""
+    one with a URL. Without a stable offer the answer is None, also with a beta.
+
+    A firmware ID outside FW_ID_RE (letters, digits, "_" and "-", at most 64) is refused
+    with INVALID_FW_ID before any request."""
+    if not isinstance(fw_type, str) or not FW_ID_RE.fullmatch(fw_type):
+        raise ShellyError(INVALID_FW_ID)
     headers = None
     if version is not None:
         headers = {SHELLY_INFO_HEADER: json.dumps({"app": fw_type, "ver": version}, separators=(",", ":"))}
@@ -191,13 +202,28 @@ def gen1_offer(offers: dict[str, Any], fw_type: str) -> dict[str, str] | None:
 
 
 def check_download_url(url: str, https_only: bool = False) -> None:
-    """Allow only the manufacturer's servers (shelly.cloud) for metadata and firmware."""
-    parts = urlsplit(url)
-    host = (parts.hostname or "").lower()
-    trusted = host == "shelly.cloud" or host.endswith(".shelly.cloud")
+    """Allow only the manufacturer's servers for metadata and firmware: a host below
+    shelly.cloud by the rule of the certificate pins (tls.is_shelly_host), http or https
+    (https only with https_only), no user name or password (also no empty one) and no port
+    but the default port of its scheme. The refusal names the URL without the part before
+    an "@" of its address."""
     schemes = ("https",) if https_only else ("http", "https")
-    if parts.scheme not in schemes or parts.username or not trusted:
-        raise ShellyError(f"Download source not allowed: {clip(url)}")
+    try:
+        parts = urlsplit(url)
+        allowed = (
+            parts.scheme in schemes
+            and "@" not in parts.netloc
+            and not parts.netloc.endswith(":")  # empty port
+            and parts.port in (None, DEFAULT_PORTS[parts.scheme])  # raises ValueError for an invalid port
+            and is_shelly_host(parts.hostname)
+        )
+    except ValueError:
+        allowed = False
+    if not allowed:
+        start = url.find("://") + 3 if "://" in url else 0
+        at = url.rfind("@")
+        shown = url if at < start else f"{url[:start]}***{url[at:]}"
+        raise ShellyError(f"Download source not allowed: {clip(shown)}")
 
 
 def url_sha256(url: str) -> str | None:

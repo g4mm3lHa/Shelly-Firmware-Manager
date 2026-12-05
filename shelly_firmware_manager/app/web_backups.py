@@ -35,6 +35,7 @@ from web_base import (
     confirmed_body,
     guarded,
     json_body,
+    not_stored,
     part_headers,
     send_export,
     translated,
@@ -281,8 +282,10 @@ class BackupRoutes(Handlers):
             )
         except ValueError as err:
             raise web.HTTPBadRequest(text=str(err)) from None
-        except (ShellyError, OSError) as err:
+        except ShellyError as err:
             raise web.HTTPConflict(text=str(err)) from None
+        except OSError as err:  # the reason only, no path below /data
+            raise not_stored(err, "Backup import not stored") from None
         return web.json_response(counts)
 
     async def backup_store_import_cancel(self, request: web.Request) -> web.StreamResponse:

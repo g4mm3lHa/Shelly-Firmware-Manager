@@ -380,6 +380,31 @@ def summary(gen: int, data: dict[str, Any]) -> dict[str, Any]:
     return parts
 
 
+def well_formed(gen: int, data: dict[str, Any]) -> bool:
+    """True if the content of an app backup has the shape read gives it, as far as the
+    comparison and the restore rely on it (a backup from outside can hold anything).
+    Gen2+: "config" an object; "scripts", "schedules" and "webhooks" lists of objects
+    within MAX_SCRIPTS, MAX_SCHEDULES and MAX_WEBHOOKS (missing or null: none); every
+    script with an ID, its name and its code (if any) as text. Gen1: "settings" an object,
+    "actions" an object or null."""
+    if gen < 2:
+        return isinstance(data.get("settings"), dict) and (
+            data.get("actions") is None or isinstance(data.get("actions"), dict)
+        )
+    if not isinstance(data.get("config"), dict):
+        return False
+    for key, limit in ((PART_SCRIPTS, MAX_SCRIPTS), (PART_SCHEDULES, MAX_SCHEDULES), (PART_WEBHOOKS, MAX_WEBHOOKS)):
+        rows = data.get(key)
+        if rows is not None and (
+            not isinstance(rows, list) or len(rows) > limit or not all(isinstance(row, dict) for row in rows)
+        ):
+            return False
+    return all(
+        _is_id(script.get("id")) and isinstance(script.get("name"), str) and isinstance(script.get("code", ""), str)
+        for script in data.get(PART_SCRIPTS) or []
+    )
+
+
 def _leaves(value: Any, into_lists: bool, path: tuple[str, ...] = ()) -> Iterator[tuple[tuple[str, ...], Any]]:
     """(path, value) of every setting below value. A list is one value – except
     (into_lists, Gen1) a list of objects, which is walked by index."""
@@ -1358,8 +1383,10 @@ async def native_restore(target: Target, key: str | None, step: Callable[[str], 
     system, writes the backup and restarts at once) and wait until it answers again (step
     NATIVE_WAIT). Returns (outcome, back): NATIVE_CONFIRMED once a restart is seen – the
     device answers with an uptime shorter than the time since the command was sent; while the
-    uptime can be asked, nothing else counts. Only once it cannot be asked (e.g. the restored
-    setup has another password) does a sign of a restart stand in for it: the command went
+    uptime can be asked, nothing else counts; a request for it that is lost (no answer in time,
+    a closed connection, an error answer) is asked again in the next round. Only once it cannot
+    be asked (the device refuses the credentials for it, e.g. the restored setup has another
+    password, or it reports no uptime) does a sign of a restart stand in for it: the command went
     without an answer in time, the connection closed without an answer, or the device stopped
     answering for a while and answers again. NATIVE_UNCONFIRMED if no restart is detected within NATIVE_WAIT_S
     (back: whether the device answered at all); NATIVE_NOT_SENT if no connection to the
@@ -1400,11 +1427,14 @@ async def native_restore(target: Target, key: str | None, step: Callable[[str], 
                 _created, _error, uptime = await _backup_status(target)
             except (CertificateUntrustedError, CertificateChangedError):
                 raise
+            except AuthError:
+                ask_uptime = False  # the restored setup has another password: the uptime cannot be asked
             except (TimeoutError, ShellyError, aiohttp.ClientError, OSError):
-                uptime = None  # e.g. the restored setup has another password
-            ask_uptime = uptime is not None
-            if uptime is not None and uptime < time.monotonic() - sent + RESTART_POLL_S:
-                return NATIVE_CONFIRMED, True
+                pass  # only this request lost (e.g. weak Wi-Fi): the uptime is asked again in the next round
+            else:
+                ask_uptime = uptime is not None  # a device that reports no uptime cannot tell
+                if uptime is not None and uptime < time.monotonic() - sent + RESTART_POLL_S:
+                    return NATIVE_CONFIRMED, True
         if (gone or silent) and not ask_uptime:
             return NATIVE_CONFIRMED, True  # no uptime to tell: the sign of a restart counts
         await asyncio.sleep(RESTART_POLL_S)

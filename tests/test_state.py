@@ -1,9 +1,16 @@
-"""Persistence: state.json, activity log (JSON Lines), credentials, UI table settings.
+"""Persistence: state.json, activity log (JSON Lines), credentials (sealed with the key of
+the app, sealing of plain files, damaged and unreadable files), UI table settings.
 
 All HA/Shelly/vendor traffic is mocked (conftest.FakeNet) or goes to local test servers."""
 
+import base64
+import hashlib
+import hmac
 import json
+import logging
 import os
+import secrets
+import zlib
 from datetime import UTC, datetime
 
 import app_options
@@ -15,12 +22,13 @@ import events
 import manager
 import manager_core
 import pytest
+import shelly
 import timetable
 from backup_store import BackupStore
 from conftest import OPTIONS, A, B, C
-from credentials import BackupKeys, Credentials
+from credentials import BackupKeys, Credentials, DefaultConfigPasswords
 from events import EventLog
-from helpers import chunks, firmware_zip, stage_upload
+from helpers import chunks, firmware_zip, stage_upload, web_client
 
 
 async def test_partial_downloads_removed_at_start(net):
@@ -50,6 +58,14 @@ async def test_save_failure_keeps_previous_state(mgr, net, monkeypatch):
     assert data_paths.STATE_FILE.with_suffix(".bak").read_text() == backup
     assert "No space left" in mgr.storage_error
     assert mgr.public_state()["storage_error"]
+    # The state names the reason only, never a path below /data (the log keeps the whole error)
+
+    def failing_with_path(_fd):
+        raise OSError(28, "No space left on device", "/data/state.tmp")
+
+    monkeypatch.setattr(os, "fsync", failing_with_path)
+    assert mgr.save() is False
+    assert mgr.storage_error == "State could not be saved: No space left on device"
     assert not data_paths.STATE_FILE.with_suffix(".tmp").exists()
     monkeypatch.setattr(os, "fsync", real)
     assert mgr.save() and mgr.storage_error is None
@@ -81,9 +97,24 @@ async def test_restart_during_install_is_unconfirmed(net):
     assert m.progress is None and m.activity == {}
 
 
+KEY = bytes(range(32))  # key of the app for the password files of these tests
+
+
+def opened(path, key=KEY):
+    """The entries of a sealed password file as they were stored (device ID -> entry)."""
+    entries = {}
+    for device_id, sealed in json.loads(path.read_text()).items():
+        meta, entry = backup_store.open_sealed(
+            key, base64.b64decode(sealed), "wrong", backup_store.PURPOSE_DEVICE_PASSWORD
+        )
+        assert meta == {"id": device_id}
+        entries[device_id] = entry
+    return entries
+
+
 def test_no_shared_password_fallback(tmp_path):
     """Credentials only come from per-device entries."""
-    creds = Credentials(tmp_path / "c.json")
+    creds = Credentials(tmp_path / "c.json", lambda: KEY)
     assert creds.auth_for(A, 2) is None and creds.auth_for(A, 1) is None
 
 
@@ -101,14 +132,14 @@ def test_gen1_user_name_is_stored_only_when_not_admin(tmp_path):
     """A Gen1 entry carries "user" only for another name than "admin"; an entry without
     it (also of older versions) signs in as "admin"; Gen2+ entries have no user name."""
     path = tmp_path / "c.json"
-    creds = Credentials(path)
+    creds = Credentials(path, lambda: KEY)
     creds.store(A, Credentials.candidate(1, None, "pw-a"))
     creds.store(B, Credentials.candidate(1, None, "pw-b", "ops-1"))
     creds.store(C, Credentials.candidate(2, "shellyplus1-aa", "pw-c", "admin"))
-    saved = json.loads(path.read_text())
+    saved = opened(path)
     assert saved[A] == {"gen": 1, "password": "pw-a"} and saved[B] == {"gen": 1, "password": "pw-b", "user": "ops-1"}
     assert "user" not in saved[C]
-    again = Credentials(path)
+    again = Credentials(path, lambda: KEY)
     assert again.auth_for(A, 1).user == "admin" and again.username_for(A) == "admin"
     assert again.auth_for(B, 1).user == "ops-1" and again.username_for(B) == "ops-1"
     assert again.auth_for(C, 2).user == "admin" and again.username_for("unknown") == "admin"
@@ -363,19 +394,339 @@ def test_log_skips_entries_without_a_numeric_time(tmp_path):
 
 def test_credentials_write_error_is_reported(tmp_path):
     """A password file that cannot be written raises an error with a readable text
-    (never silently); the previous file stays as it was."""
+    (never silently); the previous file stays as it was, and so does the password in
+    memory (it is taken over only once it is saved)."""
     from shelly import DeviceAuth, ShellyError
 
     path = tmp_path / "c.json"
-    creds = Credentials(path)
+    creds = Credentials(path, lambda: KEY)
     creds.store(A, DeviceAuth(gen=1, password="first"))
-    saved = path.read_text()
+    assert opened(path)[A]["password"] == "first" and "first" not in path.read_text()
     assert oct(path.stat().st_mode & 0o777) == "0o600"
     path.unlink()
     path.mkdir()  # a directory in its place: the rename fails
     with pytest.raises(ShellyError, match="could not be saved"):
         creds.store(A, DeviceAuth(gen=1, password="second"))
-    assert not path.with_suffix(".tmp").exists() and "first" in saved
+    assert not path.with_suffix(".tmp").exists() and creds.auth_for(A, 1).password == "first"
+    # A password the device already uses (applied) is kept in memory despite the error
+    with pytest.raises(ShellyError, match="could not be saved"):
+        creds.store(A, DeviceAuth(gen=1, password="third"), applied=True)
+    assert creds.auth_for(A, 1).password == "third"
+    with pytest.raises(ShellyError, match="could not be saved"):
+        creds.remove(A, applied=True)
+    assert not creds.has_device_password(A)
+
+
+D = "0" * 31 + "d"  # a fourth device ID
+# Password file of an earlier version: plain Gen1 passwords (one with a user name) and a Gen2+ HA1
+PLAIN = {
+    A: {"gen": 1, "password": "pw-a"},
+    B: {"gen": 1, "password": "pw-b", "user": "ops-1"},
+    C: {"gen": 2, "realm": "shellyplus1-cc", "ha1": shelly.gen2_ha1("shellyplus1-cc", "pw-c")},
+}
+
+
+def test_plain_passwords_are_sealed_once_at_the_start(tmp_path, monkeypatch, caplog):
+    """Device passwords: a file of plain entries of an earlier version is sealed at the first
+    start (durable write) and read as before – no password or HA1 stays readable in the file or
+    reaches the log; the second start opens it without writing it again."""
+    path = tmp_path / "credentials.json"
+    path.write_text(json.dumps(PLAIN))
+    writes = []
+    real = data_paths.write_atomic
+
+    def recorded(target, content, *args, **kwargs):
+        writes.append(kwargs)
+        return real(target, content, *args, **kwargs)
+
+    monkeypatch.setattr(data_paths, "write_atomic", recorded)
+    with caplog.at_level(logging.DEBUG):
+        creds = Credentials(path, lambda: KEY)
+    assert creds.entries == PLAIN and creds.warning is None and writes == [{"durable": True, "private": True}]
+    text = path.read_text()
+    assert not any(secret in text for secret in ("pw-a", "pw-b", "ops-1", PLAIN[C]["ha1"], "shellyplus1-cc"))
+    assert opened(path) == PLAIN and oct(path.stat().st_mode & 0o777) == "0o600"
+    assert not any(secret in caplog.text for secret in ("pw-a", "pw-b", PLAIN[C]["ha1"], KEY.hex()))
+    assert "3 stored device password(s) sealed" in caplog.text and repr(creds) == "Credentials(3 device password(s))"
+    again = Credentials(path, lambda: KEY)
+    assert again.entries == PLAIN and path.read_text() == text and len(writes) == 1
+    assert again.auth_for(B, 1).user == "ops-1" and again.auth_for(C, 2).ha1 == PLAIN[C]["ha1"]
+
+
+def test_a_plain_file_stays_until_the_sealed_one_is_written(tmp_path, monkeypatch):
+    """Device passwords: if the sealed file cannot be written at the start (e.g. full disk) the
+    plain file stays complete and the passwords work; the next change that can be saved seals them."""
+    path = tmp_path / "credentials.json"
+    path.write_text(json.dumps(PLAIN))
+    real = data_paths.write_atomic
+
+    def full(*_args, **_kwargs):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(data_paths, "write_atomic", full)
+    creds = Credentials(path, lambda: KEY)
+    assert creds.entries == PLAIN and json.loads(path.read_text()) == PLAIN
+    monkeypatch.setattr(data_paths, "write_atomic", real)
+    creds.remove(A)
+    assert opened(path) == {B: PLAIN[B], C: PLAIN[C]}
+
+
+@pytest.mark.parametrize("content", ["{broken", "[1, 2]", '"text"'])
+def test_a_damaged_password_file_is_kept_aside(tmp_path, content):
+    """Device passwords: a file that is no JSON object is kept as credentials.damaged-<time>
+    (a second one never overwrites the first), the app starts without passwords and warns
+    until a password is saved again."""
+    from shelly import DeviceAuth
+
+    path = tmp_path / "credentials.json"
+    path.write_text(content)
+    creds = Credentials(path, lambda: KEY)
+    damaged = list(tmp_path.glob("credentials.damaged-*"))
+    assert creds.entries == {} and [p.read_text() for p in damaged] == [content] and not path.exists()
+    assert damaged[0].name in creds.warning
+    creds.store(A, DeviceAuth(gen=1, password="new"))
+    assert opened(path) == {A: {"gen": 1, "password": "new"}} and creds.warning is None
+    path.write_text(content)
+    assert Credentials(path, lambda: KEY).entries == {}
+    assert sorted(p.read_text() for p in tmp_path.glob("credentials.damaged-*")) == [content, content]
+
+
+def test_password_entries_of_another_shape_are_dropped(tmp_path):
+    """Device passwords: every entry is checked at the start; one of another shape (also a
+    sealed one bound to another device ID) is dropped with a warning, never stops the start."""
+    path = tmp_path / "credentials.json"
+    path.write_text(json.dumps({
+        **PLAIN,
+        D: {"gen": 1, "password": "bad\x01"},
+        "0" * 31 + "e": {"gen": 2, "realm": "shellyplus1-ee", "ha1": "XYZ"},
+        "0" * 31 + "f": {"gen": True, "password": "pw"},
+        "not-a-device-id": {"gen": 1, "password": "pw"},
+        "0" * 30 + "10": ["gen", 1],
+        "0" * 30 + "11": {"gen": 1, "password": "pw", "user": "a b"},
+        "0" * 30 + "12": {"gen": 2, "realm": "", "ha1": "0" * 64},
+    }))
+    creds = Credentials(path, lambda: KEY)
+    assert creds.entries == PLAIN and "7 stored device password(s) were damaged" in creds.warning
+    assert opened(path) == PLAIN
+    moved = json.loads(path.read_text())
+    moved[D] = moved[A]  # copied by hand to another device ID
+    path.write_text(json.dumps(moved))
+    assert D not in Credentials(path, lambda: KEY).entries
+
+
+def test_sealing_a_plain_file_with_dropped_entries_keeps_a_copy(tmp_path, monkeypatch):
+    """Device passwords: a plain file of an earlier version with an entry of another shape is
+    kept as credentials.damaged-<time> (mode 0600) before the sealed file replaces it, so the
+    dropped entry is not lost; if that copy cannot be written the plain file stays as it is
+    and is not sealed. A plain file without dropped entries leaves no copy."""
+    path = tmp_path / "credentials.json"
+    content = json.dumps({**PLAIN, D: {"gen": 1, "password": "bad\x01"}})
+    path.write_text(content)
+    real = data_paths.write_atomic
+
+    def no_copy(target, *args, **kwargs):
+        if ".damaged-" in target.name:
+            raise OSError(28, "No space left on device")
+        return real(target, *args, **kwargs)
+
+    monkeypatch.setattr(data_paths, "write_atomic", no_copy)
+    assert Credentials(path, lambda: KEY).entries == PLAIN
+    assert path.read_text() == content and not list(tmp_path.glob("credentials.damaged-*"))
+    monkeypatch.setattr(data_paths, "write_atomic", real)
+    creds = Credentials(path, lambda: KEY)
+    damaged = list(tmp_path.glob("credentials.damaged-*"))
+    assert creds.entries == PLAIN and opened(path) == PLAIN
+    assert [p.read_text() for p in damaged] == [content] and oct(damaged[0].stat().st_mode & 0o777) == "0o600"
+    assert not list(tmp_path.glob("*.tmp"))
+    path.write_text(json.dumps(PLAIN))
+    Credentials(path, lambda: KEY)
+    assert len(list(tmp_path.glob("credentials.damaged-*"))) == 1
+
+
+def test_a_change_after_a_failed_copy_copies_the_plain_file_first(tmp_path, monkeypatch):
+    """Device passwords: when the copy of a plain file with dropped entries failed at the
+    start, the next change in the same run copies it first; while that copy still fails the
+    change is refused and the plain file stays as it is."""
+    from shelly import DeviceAuth, ShellyError
+
+    path = tmp_path / "credentials.json"
+    content = json.dumps({**PLAIN, D: {"gen": 1, "password": "bad\x01"}})
+    path.write_text(content)
+    real = data_paths.write_atomic
+
+    def no_copy(target, *args, **kwargs):
+        if ".damaged-" in target.name:
+            raise OSError(28, "No space left on device")
+        return real(target, *args, **kwargs)
+
+    monkeypatch.setattr(data_paths, "write_atomic", no_copy)
+    creds = Credentials(path, lambda: KEY)
+    with pytest.raises(ShellyError, match="could not be saved"):
+        creds.store(A, DeviceAuth(gen=1, password="new"))
+    assert path.read_text() == content and not list(tmp_path.glob("credentials.damaged-*"))
+    monkeypatch.setattr(data_paths, "write_atomic", real)
+    creds.store(A, DeviceAuth(gen=1, password="new"))
+    assert [p.read_text() for p in tmp_path.glob("credentials.damaged-*")] == [content]
+    assert opened(path)[A] == {"gen": 1, "password": "new"}
+
+
+def test_without_the_key_no_password_is_available_and_nothing_is_written(tmp_path):
+    """Device passwords: while the key of the app cannot be read (or was not written) no
+    stored password is available and the file is never written – neither sealed nor plain
+    files of an earlier version; storing is refused with the reason."""
+    import credentials
+    from shelly import DeviceAuth, ShellyError
+
+    path = tmp_path / "credentials.json"
+    Credentials(path, lambda: KEY).store(A, DeviceAuth(gen=1, password="pw-a"))
+    sealed = path.read_bytes()
+    off = Credentials(path, lambda: None)
+    assert off.entries == {} and not off.has_device_password(A) and off.warning == credentials.PASSWORDS_KEY_OFF
+    with pytest.raises(ShellyError, match="key of the app"):
+        off.store(B, DeviceAuth(gen=1, password="pw-b"))
+    off.remove(A)  # not available: nothing to forget
+    assert path.read_bytes() == sealed
+    path.write_text(json.dumps(PLAIN))
+    assert Credentials(path, lambda: None).entries == {} and json.loads(path.read_text()) == PLAIN
+    fresh = Credentials(tmp_path / "none.json", lambda: None)
+    assert fresh.warning is None  # nothing stored, nothing lost
+    with pytest.raises(ShellyError, match="key of the app"):
+        fresh.store(A, DeviceAuth(gen=1, password="pw-a"))
+    assert not (tmp_path / "none.json").exists()
+
+
+def test_an_unreadable_password_file_is_left_as_it_is(tmp_path, monkeypatch):
+    """Device passwords: a file that cannot be read (disk error) is neither renamed nor
+    written until the next start; no password is available meanwhile."""
+    import credentials
+    from shelly import DeviceAuth, ShellyError
+
+    path = tmp_path / "credentials.json"
+    Credentials(path, lambda: KEY).store(A, DeviceAuth(gen=1, password="pw-a"))
+    sealed = path.read_bytes()
+    real = type(path).read_text
+
+    def failing(self, *args, **kwargs):
+        if self == path:
+            raise OSError(5, "Input/output error")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(type(path), "read_text", failing)
+    off = Credentials(path, lambda: KEY)
+    assert off.entries == {} and off.warning == credentials.PASSWORDS_UNREADABLE
+    with pytest.raises(ShellyError, match="cannot be read"):
+        off.store(B, DeviceAuth(gen=1, password="pw-b"))
+    monkeypatch.setattr(type(path), "read_text", real)
+    assert path.read_bytes() == sealed and not list(tmp_path.glob("*.damaged-*"))
+    assert Credentials(path, lambda: KEY).entries == {A: {"gen": 1, "password": "pw-a"}}
+
+
+def test_passwords_sealed_with_another_key_or_purpose_stay_in_the_file(tmp_path):
+    """Device passwords: an entry the key cannot open (key replaced) is not used but stays in
+    the file, so it opens again with the matching key; a new password for that device or
+    its removal replaces it. An entry sealed for another purpose (a default-config password)
+    or without a purpose is never taken for a device password."""
+    from shelly import DeviceAuth
+
+    path = tmp_path / "credentials.json"
+    Credentials(path, lambda: KEY).store(A, DeviceAuth(gen=1, password="pw-a"))
+    replaced = Credentials(path, lambda: bytes(32))
+    assert replaced.entries == {} and "1 stored device password(s) cannot be read" in replaced.warning
+    replaced.store(B, DeviceAuth(gen=1, password="pw-b"))
+    assert set(json.loads(path.read_text())) == {A, B}
+    back = Credentials(path, lambda: KEY)  # the matching key file is back
+    assert back.entries == {A: {"gen": 1, "password": "pw-a"}} and "1 stored device password(s)" in back.warning
+    back.remove(B)
+    assert set(json.loads(path.read_text())) == {A} and back.warning is None
+    stored = json.loads(path.read_text())
+    other = backup_store.seal(KEY, {"id": C}, PLAIN[C], purpose=backup_store.PURPOSE_DEFAULT_PASSWORD)
+    stored[C] = base64.b64encode(other).decode()
+    stored[D] = base64.b64encode(unmarked_seal(KEY, {"id": D}, PLAIN[A])).decode()
+    path.write_text(json.dumps(stored))
+    mixed = Credentials(path, lambda: KEY)
+    assert set(mixed.entries) == {A} and "2 stored device password(s) cannot be read" in mixed.warning
+
+
+def unmarked_seal(key, meta, data):
+    """Content sealed as before the header named a purpose (no field "purpose")."""
+    nonce = secrets.token_bytes(backup_store.NONCE_BYTES)
+    header = {"format": backup_store.FORMAT, "format_version": backup_store.FORMAT_VERSION, "nonce": nonce.hex()}
+    head = json.dumps(header).encode()
+    enc_key, mac_key = backup_store._subkeys(key, nonce)
+    payload = zlib.compress(json.dumps({"meta": meta, "data": data}).encode())
+    body = backup_store.MAGIC + len(head).to_bytes(4, "big") + head + backup_store._crypt(enc_key, nonce, payload)
+    return body + hmac.new(mac_key, body, hashlib.sha256).digest()
+
+
+@pytest.mark.parametrize(("cls", "ident"), [(BackupKeys, "0" * 16), (DefaultConfigPasswords, A)])
+def test_unreadable_files_of_sealed_secrets_are_never_overwritten(tmp_path, monkeypatch, cls, ident):
+    """Stored keys of device backups and passwords of default configurations: a file that
+    cannot be read is left as it is (storing is refused) until the option is switched off;
+    a secret whose write failed is not kept in memory; entries sealed before the header named
+    a purpose still open, and a new entry carries its purpose."""
+    from shelly import ShellyError
+
+    path = tmp_path / "secrets.json"
+    store = cls(path, lambda: KEY)
+    store.store(ident, "secret-1")
+    assert backup_store.read_header(base64.b64decode(store.entries[ident]))[0]["purpose"] == cls.PURPOSE
+    real = data_paths.write_atomic
+
+    def full(*_args, **_kwargs):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(data_paths, "write_atomic", full)
+    other = "f" * len(ident)
+    with pytest.raises(ShellyError, match="could not be saved"):
+        store.store(other, "secret-2")
+    assert not store.has(other) and store.get(ident) == "secret-1"
+    monkeypatch.setattr(data_paths, "write_atomic", real)
+    old = unmarked_seal(KEY, {"id": other}, {cls.FIELD: "old"})
+    path.write_text(json.dumps({other: base64.b64encode(old).decode()}))
+    assert cls(path, lambda: KEY).get(other) == "old"
+    for content in ("{broken", "[1]"):
+        path.write_text(content)
+        off = cls(path, lambda: KEY)
+        assert off.entries == {}
+        with pytest.raises(ShellyError, match="cannot be read"):
+            off.store(ident, "secret-3")
+        off.remove(ident)
+        assert path.read_text() == content
+        assert off.clear() == 0 and json.loads(path.read_text()) == {}
+        off.store(ident, "secret-4")  # emptied by the option: writable again
+        assert cls(path, lambda: KEY).get(ident) == "secret-4"
+
+
+async def test_a_key_that_cannot_be_written_does_not_stop_the_app(net, monkeypatch):
+    """Key of the app: if it cannot be written at the first start (full disk) the app starts
+    anyway – backups off with the warning of the tab, no device password available or stored,
+    a plain password file of an earlier version left as it was, the warning in the status line."""
+    import credentials
+    from backup_store import BackupError
+    from shelly import DeviceAuth, ShellyError
+
+    data_paths.CREDENTIALS_FILE.write_text(json.dumps(PLAIN))
+    real = data_paths.write_atomic
+
+    def full(path, *args, **kwargs):
+        if path.name == backup_store.KEY_FILE:
+            raise OSError(28, "No space left on device")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(data_paths, "write_atomic", full)
+    m = manager.Manager(dict(OPTIONS), session=None, token="t")
+    assert m.backups.key is None and m.backups.warning == backup_store.KEY_UNREADABLE
+    assert not (data_paths.BACKUP_DIR / backup_store.KEY_FILE).exists()
+    assert m.credentials.entries == {} and json.loads(data_paths.CREDENTIALS_FILE.read_text()) == PLAIN
+    assert m.public_state()["storage_error"] == credentials.PASSWORDS_KEY_OFF
+    with pytest.raises(ShellyError, match="key of the app"):
+        m.credentials.store(A, DeviceAuth(gen=1, password="pw-a"))
+    with pytest.raises(BackupError, match="backups are off"):
+        m.backups.add({"id": "0" * 16, "mac": "AABBCC00000A", "gen": 2, "at": 1_700_000_000}, {"config": {}})
+    monkeypatch.setattr(data_paths, "write_atomic", real)
+    later = manager.Manager(dict(OPTIONS), session=None, token="t")  # the next start writes the key and seals
+    assert later.backups.key is not None and later.credentials.entries == PLAIN
+    assert opened(data_paths.CREDENTIALS_FILE, later.backups.key) == PLAIN
 
 
 def test_log_mark_grows_within_one_second(tmp_path, monkeypatch):
@@ -605,6 +956,68 @@ async def test_times_of_the_state_file_must_be_finite_and_in_range(mgr, net):
     assert [item["id"] for item in m.schedules] == ["a" * 12]  # the damaged one is dropped with a warning
 
 
+async def test_fields_of_another_type_in_the_state_file_never_break_the_lists(mgr, net, caplog):
+    """State file edited by hand: device fields the lists compare, sort or compute with
+    (name, firmware ID, generation, provided file, times of the last check) of another type
+    are dropped at the start with a warning; a store entry whose generation, firmware ID or
+    version has another type is dropped (the file stays), a size of another type is read again
+    from the file and a kept changelog is checked. /api/state, the Firmware and Settings tabs
+    and the changelog and downgrades of a device answer instead of failing at every call."""
+    await mgr.scan()
+    mgr.save()
+    base = json.loads(data_paths.STATE_FILE.read_text())
+    holder = next(key for key, dev in base["devices"].items() if dev.get("file"))
+    name = base["devices"][holder]["file"]
+    size = (data_paths.FW_DIR / name).stat().st_size
+
+    async def answers(m):
+        client = await web_client(m)
+        try:
+            routes = ["/api/state", "/api/firmware", "/api/settings", f"/api/firmware/{name}/changelog"]
+            routes += [f"/api/devices/{key}/{what}" for key in m.devices for what in ("changelog", "downgrades")]
+            return {route: (await client.get(route)).status for route in routes}
+        finally:
+            await client.close()
+
+    state = json.loads(json.dumps(base))
+    state["devices"][A].update(name=["Kitchen"], type={"x": 1}, gen="2", last_success="yesterday", last_check=[1])
+    state["devices"][holder]["file"] = 7
+    state["firmware"][name].update(size="big", changelog={"date": 5, "entries": [5, {"text": "Fix", "category": 5}]})
+    data_paths.STATE_FILE.write_text(json.dumps(state))
+    m = manager.Manager(dict(OPTIONS), session=None, token="t")
+    assert set((await answers(m)).values()) == {200}
+    assert not {"name", "type", "gen", "last_success", "last_check"} & set(m.devices[A]) and "file" not in m.devices[holder]
+    assert m.firmware[name]["size"] == size
+    assert m.firmware[name]["changelog"] == {"date": None, "entries": [{"text": "Fix", "category": None}]}
+    assert any(r.getMessage() == "Device with a damaged name: damaged device fields dropped: name, type, gen, last_check, "
+               "last_success" for r in caplog.records)
+    state = json.loads(json.dumps(base))
+    state["firmware"][name]["gen"] = "2"
+    data_paths.STATE_FILE.write_text(json.dumps(state))
+    m = manager.Manager(dict(OPTIONS), session=None, token="t")
+    assert name not in m.firmware and (data_paths.FW_DIR / name).is_file()
+    statuses = await answers(m)
+    assert statuses.pop(f"/api/firmware/{name}/changelog") == 404 and set(statuses.values()) == {200}  # no entry
+    assert any(f"Damaged store entry {name} dropped (gen)" in r.getMessage() for r in caplog.records)
+
+
+def test_log_entries_of_another_shape_are_dropped(tmp_path, caplog):
+    """Activity log edited by hand: an entry whose event is no text (it would stop the start)
+    or whose list of findings, ignored devices or stopped scripts is no list (it would break
+    the Logs tab and the text of a bug ticket) is dropped with a warning; the file is
+    written again without it."""
+    path = tmp_path / "events.json"
+    now = int(datetime.now(UTC).timestamp())
+    lines = [{"ts": now, "kind": "check", "ok": True, "findings": [], "id": "0" * 12},
+             {"ts": now, "kind": "backup", "event": ["stored"]}, {"ts": now, "kind": "check", "findings": 5},
+             {"ts": now, "kind": "check", "ignored": "Hall"}, {"ts": now, "kind": "backup", "scripts_stopped": {"a": 1}}]
+    path.write_text("".join(json.dumps(line) + "\n" for line in lines))
+    log = EventLog(path, 90, 1000)
+    assert log.entries == [lines[0]] and log.latest() == now * 1000 + 1
+    assert [json.loads(line) for line in path.read_text().splitlines()] == [lines[0]]
+    assert any("4 damaged log entries dropped" in r.getMessage() for r in caplog.records)
+
+
 @pytest.mark.parametrize("ts", ["1e300", "NaN", "Infinity", "100000000000000000000000000000"])
 def test_log_entry_with_an_unusable_time_is_dropped(tmp_path, ts):
     """Activity log: an entry whose time is not finite or beyond any date is dropped (the
@@ -623,7 +1036,9 @@ def test_files_nested_too_deeply_do_not_stop_the_start(tmp_path, net):
     the app; the list of the backups is then built again from the backup files."""
     path = tmp_path / "deep.json"
     path.write_text(DEEP)
-    assert Credentials(path).entries == {}
+    assert Credentials(path, lambda: KEY).entries == {}
+    assert [p.read_text() for p in tmp_path.glob("deep.damaged-*")] == [DEEP]  # kept, not overwritten
+    path.write_text(DEEP)
     assert BackupKeys(path, lambda: None).entries == {}
     assert changelog.Changelogs(path).data == {}
     data_paths.SETTINGS_FILE.write_text(DEEP)

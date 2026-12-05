@@ -44,6 +44,30 @@ async def test_settings_view_has_no_secrets(client):
     assert "shelly_password" not in settings and "download_base_url" in settings
 
 
+async def test_device_passwords_never_reach_files_state_api_or_log(client, mgr, net, caplog):
+    """Device passwords: neither a Gen1 password nor a Gen2+ HA1 – nor the key of the app that
+    seals them – is readable in the password file, the state file, the state and settings
+    answers or the log, also not when the passwords are opened again at the next start."""
+    import data_paths
+    import manager
+    import shelly
+    from conftest import OPTIONS, A, B
+
+    ha1 = shelly.gen2_ha1("shellyplus1-bb", "Secret-Gen2")
+    await mgr.scan()
+    with caplog.at_level(logging.DEBUG):
+        mgr.credentials.store(A, shelly.DeviceAuth(gen=1, password="Secret-Gen1", user="ops-1"))
+        mgr.credentials.store(B, shelly.DeviceAuth(gen=2, realm="shellyplus1-bb", ha1=ha1))
+        mgr.save()
+        answers = [await (await client.get(path)).text() for path in ("/api/state", "/api/settings")]
+        again = manager.Manager(dict(OPTIONS), session=None, token="t")
+    assert again.credentials.auth_for(A, 1).password == "Secret-Gen1" and again.credentials.auth_for(B, 2).ha1 == ha1
+    files = [data_paths.CREDENTIALS_FILE.read_text(), data_paths.STATE_FILE.read_text()]
+    for text in [*answers, *files, caplog.text]:
+        assert not any(secret in text for secret in ("Secret-Gen1", "Secret-Gen2", ha1, mgr.backups.key.hex()))
+    assert '"password_set":true' in answers[0].replace(" ", "")
+
+
 @pytest.fixture
 async def dl(mgr, monkeypatch):
     """Test client of the download server (serving files see test_install)."""
@@ -126,6 +150,75 @@ async def test_idle_connections_to_the_download_server_are_closed(mgr, monkeypat
         assert time.monotonic() - started < 3
         writer.close()
     finally:
+        await runner.cleanup()
+
+
+async def _closed_by_server(reader):
+    """True if the server closed (or reset) the connection without an answer within 2 s."""
+    try:
+        return await asyncio.wait_for(reader.read(), 2) == b""
+    except ConnectionResetError:
+        return True
+
+
+async def _answers_404(reader, writer):
+    """One request on an open connection gets its 404 answer (head only)."""
+    writer.write(b"GET /index.html HTTP/1.1\r\nHost: a\r\n\r\n")
+    await writer.drain()
+    return (await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 5)).startswith(b"HTTP/1.1 404")
+
+
+@pytest.mark.parametrize(("total", "per_client"), [(64, 2), (2, 8)])
+async def test_open_connections_to_the_download_server_are_capped(mgr, monkeypatch, caplog, total, per_client):
+    """Download server: open connections are limited in all (MAX_CONNECTIONS) and per client
+    address (MAX_CONNECTIONS_PER_CLIENT; both shortened here); a connection beyond a limit is
+    closed at once without an answer and logged as one warning, the admitted ones keep
+    working, and a closed connection frees its place."""
+    assert (download_server.MAX_CONNECTIONS, download_server.MAX_CONNECTIONS_PER_CLIENT) == (128, 40)
+    monkeypatch.setattr(download_server, "MAX_CONNECTIONS", total)
+    monkeypatch.setattr(download_server, "MAX_CONNECTIONS_PER_CLIENT", per_client)
+    runner = await main.start_site(download_server.build_download_app(mgr), 0, 5, capped=True)
+    opened = []
+    try:
+        port = runner.addresses[0][1]
+        for _ in range(2):
+            opened.append(await asyncio.open_connection("127.0.0.1", port))
+            await asyncio.sleep(0.05)  # admitted before the next one arrives
+        with caplog.at_level(logging.WARNING):
+            reader, writer = await asyncio.open_connection("127.0.0.1", port)
+            assert await _closed_by_server(reader)
+            writer.close()
+        refused = [r.getMessage() for r in caplog.records if r.getMessage().startswith("Connection refused: limit of 2")]
+        assert len(refused) == 1 and refused[0].endswith(" from 127.0.0.1")
+        assert all([await _answers_404(*pair) for pair in opened])
+        opened.pop()[1].close()
+        await asyncio.sleep(0.1)
+        opened.append(await asyncio.open_connection("127.0.0.1", port))
+        assert await _answers_404(*opened[-1])
+    finally:
+        for _reader, writer in opened:
+            writer.close()
+        await runner.cleanup()
+
+
+async def test_parallel_installations_from_one_address_fit_the_connection_limit(mgr):
+    """Download server: Shellys behind a NAT router share one address – the largest number
+    of parallel installations (option max_parallel_installs) plus one connection per
+    installation for a retry, all from one address, are admitted and answered."""
+    import app_options
+
+    most = app_options.INT_RANGES["max_parallel_installs"][1]
+    runner = await main.start_site(download_server.build_download_app(mgr), 0, 5, capped=True)
+    opened = []
+    try:
+        port = runner.addresses[0][1]
+        for _ in range(2 * most):
+            opened.append(await asyncio.open_connection("127.0.0.1", port))
+        await asyncio.sleep(0.1)
+        assert all([await _answers_404(*pair) for pair in opened])
+    finally:
+        for _reader, writer in opened:
+            writer.close()
         await runner.cleanup()
 
 

@@ -15,7 +15,17 @@ from events import user_from
 from manager import Manager
 from shelly import ShellyError
 from shelly_cloud import FW_NAME_RE, MAX_FW_SIZE
-from web_base import UPLOAD_CHUNK, Background, Handlers, guarded, json_body, part_headers, send_export, translated
+from web_base import (
+    UPLOAD_CHUNK,
+    Background,
+    Handlers,
+    guarded,
+    json_body,
+    not_stored,
+    part_headers,
+    send_export,
+    translated,
+)
 
 
 class FirmwareRoutes(Handlers):
@@ -94,12 +104,15 @@ class FirmwareRoutes(Handlers):
     async def firmware_upload_confirm(self, request: web.Request) -> web.StreamResponse:
         """Step 2: register the staged upload with type, version and an optional SHA-256."""
         body = await json_body(request)
-        entry = translated(
-            lambda: self.mgr.confirm_upload(
-                body.get("token"), body.get("type"), body.get("version"), body.get("sha256"), user_from(request.headers)
-            ),
-            conflict=(ShellyError, OSError),
-        )
+        try:
+            entry = translated(
+                lambda: self.mgr.confirm_upload(
+                    body.get("token"), body.get("type"), body.get("version"), body.get("sha256"),
+                    user_from(request.headers),
+                ),
+            )
+        except OSError as err:  # the reason only, no path below /data
+            raise not_stored(err, "Upload not stored") from None
         return web.json_response({"stored": entry["name"], "type": entry["type"], "version": entry["version"]})
 
     async def firmware_upload_cancel(self, request: web.Request) -> web.StreamResponse:
@@ -147,8 +160,10 @@ class FirmwareRoutes(Handlers):
             )
         except ValueError as err:
             raise web.HTTPBadRequest(text=str(err)) from None
-        except (ShellyError, OSError) as err:
+        except ShellyError as err:
             raise web.HTTPConflict(text=str(err)) from None
+        except OSError as err:  # the reason only, no path below /data
+            raise not_stored(err, "Store import not stored") from None
         return web.json_response(counts)
 
     async def store_import_cancel(self, request: web.Request) -> web.StreamResponse:

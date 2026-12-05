@@ -461,6 +461,20 @@ async def test_key_that_cannot_be_stored_discards_the_backup(net, shellys, monke
     assert mgr.backup_job["results"][0]["result"] == "refused" and not mgr.backups.of("AABBCC00000A")
 
 
+async def test_an_unreadable_file_of_stored_keys_is_never_overwritten(net, shellys):
+    """Stored keys: a file that cannot be read at the start is left as it is – a device backup
+    whose key would be stored is refused and discarded (the keys in the file are not replaced
+    by an empty list); switching the option off empties it, as the option asks."""
+    data_paths.BACKUP_KEYS_FILE.write_text("{broken")
+    mgr = await native_manager(net, shellys, backup_keys_store=True)
+    ids = mgr.reserve_backup_run([A], "native")
+    await mgr.run_backups(ids, "alice")
+    assert mgr.backup_job["results"][0]["result"] == "refused" and not mgr.backups.of("AABBCC00000A")
+    assert data_paths.BACKUP_KEYS_FILE.read_text() == "{broken" and not mgr.backup_keys.entries
+    await mgr.save_options({"backup_keys_store": False}, "alice")
+    assert json.loads(data_paths.BACKUP_KEYS_FILE.read_text()) == {}
+
+
 async def test_device_waiting_for_its_turn_is_checked_again_before_its_restart(net, shellys, monkeypatch):
     """One device backup at a time: work that started on a waiting device (here Reload
     Device Info) refuses its device backup when its turn comes – it is never restarted
@@ -858,6 +872,30 @@ async def test_device_backup_run_stops_a_device_that_takes_too_long(net, shellys
     (result,) = mgr.backup_job["results"]
     assert result["result"] == "refused" and result["detail"] == manager_backups.DEVICE_RUN_SLOW
     assert mgr.backup_job["keys"] == 0 and A not in mgr.restarting and not mgr.backups.of("AABBCC00000A")
+
+
+async def test_restore_upload_stops_a_device_that_takes_too_long(net, shellys, monkeypatch):
+    """Restore of a device backup: a device that takes the blocks of the upload ever so slowly
+    is stopped after DEVICE_RUN_S – the restore fails with its own text (the device answered,
+    it was only slow) before Sys.RestoreBackup is sent, and the device is no longer "restoring"."""
+    mgr = await native_manager(net, shellys)
+    entry, keys = await make_native(mgr)
+    device = fake(shellys, net, A)
+    answer = device.rpc
+
+    async def slow(method, params=None):
+        if method == "Sys.UploadBackup":
+            await asyncio.sleep(30)
+        return await answer(method, params)
+
+    monkeypatch.setattr(device, "rpc", slow)
+    monkeypatch.setattr(manager_backups, "DEVICE_RUN_S", 0.2)
+    mgr.reserve_restore(entry["id"], None, None, "alice", key=keys[0]["key"], erase_acknowledged=True)
+    await mgr.run_restore()
+    job = mgr.restore_job
+    assert job["finished"] and job["result"] is None and job["error"] == manager_backups.UPLOAD_SLOW
+    assert device.restored == [] and A not in mgr.restoring and mgr._restore_key is None
+    assert mgr.events.entries[-1]["event"] == "restore_failed"
 
 
 async def test_restore_of_a_device_backup_to_another_listed_device_of_the_model(net, shellys):

@@ -70,16 +70,16 @@ from manager_core import (
     BLOCK_STORE_IMPORT,
     BLOCKER_TEXTS,
     PENDING,
-    STATUS_ERROR,
     STATUS_INSTALLING,
     STATUS_SKIPPED,
     Device,
     markdown_text,
     needs_review,
+    other_shelly_found,
     unexpected_text,
 )
 from manager_installs import Installs
-from shelly import ANOTHER_SHELLY, AUTO, UNSUPPORTED, ShellyError, error_text, plain, usable_time
+from shelly import AUTO, UNSUPPORTED, ShellyError, error_text, plain, usable_time
 
 log = logging.getLogger("sfm.manager")
 
@@ -97,16 +97,17 @@ PLAN_WAIT_TEXTS = {
     BLOCK_RESTARTING: "the device was restarting",
 }
 NOTIFY_TITLE_PLAN = "Shelly firmware: scheduled installation"
-# Why a scheduled installation does not start while the last check found another Shelly at the
-# device's address: a check keeps the plan then (the entry stays as it is), at its time it lapses
+# Why a scheduled installation does not start while a check found another Shelly at the device's
+# address (other_shelly_found): a check keeps the plan then (the entry stays as it is), at its time it lapses
 PLAN_OTHER_DEVICE = "another Shelly answers at the device's address"
 SCHEDULE_USER = "Schedule"  # user of a run started by its time (log)
 
 
 def _other_device(dev: Device) -> bool:
-    """The last check of the device found another Shelly at its address
-    (shelly.OtherDeviceError): its error stays until a check reaches the device again."""
-    return dev.get("status") == STATUS_ERROR and dev.get("message") == ANOTHER_SHELLY
+    """A check found another Shelly at the device's address (shelly.OtherDeviceError) and
+    the device itself has not answered there since: a check or Reload Device Info that finds
+    it again ends this (other_shelly_found)."""
+    return other_shelly_found(dev)
 
 
 def _clock(ts: float | int | None, tz: Any) -> str | None:
@@ -484,8 +485,9 @@ class Schedules(Installs):
         """After a check: a plan that no longer fits its approval (see _plan_invalid)
         lapses at once (logged and notified; notified at its time would be too late
         to act on). Exception: another Shelly at the device's address (PLAN_OTHER_DEVICE)
-        leaves the entry with its plan as it is; a check that reaches the device again
-        before the time lets it run, otherwise it lapses at its time."""
+        leaves the entry with its plan as it is; a check, or a Reload Device Info that
+        finds the device itself again (its state from before comes back, see
+        own_shelly_answered), before the time lets it run, otherwise it lapses at its time."""
         for device_id, dev in self.devices.items():
             plan = dev.get("planned")
             if not plan:

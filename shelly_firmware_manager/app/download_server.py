@@ -15,11 +15,13 @@ Deliberately minimal:
   download server (Installs.record_served). HEAD never counts; no request of its own.
 """
 
+import asyncio
 import logging
 import re
 import time
 from collections.abc import Callable
 from pathlib import Path
+from typing import cast
 
 import data_paths
 from aiohttp import web
@@ -45,6 +47,17 @@ TEST_ANSWER = "Shelly Firmware Manager: connection test\n"  # body of the test a
 DOWNLOAD_TEXTS = ("Download rejected: %s from %s", "%d more rejected download request(s) from %s since %s")
 # The same for requests aiohttp's HTTP parser refuses (ParserErrorLog; on both servers)
 INVALID_TEXTS = ("Invalid HTTP request rejected: %s from %s", "%d more invalid HTTP request(s) from %s since %s")
+# The same for connections beyond a limit of ConnectionCap
+CAP_TEXTS = ("Connection refused: %s from %s", "%d more refused connection(s) from %s since %s")
+
+# Open connections to the download server (ConnectionCap), in all and per client address.
+# A Shelly fetches its file over one connection; the limits leave room for the largest
+# number of parallel installations (option max_parallel_installs, at most 20) with one
+# more connection each (a retry while the previous connection is still open, the
+# connection test) – also from one address, as Shellys behind a NAT router share it –
+# while one LAN client cannot hold sockets without end.
+MAX_CONNECTIONS = 128
+MAX_CONNECTIONS_PER_CLIENT = 40
 
 
 class RejectLog:
@@ -104,6 +117,121 @@ class ParserErrorLog(logging.Filter):
         client = str(args[0]) if args and args[0] else "?"
         self.rejects.rejected(type(error).__name__, client)
         return False
+
+
+class ConnectionCap:
+    """Limit of the open connections of one server, in all and per client address
+    (asyncio protocol factory). A connection beyond a limit is closed as soon as it is made,
+    before anything is read from it, and counted in a RejectLog (one warning per client
+    address and window); every other connection is handed to aiohttp's handler."""
+
+    def __init__(self, factory: Callable[[], asyncio.Protocol], total: int, per_client: int) -> None:
+        """factory: aiohttp's protocol factory (the runner's server); total and per_client:
+        the most open connections in all and of one client address."""
+        self.factory = factory
+        self.total = total
+        self.per_client = per_client
+        self.clients: dict[str, int] = {}  # client address -> open connections
+        self.rejects = RejectLog(CAP_TEXTS)
+
+    def __call__(self) -> asyncio.Protocol:
+        """Protocol of a new connection."""
+        return CappedConnection(self)
+
+    def admit(self, client: str) -> bool:
+        """Count a new connection of client, or log it and return False beyond a limit."""
+        if sum(self.clients.values()) >= self.total:
+            self.rejects.rejected(f"limit of {self.total} open connections reached", client)
+            return False
+        if self.clients.get(client, 0) >= self.per_client:
+            self.rejects.rejected(f"limit of {self.per_client} open connections per address reached", client)
+            return False
+        self.clients[client] = self.clients.get(client, 0) + 1
+        return True
+
+    def release(self, client: str) -> None:
+        """A counted connection of client was closed."""
+        left = self.clients.get(client, 0) - 1
+        if left > 0:
+            self.clients[client] = left
+        else:
+            self.clients.pop(client, None)
+
+
+class CappedConnection(asyncio.Protocol):
+    """One connection behind a ConnectionCap: admitted when it is made (its client address
+    is known only then, and asyncio calls connection_made one connection at a time, so the
+    count is exact), then every event goes to a handler of aiohttp; a refused connection is
+    aborted and never reaches aiohttp."""
+
+    def __init__(self, cap: ConnectionCap) -> None:
+        """Connection of cap, not made yet."""
+        self.cap = cap
+        self.client = "?"
+        self.inner: asyncio.Protocol | None = None  # aiohttp's handler while the connection is admitted
+
+    def connection_made(self, transport: asyncio.BaseTransport) -> None:
+        """Admit the connection and hand it to aiohttp, or abort it beyond a limit."""
+        peer = transport.get_extra_info("peername")
+        self.client = str(peer[0]) if isinstance(peer, tuple) and peer else "?"
+        if not self.cap.admit(self.client):
+            cast(asyncio.Transport, transport).abort()  # a TCP connection: closed at once, nothing sent
+            return
+        self.inner = self.cap.factory()
+        self.inner.connection_made(transport)
+
+    def data_received(self, data: bytes) -> None:
+        """Received bytes go to aiohttp."""
+        if self.inner is not None:
+            self.inner.data_received(data)
+
+    def eof_received(self) -> bool | None:
+        """The client ended its sending side: aiohttp decides (None: close the connection)."""
+        return self.inner.eof_received() if self.inner is not None else None
+
+    def pause_writing(self) -> None:
+        """Flow control of the transport goes to aiohttp."""
+        if self.inner is not None:
+            self.inner.pause_writing()
+
+    def resume_writing(self) -> None:
+        """Flow control of the transport goes to aiohttp."""
+        if self.inner is not None:
+            self.inner.resume_writing()
+
+    def connection_lost(self, exc: Exception | None) -> None:
+        """Free the place of an admitted connection and tell aiohttp."""
+        inner, self.inner = self.inner, None
+        if inner is not None:
+            self.cap.release(self.client)
+            inner.connection_lost(exc)
+
+
+class CappedSite(web.BaseSite):
+    """TCP site on all interfaces of the container whose connections pass a ConnectionCap
+    (MAX_CONNECTIONS, MAX_CONNECTIONS_PER_CLIENT): the download server is reachable from the
+    whole LAN without authentication. The runner stops it like any other site."""
+
+    def __init__(self, runner: web.BaseRunner, port: int) -> None:
+        """Site of runner (set up) on port (0: any free port)."""
+        super().__init__(runner)
+        server = runner.server
+        if server is None:  # BaseSite has refused this already
+            raise RuntimeError("Call runner.setup() before making a site")
+        self.port = port
+        self.cap = ConnectionCap(server, MAX_CONNECTIONS, MAX_CONNECTIONS_PER_CLIENT)
+
+    @property
+    def name(self) -> str:
+        """Address of the site."""
+        return f"http://0.0.0.0:{self.port}"
+
+    async def start(self) -> None:
+        """Listen on all interfaces (required in the container; access is checked per request)."""
+        await super().start()
+        self._server = await asyncio.get_running_loop().create_server(
+            self.cap, "0.0.0.0", self.port  # nosec B104  # noqa: S104
+        )
 
 
 HEADERS = {

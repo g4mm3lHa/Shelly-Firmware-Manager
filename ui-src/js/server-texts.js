@@ -30,6 +30,7 @@ const SERVER_TEXTS = [
   "{error}. Stored version {version} (imported file, not confirmed by Shelly) is ready and can be installed manually – at your own risk.",
   "Unexpected error ({error}) – see the app log",
   "Shelly update server: {error}",
+  "Invalid firmware ID reported by the device",
   "The device is no longer in the device registry of Home Assistant",
   "Approval does not match the provided update (anymore)",
   "Not before the first-start question is answered",
@@ -52,11 +53,14 @@ const SERVER_TEXTS = [
   "Another device answers at the address of this device – run “Check now”, then choose the device again",
   // Comparison of a restore
   "The backup cannot be compared: its content is nested too deeply",
+  "The backup cannot be compared or restored: its content is damaged",
   // Refusals and ends of a restore
   "The backup file does not match its entry in the list – nothing was restored",
   "The model of the device backup or of the device is not known – nothing was restored",
   "The device backup belongs to another model ({model}) – nothing was restored",
+  "The device did not take the device backup within 10 minutes – nothing was restored",
   "The app stopped during the restore – check the device",
+  "the device did not come back within 2 minutes",
   // Limits of reading a device for a backup
   "The device did not finish within 10 minutes – nothing was stored",
   "The device lists more scripts than a backup holds (at most {limit})",
@@ -167,6 +171,8 @@ const SERVER_TEXTS = [
   // Store and backup imports: a file that holds only the part of the other import
   "This file holds the firmware store only – import it with “Import firmware” (Settings → Firmware & Storage)",
   "This file holds backups only – import it with “Import backups” (Settings → Backups)",
+  // Uploads and imports: a file system error while storing (the reason without a path)
+  "Could not be stored: {error} – details in the app log",
   // Answers of a Shelly and its address
   "Device not reachable ({error})",
   "The Shelly rejected the password",
@@ -222,6 +228,7 @@ const SERVER_TEXTS = [
   "Host name {host} could not be resolved ({error})",
   "Host name {host} could not be resolved",
   "Device address {address} is not in a private network",
+  "Device address {address} belongs to Home Assistant itself or its internal network – check the IP address of the device in the Shelly integration",
 ];
 
 // Placeholders that hold a text of the server (translated as well)

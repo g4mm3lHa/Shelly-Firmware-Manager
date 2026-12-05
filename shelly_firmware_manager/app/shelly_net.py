@@ -4,7 +4,11 @@ Every device request goes to an origin made by resolve_device_origin: the host o
 integration's configuration_url resolved once, every address checked against the fixed
 list LAN_NETWORKS and the first one pinned as 'http://<ip>:<port>' or 'https://<ip>:443'
 (no DNS rebinding between the check and the request). The list is never extended (no carrier-grade NAT,
-no link-local addresses). The host name helpers only look a name up for the Host name
+no link-local addresses). A device address must in addition not lie in the internal network
+of Home Assistant (HA_INTERNAL_NETWORKS) or be an address of this app's own container
+(is_device_address), so a registry entry pointing there never receives the device requests.
+The address of the Home Assistant host in the LAN is not known to the app and not refused.
+The host name helpers only look a name up for the Host name
 column (the host name of the registry entry, else <device id>.local; a name set on the
 Shelly is never used); they never send a request.
 """
@@ -13,6 +17,7 @@ import asyncio
 import ipaddress
 import re
 import socket
+from pathlib import Path
 from urllib.parse import urlsplit
 
 from shelly import ShellyError, clip, error_text
@@ -21,6 +26,8 @@ from shelly import ShellyError, clip, error_text
 ADDRESS_MISSING = "missing"  # no configuration_url, or neither http://host[:port] nor https://host[:443]
 ADDRESS_UNRESOLVED = "unresolved"  # host name does not resolve
 ADDRESS_NOT_PRIVATE = "not_private"  # (resolved) IP address outside LAN_NETWORKS
+# (resolved) IP address of Home Assistant itself: inside HA_INTERNAL_NETWORKS or an address of this app
+ADDRESS_HOME_ASSISTANT = "home_assistant"
 
 HTTPS_PORT = 443  # the only port a device is reached at over HTTPS
 DEFAULT_PORTS = {"http": 80, "https": HTTPS_PORT}  # port of a device URL that names none, by scheme
@@ -28,7 +35,7 @@ DEFAULT_PORTS = {"http": 80, "https": HTTPS_PORT}  # port of a device URL that n
 
 class AddressError(ShellyError):
     """The device registry gives no usable local address for a device; reason is one
-    of ADDRESS_MISSING, ADDRESS_UNRESOLVED, ADDRESS_NOT_PRIVATE."""
+    of ADDRESS_MISSING, ADDRESS_UNRESOLVED, ADDRESS_NOT_PRIVATE, ADDRESS_HOME_ASSISTANT."""
 
     def __init__(self, reason: str, message: str) -> None:
         """Error with the machine-readable reason and the text for the user."""
@@ -50,8 +57,74 @@ LAN_NETWORKS: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] = (
 
 
 def is_lan_address(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-    """True only for an address inside one of LAN_NETWORKS."""
+    """True only for an address inside one of LAN_NETWORKS. Also the rule of the download
+    base URL (app_options); a device address must pass is_device_address."""
     return any(ip in network for network in LAN_NETWORKS)
+
+
+# Internal network of Home Assistant: the Supervisor puts Core, the Supervisor, its DNS,
+# the Ingress proxy and every app without host network (this app included, see config.yaml)
+# into this fixed Docker network, IPv4 and (with IPv6 switched on) its IPv6 network – the
+# Supervisor's DOCKER_NETWORK_MASK and DOCKER_IPV6_NETWORK_MASK. They lie inside
+# 172.16.0.0/12 and fc00::/7 but never hold a Shelly; a device request there would reach
+# Home Assistant itself.
+HA_INTERNAL_NETWORKS: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] = (
+    ipaddress.ip_network("172.30.32.0/23"),
+    ipaddress.ip_network("fd0c:ac1e:2100::/48"),
+)
+
+# Kernel lists of the container's own addresses (Linux, read with the standard library only):
+# the IPv4 routing table (an address of an interface is a '/32 host LOCAL' entry) and the
+# IPv6 addresses of the interfaces (first field: 32 hex digits)
+FIB_TRIE = Path("/proc/net/fib_trie")
+IF_INET6 = Path("/proc/net/if_inet6")
+
+
+def own_addresses() -> set[ipaddress.IPv4Address | ipaddress.IPv6Address]:
+    """The IP addresses of this app's own network interfaces, read from FIB_TRIE and IF_INET6
+    (small text files the kernel builds in memory, so read at every call: no stale list
+    after the container's network changed). A file that cannot be read or an entry that is
+    no address adds nothing (e.g. outside Linux or without IPv6)."""
+    found: set[ipaddress.IPv4Address | ipaddress.IPv6Address] = set()
+    try:
+        candidate = ""
+        for line in FIB_TRIE.read_text(encoding="ascii", errors="replace").splitlines():
+            entry = line.strip()
+            if entry.startswith("|-- "):
+                candidate = entry[4:].strip()  # the address the next line describes
+            elif entry.startswith("/32 host LOCAL") and candidate:
+                found.add(ipaddress.IPv4Address(candidate))
+    except (OSError, ValueError):
+        pass
+    try:
+        for line in IF_INET6.read_text(encoding="ascii", errors="replace").splitlines():
+            fields = line.split()
+            if fields and len(fields[0]) == 32:
+                found.add(ipaddress.IPv6Address(int(fields[0], 16)))
+    except (OSError, ValueError):
+        pass
+    return found
+
+
+def is_home_assistant_address(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """True for an address of Home Assistant itself as far as the app knows it: inside
+    HA_INTERNAL_NETWORKS or one of the app's own addresses (own_addresses). The address of
+    the Home Assistant host in the LAN is not among them."""
+    return any(ip in network for network in HA_INTERNAL_NETWORKS) or ip in own_addresses()
+
+
+def is_device_address(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """True only for an address a Shelly may be contacted at: inside LAN_NETWORKS and not an
+    address of Home Assistant itself (is_home_assistant_address)."""
+    return is_lan_address(ip) and not is_home_assistant_address(ip)
+
+
+def home_assistant_text(address: str) -> str:
+    """Text of AddressError(ADDRESS_HOME_ASSISTANT) for the refused address (shown at the device)."""
+    return (
+        f"Device address {address} belongs to Home Assistant itself or its internal network – "
+        "check the IP address of the device in the Shelly integration"
+    )
 
 
 def host_name_of(configuration_url: str | None) -> str | None:
@@ -106,7 +179,8 @@ async def resolve_lan_address(host: str) -> str | None:
     LAN_NETWORKS, else None. A host name counts only if it resolves within
     HOST_RESOLVE_TIMEOUT_S and every address it resolves to is a LAN address (rule:
     nothing outside the LAN is contacted); the lowest of them is returned. Only a lookup:
-    nothing is sent to the address."""
+    nothing is sent to the address. Used for the host of the download base URL, never for a
+    device (a device origin comes from resolve_device_origin)."""
     try:
         ip = ipaddress.ip_address(host)
     except ValueError:
@@ -133,8 +207,9 @@ async def resolve_device_origin(configuration_url: str | None) -> str:
     http keeps its port (default 80); https is accepted on port 443 only (written or
     implied). Raises AddressError (with its reason) if the registry gives no usable
     address: no URL, another scheme, https on another port, a user name or password in
-    the URL, a host name that does not resolve, or an address outside the private
-    networks (LAN_NETWORKS)."""
+    the URL, a host name that does not resolve, an address outside the private
+    networks (LAN_NETWORKS), or an address of Home Assistant itself (its internal network
+    or an address of this app, ADDRESS_HOME_ASSISTANT; see is_device_address)."""
     try:
         parts = urlsplit(configuration_url or "")
         port = parts.port or DEFAULT_PORTS.get(parts.scheme)
@@ -157,6 +232,8 @@ async def resolve_device_origin(configuration_url: str | None) -> str:
     for address in addresses:
         if not is_lan_address(ipaddress.ip_address(address)):
             raise AddressError(ADDRESS_NOT_PRIVATE, f"Device address {address} is not in a private network")
+        if is_home_assistant_address(ipaddress.ip_address(address)):
+            raise AddressError(ADDRESS_HOME_ASSISTANT, home_assistant_text(address))
 
     ip = addresses[0]
     host = f"[{ip}]" if ":" in ip else ip
@@ -165,9 +242,10 @@ async def resolve_device_origin(configuration_url: str | None) -> str:
 
 def lan_origin(origin: object) -> bool:
     """True if origin is an origin resolve_device_origin may have made: 'http://<ip>[:<port>]'
-    or 'https://<ip>[:443]' with an IP address (IPv6 in brackets) inside LAN_NETWORKS and
-    nothing else (no user name, password, path, query or fragment). Used for origins read
-    from the state file, which was not written by this check."""
+    or 'https://<ip>[:443]' with an IP address (IPv6 in brackets) that is a device address
+    (is_device_address: inside LAN_NETWORKS, not of Home Assistant itself) and nothing else
+    (no user name, password, path, query or fragment). Used for origins read from the state
+    file, which was not written by this check."""
     if not isinstance(origin, str):
         return False
     try:
@@ -180,7 +258,7 @@ def lan_origin(origin: object) -> bool:
         return False
     if parts.username or parts.password or parts.path not in ("", "/") or parts.query or parts.fragment:
         return False
-    return is_lan_address(ip)
+    return is_device_address(ip)
 
 
 def origin_ip(origin: str) -> str | None:

@@ -68,6 +68,7 @@ export default {
   "Add entry": "Item toevoegen",
   "Add schedule": "Schema toevoegen",
   "Address": "Adres",
+  "Address not allowed (Home Assistant itself)": "Adres niet toegestaan (Home Assistant zelf)",
   "Address not allowed (public IP)": "Adres niet toegestaan (openbaar IP-adres)",
   "Advanced": "Geavanceerd",
   "After a factory reset the device comes back with this setup, including the Wi-Fi access data. Remove the default configuration before you pass the device on.":
@@ -298,6 +299,7 @@ export default {
   "Copy text": "Tekst kopiëren",
   "Copying is not possible here – select the text and copy it.": "Kopiëren is hier niet mogelijk – selecteer de tekst en kopieer hem.",
   "Could not be read from Home Assistant – change it in the Configuration tab of the app (Network).": "Niet uit Home Assistant te lezen – wijzig hem op het tabblad “Configuratie” van de app (Netwerk).",
+  "Could not be stored: {error} – details in the app log": "Kon niet worden opgeslagen: {error} – details in het app-logboek",
   "Creating the backup on the device": "Back-up wordt op het apparaat gemaakt",
   "Current": "Huidig",
   "Daily": "Dagelijks",
@@ -341,6 +343,8 @@ export default {
   "Detected from the device": "Gedetecteerd op het apparaat",
   "Device": "Apparaat",
   "Device (newer version installed)": "Apparaat (nieuwere versie geïnstalleerd)",
+  "Device address {address} belongs to Home Assistant itself or its internal network – check the IP address of the device in the Shelly integration":
+    "Apparaatadres {address} hoort bij Home Assistant zelf of zijn interne netwerk – controleer het IP-adres van het apparaat in de Shelly-integratie",
   "Device address {address} is not in a private network": "Apparaatadres {address} ligt niet in een privénetwerk",
   "device backup": "apparaatback-up",
   "Device backup (native)": "Apparaatback-up (native)",
@@ -650,6 +654,7 @@ export default {
   "Invalid access point password (8 to 63 characters)": "Ongeldig wachtwoord voor het toegangspunt (8 tot 63 tekens)",
   "Invalid authentication request from the Shelly": "Ongeldig aanmeldverzoek van de Shelly",
   "Invalid device address": "Ongeldig apparaatadres",
+  "Invalid firmware ID reported by the device": "Het apparaat meldt een ongeldige firmware-ID",
   "Invalid response from the device": "Ongeldig antwoord van het apparaat",
   "Invalid value for {key} in the answer": "Ongeldige waarde voor {key} in het antwoord",
   "is removed": "wordt verwijderd",
@@ -1201,6 +1206,7 @@ export default {
   "The app stopped during the restore – check the device": "De app stopte tijdens het terugzetten – controleer het apparaat",
   "The app then accepts only this certificate for this device. Anyone able to answer in your network while you confirm could present a different one: compare the fingerprint in your browser (padlock, certificate details of the device page) if you want to be sure.":
     "De app accepteert dan alleen nog dit certificaat voor dit apparaat. Wie in je netwerk kan antwoorden terwijl je bevestigt, kan een ander tonen: vergelijk de vingerafdruk in je browser (hangslot, certificaatgegevens van de apparaatpagina) als je zeker wilt zijn.",
+  "The backup cannot be compared or restored: its content is damaged": "De back-up kan niet worden vergeleken of hersteld: de inhoud is beschadigd",
   "The backup cannot be compared: its content is nested too deeply": "De back-up kan niet worden vergeleken: de inhoud is te diep genest",
   "The backup file does not match its entry in the list – nothing was restored":
     "Het back-upbestand komt niet overeen met zijn vermelding in de lijst – er is niets teruggezet",
@@ -1234,7 +1240,10 @@ export default {
   "The device did not answer again after the restart.": "Het apparaat antwoordde na de herstart niet meer.",
   "The device did not answer within 2 minutes after its restart – nothing was installed": "Het apparaat heeft binnen 2 minuten na de herstart niet geantwoord – er is niets geïnstalleerd",
   "The device did not answer. Home Assistant may still show it as available.": "Het apparaat antwoordde niet. Home Assistant kan het toch als beschikbaar tonen.",
+  "the device did not come back within 2 minutes": "het apparaat kwam niet binnen 2 minuten terug",
   "The device did not finish within 10 minutes – nothing was stored": "Het apparaat was niet binnen 10 minuten klaar – er is niets opgeslagen",
+  "The device did not take the device backup within 10 minutes – nothing was restored":
+    "Het apparaat heeft de apparaatback-up niet binnen 10 minuten aangenomen – er is niets teruggezet",
   "The device does not list device backups (firmware older than 2.2.0, or a model without them).":
     "Het apparaat meldt geen apparaatback-ups (firmware ouder dan 2.2.0, of een model zonder).",
   "The device fetches the test address …": "Het apparaat haalt het testadres op …",

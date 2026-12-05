@@ -236,7 +236,10 @@ def _sent_texts() -> list[str]:
     import manager_store
     import shelly
     import shelly_backup
+    import shelly_cloud
+    import shelly_net
     import store_transfer
+    import web_base
 
     texts = [
         *manager_checks.OFFER_MESSAGES.values(),
@@ -277,19 +280,30 @@ def _sent_texts() -> list[str]:
         shelly.ANOTHER_SHELLY,
         manager_backups.OTHER_SHELLY_NOT_STORED,
         manager_checks.UPDATE_SERVER_ERROR.format(error="X"),
-        # Refusals of the Backups tab: a backup too deeply nested to compare, keys fetched once confirmed
+        # Refusals of the Backups tab: a backup too deeply nested to compare or not shaped like one, keys
+        # fetched once confirmed
         manager_backups.TOO_DEEP,
+        manager_backups.NOT_WELL_FORMED,
         manager_backups.NO_KEYS_WAITING,
         # Refusals and ends of a restore (job error of the restore dialog)
         manager_backups.SEALED_MISMATCH,
         manager_backups.MODEL_UNKNOWN,
         manager_backups.OTHER_MODEL.format(model="X"),
         manager_backups.RESTORE_STOPPED,
+        manager_backups.UPLOAD_SLOW,
+        # A device that did not answer again after the restore of its device backup (restart line of the result)
+        shelly_backup.NATIVE_GONE,
         # Limits of reading a device for a backup (detail of a device in the result of a run)
         manager_backups.DEVICE_RUN_SLOW,
         shelly_backup.SCRIPT_TOO_LARGE.format(size="X"),
         shelly_backup.SCRIPTS_TOO_LARGE.format(size="X"),
         shelly_backup.NATIVE_TOO_MANY_PARTS,
+        # A registry address of Home Assistant itself (its internal network or the app's own address)
+        shelly_net.home_assistant_text("X"),
+        # A file system error while an upload or import is stored (the reason without a path)
+        web_base.STORAGE_FAILED.format(error="X"),
+        # A Gen2+ firmware ID the offer request refuses (device message of a check)
+        shelly_cloud.INVALID_FW_ID,
     ]
     app = ROOT / "shelly_firmware_manager" / "app"
     # The lists a device may name too many entries of (each list a text of its own)

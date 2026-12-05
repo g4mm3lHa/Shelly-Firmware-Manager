@@ -46,7 +46,7 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   warning triangle + "No usable address" (warning colour), tooltip with the server's
   text (also on touch); wide screens: the reason below the Shelly name with a small
   triangle – "No address in Home Assistant", "Host name does not resolve", "Address not
-  allowed (public IP)".
+  allowed (public IP)", "Address not allowed (Home Assistant itself)".
 - **Other Shellys (3.8.0):** card head "Other Shellys · n" + "Display only – no update
   function here"; columns Name, Kind, Model, Firmware, Where to update (left-aligned,
   no actions). Kinds: BLU TRV (BLU behind a gateway), BLU (Bluetooth), Zigbee (ZHA),

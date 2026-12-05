@@ -3,7 +3,7 @@ question in a forum needs, with names and addresses masked (pure functions; the
 manager collects the values, see Manager.device_report).
 
 Masked: every name of the device (Home Assistant name, Shelly name, host name) as
-"[Name 1]", IPv4 addresses
+"[Name 1]", the host name of the download base URL as "[Host name]", IPv4 addresses
 to their first two numbers ("192.168.x.x"), IPv6 addresses entirely, MAC addresses and
 Shelly device IDs to their last four characters. Passwords never reach this module.
 """
@@ -13,6 +13,7 @@ import re
 import time
 from collections.abc import Iterable
 from typing import Any
+from urllib.parse import urlsplit
 
 from shelly import plain
 
@@ -35,22 +36,51 @@ LOG_FIELDS = ("event", "old", "new", "version", "offer", "error", "detail", "res
 class Masker:
     """Replaces names and addresses in texts of the report (see the module text)."""
 
-    def __init__(self, own: Iterable[object]) -> None:
-        """own: the names of the device itself, all shown as "[Name 1]"."""
+    def __init__(self, own: Iterable[object], hosts: Iterable[str | None] = ()) -> None:
+        """own: the names of the device itself, all shown as "[Name 1]". hosts: other host
+        names to hide (the host of the download base URL), shown as "[Host name]" wherever they
+        stand as a whole name (any case); an IP address among them is left to the address rules."""
         self.names: dict[str, str] = {}
         for name in own:
             if isinstance(name, str) and name.strip():
                 self.names[name.strip()] = "[Name 1]"
+        self.hosts: list[re.Pattern[str]] = []
+        for host in hosts:
+            name = (host or "").strip().rstrip(".")
+            if not name or _is_ip(name):
+                continue
+            # A whole host name only: not inside a longer name, word or address (a dot that
+            # ends the sentence stays)
+            self.hosts.append(re.compile(rf"(?<![\w.-]){re.escape(name)}(?!\.?[\w-])", re.IGNORECASE))
 
     def text(self, value: object) -> str:
         """value with every known name and every address masked."""
         out = plain(value, LINE_MAX)
         for name in sorted(self.names, key=len, reverse=True):  # longest first: no partial replacement
             out = out.replace(name, self.names[name])
+        for pattern in self.hosts:
+            out = pattern.sub("[Host name]", out)
         # IPv6 first: the MAC pattern would otherwise take twelve hex digits out of an IPv6 address
         out = IPV6_CANDIDATE_RE.sub(_mask_ipv6, out)
         out = MAC_RE.sub(lambda m: "****" + re.sub(r"[:-]", "", m.group(0))[-4:].upper(), out)
         return IPV4_RE.sub(lambda m: f"{m.group(1)}.{m.group(2)}.x.x", out)
+
+
+def _is_ip(text: str) -> bool:
+    """True for an IPv4 or IPv6 address (masked by the address rules, not as a host name)."""
+    try:
+        ipaddress.ip_address(text)
+    except ValueError:
+        return False
+    return True
+
+
+def base_host(url: object) -> str | None:
+    """Host of the download base URL (None if it has none or cannot be read)."""
+    try:
+        return urlsplit(str(url or "")).hostname
+    except ValueError:
+        return None
 
 
 def _mask_ipv6(match: re.Match[str]) -> str:
@@ -98,9 +128,14 @@ def report(values: dict[str, Any], entries: Iterable[dict[str, Any]]) -> str:
     """The text for a report. values: app, home_assistant, arch, the device entry
     ("device", with "cert_state" for a device reached over HTTPS), whether a password is
     stored ("password_stored"), the download base
-    URL and its last connection test, the options that matter for a report."""
+    URL (as shown, without user name or password) and its last connection test, the options
+    that matter for a report. The host name of the download base URL is masked everywhere in
+    the text, like the names of the device."""
     dev: dict[str, Any] = values["device"]
-    masker = Masker([dev.get("name"), dev.get("shelly_name"), dev.get("host_name"), dev.get("shelly_id")])
+    masker = Masker(
+        [dev.get("name"), dev.get("shelly_name"), dev.get("host_name"), dev.get("shelly_id")],
+        [base_host(values.get("download_base"))],
+    )
     gen = dev.get("gen")
     offer = dev.get("offer_version")
     lines = [

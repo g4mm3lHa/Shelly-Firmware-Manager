@@ -58,21 +58,36 @@ async def test_sigterm_idle_returns_normally(app_env):
 
 async def test_download_server_closes_idle_connections(app_env, monkeypatch):
     """Lifecycle: the download server is started with the keep-alive limit
-    DOWNLOAD_KEEPALIVE_S (idle connections closed, see test_security); the UI keeps
-    aiohttp's default."""
+    DOWNLOAD_KEEPALIVE_S (idle connections closed, see test_security) and with the cap of
+    its open connections (CappedSite); the UI keeps aiohttp's default and its plain site."""
     started = []
     real_start_site = main.start_site
 
-    async def start_site(app, port, keepalive_s=None):
-        started.append(keepalive_s)
-        return await real_start_site(app, port, keepalive_s)
+    async def start_site(app, port, keepalive_s=None, capped=False):
+        started.append((keepalive_s, capped))
+        return await real_start_site(app, port, keepalive_s, capped)
 
     monkeypatch.setattr(main, "start_site", start_site)
     task = asyncio.create_task(main.main())
     await asyncio.sleep(0.2)
     await _send_sigterm()
     assert await asyncio.wait_for(task, 5) is None
-    assert started == [None, main.DOWNLOAD_KEEPALIVE_S]
+    assert started == [(None, False), (main.DOWNLOAD_KEEPALIVE_S, True)]
+
+
+async def test_start_log_shows_the_download_base_without_credentials(app_env, caplog):
+    """Lifecycle: a download base URL with user name and password in the settings file (only
+    possible by hand) is named in the start log line without them, with the warning that
+    installations are disabled."""
+    data_paths.SETTINGS_FILE.write_text(json.dumps({**OPTIONS, "download_base_url": "http://admin:s3cret@192.168.1.5:8098"}))
+    with caplog.at_level("INFO"):
+        task = asyncio.create_task(main.main())
+        await asyncio.sleep(0.2)
+        await _send_sigterm()
+        assert await asyncio.wait_for(task, 5) is None
+    ready = next(r.getMessage() for r in caplog.records if " ready – " in r.getMessage())
+    assert ready.endswith("downloads at http://***@192.168.1.5:8098")
+    assert "s3cret" not in caplog.text and "download_base_url is not allowed" in caplog.text
 
 
 async def test_sigterm_cancels_running_check_and_saves_state(app_env, monkeypatch):

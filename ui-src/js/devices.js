@@ -385,7 +385,7 @@ const BATTERY_SOURCES = {device: t("Detected from the device"), home_assistant: 
 // reason below the Shelly name (wide screens), the server's text as tooltip
 const NO_ADDRESS = t("No usable address");
 const ADDRESS_REASONS = {missing: t("No address in Home Assistant"), unresolved: t("Host name does not resolve"),
-  not_private: t("Address not allowed (public IP)")};
+  not_private: t("Address not allowed (public IP)"), home_assistant: t("Address not allowed (Home Assistant itself)")};
 const addressReason = d => ADDRESS_REASONS[d.address_issue.reason] || d.address_issue.message || NO_ADDRESS;
 /** Status as text (sorting, CSV): the label of the pill; a certificate to review names it. */
 function statusLabel(d) {

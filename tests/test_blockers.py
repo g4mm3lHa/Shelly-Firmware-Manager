@@ -8,6 +8,7 @@ import asyncio
 import manager_core
 import pytest
 import shelly
+import shelly_net
 from conftest import A, B
 from helpers import store
 
@@ -130,6 +131,48 @@ async def test_never_reached_device_cannot_be_edited(mgr):
     await mgr.scan()
     mgr.devices[A].pop("origin")
     assert view(mgr, A)["edit_blocker"] == manager_core.BLOCK_NOT_CHECKED
+
+
+async def test_another_shelly_blocks_until_the_device_itself_answers(mgr, net):
+    """Another Shelly at the address: api/state keeps edit_blocker other_shelly while later
+    checks reach nobody (the row shows not reachable, nothing to install) – the menu stays
+    open, so Reload Device Info can look for the device – and drops it once a check finds
+    the device itself. The marker itself is not part of api/state."""
+    await mgr.scan()
+    net.other_device[A] = {"mac": "FFFFFFFFFFFF"}
+    await mgr.check_device(A)
+    assert view(mgr, A)["edit_blocker"] == manager_core.BLOCK_OTHER_SHELLY
+    net.other_device.clear()
+    net.unreachable.add(A)
+    await mgr.check_device(A)
+    a = view(mgr, A)
+    assert a["edit_blocker"] == manager_core.BLOCK_OTHER_SHELLY and a["menu_blocker"] is None
+    assert a["status"] == manager_core.STATUS_ERROR and a["message"] != shelly.ANOTHER_SHELLY
+    assert "other_shelly" not in a
+    assert a["install_blocker"] == manager_core.BLOCK_NOT_PROVIDED
+    net.unreachable.discard(A)
+    await mgr.check_device(A)
+    a = view(mgr, A)
+    assert a["edit_blocker"] is None and a["install_blocker"] is None
+
+
+REAL_RESOLVE = shelly_net.resolve_device_origin  # the real address check (the mgr fixture replaces it)
+
+
+async def test_device_at_an_address_of_home_assistant_is_never_reached(mgr, net, monkeypatch):
+    """Device addresses: a registry entry in the internal network of Home Assistant gets no
+    address: api/state names address_issue (home_assistant), section Attention, nothing to
+    install and the blocker not_checked for settings, password, restart and backup; the
+    device at a usual LAN address keeps no blocker."""
+    monkeypatch.setattr(shelly_net, "resolve_device_origin", REAL_RESOLVE)
+    net.devices[B] = ("Hall", "172.30.33.10", "1.5.0", "1.5.0")
+    await mgr.scan()
+    a, b = view(mgr, A), view(mgr, B)
+    assert b["address_issue"]["reason"] == shelly_net.ADDRESS_HOME_ASSISTANT and b["ip"] is None
+    assert b["section"] == "attention" and b["has_update"] is False
+    assert b["edit_blocker"] == manager_core.BLOCK_NOT_CHECKED and b["install_blocker"] == manager_core.BLOCK_NOT_PROVIDED
+    assert a["address_issue"] is None and a["edit_blocker"] is None and a["install_blocker"] is None
+    assert {shelly_net.origin_ip(origin) for origin in net.asked} == {"192.168.1.10", "192.168.1.12"}
 
 
 async def test_install_api_follows_install_blocker(client, mgr):

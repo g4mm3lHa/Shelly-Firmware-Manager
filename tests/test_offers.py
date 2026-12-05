@@ -454,6 +454,20 @@ async def test_offer_with_invalid_step_count_is_a_readable_error(monkeypatch):
         await shelly_cloud.fetch_offer(None, "Plus1")
 
 
+@pytest.mark.parametrize("fw_type", ["", "Plus1/../x", "Plus1?x=1", "Plus 1", "Plüs1", "a" * 65, None])
+async def test_invalid_firmware_id_is_refused_before_the_request(monkeypatch, fw_type):
+    """Offers: a firmware ID outside letters, digits, "_" and "-" (1 to 64) is refused with
+    INVALID_FW_ID before any request to the update server; a valid one is asked."""
+    seen = fake_cloud(monkeypatch, {
+        "https://updates.shelly.cloud/update/Plus_1-PM": (200, {}, b'{"stable": {"url": "u", "version": "1.5.0"}}'),
+    })
+    with pytest.raises(ShellyError, match=shelly_cloud.INVALID_FW_ID):
+        await shelly_cloud.fetch_offer(None, fw_type)
+    assert seen == []
+    assert (await shelly_cloud.fetch_offer(None, "Plus_1-PM"))["version"] == "1.5.0"
+    assert seen == ["https://updates.shelly.cloud/update/Plus_1-PM"]
+
+
 async def test_gen1_list_is_one_document_for_all_types(monkeypatch):
     """The Gen1 list is fetched once; the offer of a type is read from it."""
     seen = fake_cloud(monkeypatch, {"https://api.shelly.cloud/files/firmware": (200, {}, (
