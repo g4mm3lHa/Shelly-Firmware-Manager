@@ -702,10 +702,13 @@ class Installs(Checks):
         dialog). From the command on the device is restarting (row "Restarting", a check
         waits for its end, see restart_end) until it answers again – see watch_restart, run
         in the background by the caller. The command is sent here, not by restart_device:
-        _settings_device refuses a device that is restarting."""
+        _settings_device refuses a device that is restarting. Another Shelly at the address of
+        the device is refused before the command (_known_device: only its /shelly answer is
+        read); the device is not restarting then."""
         dev = self._settings_device(device_id)
         self.restarting[device_id] = asyncio.Event()  # no await before: nothing starts in between
         try:
+            await self._known_device(device_id, dev)
             await shelly.restart(self.session, dev["gen"], dev["origin"], self._auth(device_id, dev))
         except BaseException:
             self._restart_ended(device_id)
@@ -1517,7 +1520,9 @@ class Installs(Checks):
 
     async def _test_with(self, device_id: str, url: str) -> dict[str, Any]:
         """One device of the connection test: {"ok", "device", "ip", "seconds", "error"};
-        "silent" if the device itself did not answer (another one may be tried)."""
+        "silent" if the device itself did not answer (another one may be tried). Another
+        Shelly at its address is refused before the signed request (_known_device): it counts
+        as no answer of the device, with the error ANOTHER_SHELLY."""
         dev = self.devices[device_id]
         ip = shelly_net.origin_ip(str(dev["origin"])) or ""
         result: dict[str, Any] = {"ok": False, "device": dev.get("name"), "ip": ip, "seconds": None, "error": None}
@@ -1526,6 +1531,8 @@ class Installs(Checks):
         loop = asyncio.get_running_loop()
         started = loop.time()
         try:
+            await self._known_device(device_id, dev)
+            started = loop.time()  # the time of the fetch alone
             origin, auth = str(dev["origin"]), self._auth(device_id, dev)
             answer = await shelly.fetch_test(self.session, origin, url + TEST_PATH + token, auth)
             seconds = round(loop.time() - started, 1)
@@ -1547,6 +1554,9 @@ class Installs(Checks):
         except (TimeoutError, aiohttp.ClientError, OSError) as err:
             log.warning("Connection test: %s did not answer", dev.get("name"))
             result.update(error=f"Device not reachable: {error_text(err, 200) or type(err).__name__}", silent=True)
+        except OtherDeviceError as err:
+            log.warning("Connection test: %s – %s", dev.get("name"), err)
+            result.update(error=str(err), silent=True)
         except ShellyError as err:
             raw = error_text(err, 300)
             result["error"] = shelly.fetch_error(raw, url)

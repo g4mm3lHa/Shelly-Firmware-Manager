@@ -828,7 +828,7 @@ class Schedules(Installs):
                 return {"device": name, "result": "refused", "detail": "not applied by the Shelly"}
             detail = "switched on" if value else "switched off"
             if restart:  # the change takes effect only after a restart
-                await self.restart_device(device_id)
+                await self.restart_device(device_id, identified=True)  # compared by change_settings just before
                 detail += ", restarted"
             if not verified:
                 detail += ", not read back"

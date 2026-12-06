@@ -18,6 +18,8 @@ from conftest import OPTIONS, A, B, C
 from helpers import OtherShelly
 from shelly import ShellyError
 
+REAL_DEVICE_INFO = shelly.device_info  # the real one: the net fixture replaces it in every test
+
 
 async def test_settings_refused_while_device_checked(mgr, net):
     """No settings change on a device while it is being checked."""
@@ -100,7 +102,7 @@ async def test_nothing_goes_to_another_shelly_found_by_the_last_check(mgr, net, 
     the settings, Restart and the Wi-Fi signal are refused with that text (edit_blocker
     other_shelly) before any request – over the real transport nothing reaches the other
     Shelly, which asks for the stored password (Gen1 Basic, Gen2+ Digest in the realm of the
-    stored password). Without the blocker the same Restart would carry the password."""
+    stored password)."""
     await mgr.scan()
     dev = mgr.devices[A]
     dev["gen"] = gen
@@ -121,12 +123,61 @@ async def test_nothing_goes_to_another_shelly_found_by_the_last_check(mgr, net, 
         ):
             with pytest.raises(ShellyError, match=shelly.ANOTHER_SHELLY):
                 await action()
-        assert other.requests == []
-        dev.pop("other_shelly")  # as after a check that found the device
-        dev["status"], dev["message"] = manager_core.STATUS_READY, None
+    assert other.requests == []
+
+
+@pytest.mark.parametrize("gen", [1, 2], ids=["gen1-basic", "gen2-digest"])
+async def test_actions_compare_the_device_before_they_sign(mgr, net, monkeypatch, gen):
+    """Another Shelly took the address of a device since the last check (no finding yet, so
+    no blocker): reading and changing the settings, Restart (also from the device row), the
+    Wi-Fi signal, the actions of a schedule and (Gen2+) the connection test each read only
+    its /shelly answer over the real transport, once, and are refused with "Another Shelly
+    answers at this address" – nothing signed reaches it (Gen1 Basic, Gen2+ Digest in the
+    realm of the stored password), the entry keeps its data and no finding is noted (only a
+    check notes one). The device itself at an address: the same Restart reads its /shelly
+    answer, then sends the signed command as before."""
+    await mgr.scan()
+    dev = mgr.devices[A]
+    dev["gen"] = gen
+    realm = "shelly-A" if gen >= 2 else None
+    mgr.credentials.store(A, mgr.credentials.candidate(gen, realm, "secret-pw"))
+    monkeypatch.setattr(shelly, "device_info", REAL_DEVICE_INFO)
+    # The Gen2+ answer leaves out app, ver and fw_id: without the comparison the device info
+    # would sign Shelly.GetDeviceInfo with the stored password
+    foreign = {"gen": gen, "id": realm, "mac": "FFFFFFFFFFFF", "type": "SHSW-1", "auth": True, "auth_en": True}
+    own = {**foreign, "mac": dev["mac"], "fw": "1.0", "app": "Plus1", "ver": "1.4.0", "fw_id": "b-1"}
+    kept = {key: dev.get(key) for key in ("status", "message", "mac", "gen", "version", "shelly_id")}
+    actions = [
+        lambda: mgr.refresh_settings(A),
+        lambda: mgr.change_settings(A, {"eco": True}, "u"),
+        lambda: mgr.restart_device(A),
+        lambda: mgr.restart_watched(A),
+        lambda: mgr.wifi_signal(A),
+    ]
+    async with aiohttp.ClientSession() as session, OtherShelly(foreign, realm) as other, OtherShelly(own, realm) as own_:
+        mgr.session = session
+        dev["origin"] = other.origin
+        for action in actions:
+            with pytest.raises(shelly.OtherDeviceError, match=f"^{shelly.ANOTHER_SHELLY}$"):
+                await action()
+        assert A not in mgr.restarting
+        for action in ("restart", "cloud_on"):
+            assert await mgr._act(A, action, "u") == {
+                "device": "Kitchen", "result": "refused", "detail": shelly.ANOTHER_SHELLY
+            }
+        count = len(actions) + 2
+        if gen >= 2:
+            result = await mgr.run_connection_test(A, "u")
+            assert result["ok"] is False and result["error"] == shelly.ANOTHER_SHELLY
+            count += 1
+        assert other.requests == [("GET", "/shelly", None)] * count and not other.signed
+        assert {key: dev.get(key) for key in kept} == kept and "other_shelly" not in dev
+        assert mgr.edit_blocker(A) is None
+        dev["origin"] = own_.origin
         with pytest.raises(shelly.AuthError):
             await mgr.restart_device(A)
-    assert len(other.signed) == 1 and other.signed[0][2].startswith("Basic " if gen == 1 else "Digest ")
+    assert own_.requests[0] == ("GET", "/shelly", None) and len(own_.signed) == 1
+    assert own_.signed[0][2].startswith("Basic " if gen == 1 else "Digest ")
 
 
 async def test_reload_ends_another_shelly_once_the_device_itself_answers(mgr, net):

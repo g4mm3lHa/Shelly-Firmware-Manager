@@ -1852,16 +1852,18 @@ async def test_restart_first_without_answer_installs_nothing(mgr, monkeypatch):
 
 async def test_restart_from_the_row_shows_restarting(mgr, monkeypatch):
     """Restart of the device row: "restarting" until the device answers again, then the
-    status from before; no answer within RESTART_WAIT_S: the device shows the error."""
-    calls = restart_fakes(monkeypatch, [shelly.ShellyError("down"), {"version": "1.4.0"}])
+    status from before; no answer within RESTART_WAIT_S: the device shows the error. The
+    identity of the device is read once before the command."""
+    me = {"version": "1.4.0"}
+    calls = restart_fakes(monkeypatch, [me, shelly.ShellyError("down"), me])
     mgr.devices[A] = dict(RESTART_DEV, status="ready", message="Provided, not installed")
     await mgr.restart_watched(A)
-    assert calls == ["restart"] and A in mgr.restarting
+    assert calls == ["info", "restart"] and A in mgr.restarting
     assert next(d for d in mgr.public_state()["devices"] if d["id"] == A)["activity"] == "restarting"
     ended = mgr.restarting[A]
     await mgr.watch_restart(A)
     assert A not in mgr.restarting and ended.is_set() and mgr.devices[A]["status"] == "ready"
-    calls = restart_fakes(monkeypatch, [shelly.ShellyError("down")])
+    calls = restart_fakes(monkeypatch, [me, shelly.ShellyError("down")])
     monkeypatch.setattr(manager_installs, "RESTART_WAIT_S", 0.05)
     await mgr.restart_watched(A)
     await mgr.watch_restart(A)

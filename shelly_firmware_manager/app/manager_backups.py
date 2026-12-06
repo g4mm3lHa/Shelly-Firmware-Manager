@@ -805,10 +805,13 @@ class Backups(DeviceSettings):
     async def _native_now(self, device_id: str, dev: Device) -> bool:
         """Whether the device can do a device backup, asked now (sure detection: its
         firmware and Sys.CreateBackup in its list of methods); kept for the lists. A
-        certificate that needs a review is raised (no backup of the device, no fallback)."""
+        certificate that needs a review is raised (no backup of the device, no fallback), and
+        so is another Shelly at its address (see _identity: refused at its /shelly answer,
+        before the signed list of methods is asked for)."""
         if not shelly_backup.native_capable(dev.get("gen"), dev.get("version"), dev.get("battery")):
             return False
         try:
+            await self._identity(device_id, dev)
             ok = await shelly_backup.native_supported(self._target(device_id, dev))
         except CERTIFICATE_ERRORS as err:
             await self._note_certificate(dev, err)  # nothing was sent; the presented certificate is kept

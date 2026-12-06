@@ -36,6 +36,7 @@ NEW = "2.2.0"  # first firmware with device backups the app uses
 CERT_ONE, CERT_TWO = bytes(range(32)), bytes(range(1, 33))
 HALL_HTTPS = "https://192.168.1.11:443"
 REAL_DEVICE_INFO = shelly.device_info  # the real one: the net fixture replaces it in every test
+REAL_DEVICE_RPC = shelly.device_rpc  # the real one: the shellys fixture replaces it
 
 
 class Shellys(dict):
@@ -630,6 +631,28 @@ async def test_restore_sends_no_credentials_to_another_device_that_leaves_out_it
             assert mgr.events.entries[-1]["event"] == "restore_failed"
     assert other.requests and not other.signed and {path for _m, path, _h in other.requests} == {"/shelly"}
     assert not mgr.backups.of("AABBCC0000FF")
+
+
+async def test_device_backup_run_asks_another_shelly_for_nothing_signed(net, shellys, monkeypatch):
+    """A device backup of a run ("Back up now" for several devices, schedule) asks the device
+    whether it can make one (Shelly.ListMethods, signed) – another Gen2+ Shelly that took the
+    address since the last check is refused at its /shelly answer first: over the real
+    transport nothing signed reaches it and the device of the run fails with "Another Shelly
+    answers at this address – no backup was stored" (its entry keeps its data)."""
+    mgr = await native_manager(net, shellys)
+    mgr.credentials.store(A, mgr.credentials.candidate(2, "shelly-A", "secret-pw"))
+    info = {"id": "shelly-A", "mac": "AABBCC0000FF", "gen": 2, "model": "SNSW-001X16EU", "auth_en": True}
+    monkeypatch.setattr(shelly, "device_info", REAL_DEVICE_INFO)
+    monkeypatch.setattr(shelly, "device_rpc", REAL_DEVICE_RPC)
+    slots, native_slots = asyncio.Semaphore(2), asyncio.Semaphore(1)
+    async with aiohttp.ClientSession() as session, OtherShelly(info, realm="shelly-A") as other:
+        mgr.session = session
+        mgr.devices[A]["origin"] = other.origin
+        result, key = await mgr._native_result(A, "manual", None, "alice", slots, native_slots)
+    assert result["result"] == manager_backups.RESULT_REFUSED and key is None
+    assert result["detail"] == manager_backups.OTHER_SHELLY_NOT_STORED
+    assert other.requests == [("GET", "/shelly", None)] and not other.signed
+    assert not mgr.backups.of("AABBCC0000FF") and "other_shelly" not in mgr.devices[A]
 
 
 async def test_preview_names_a_refusal_of_the_own_device_with_the_choice(net, shellys):
