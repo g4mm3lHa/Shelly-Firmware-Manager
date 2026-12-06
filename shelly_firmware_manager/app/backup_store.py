@@ -90,14 +90,12 @@ INDEX = "index.json"
 
 KEY_FILE = "key"
 
-DAMAGED = ".damaged-"  # infix of a damaged file kept for a manual repair: <name>.damaged-<time>
-
-KEY_DAMAGED = KEY_FILE + DAMAGED  # prefix of a key file of the wrong size, kept for a manual repair
+DAMAGED = ".damaged-"  # infix of a damaged file kept for a manual repair: <name without suffix>.damaged-<time>
 
 # Purposes of the content sealed with the key of this app (header "purpose")
 PURPOSE_BACKUP = "backup"  # a backup file (also downloaded and exported backups)
 PURPOSE_BACKUP_KEY = "backup key"  # an entry of credentials.BackupKeys
-PURPOSE_DEFAULT_PASSWORD = "default-config password"  # noqa: S105 – a purpose, an entry of DefaultConfigPasswords
+PURPOSE_DEFAULT_PASSWORD = "default-config password"  # noqa: S105 – a purpose, an entry of credentials.DefaultConfigPasswords
 PURPOSE_DEVICE_PASSWORD = "device password"  # noqa: S105 – a purpose, an entry of credentials.Credentials
 # Purposes whose seals may carry no "purpose": backup files and the two sealed files were
 # stored before the header named it (device passwords were never sealed without it)
@@ -441,7 +439,7 @@ class BackupStore:
         """The key of this app; created (and synced to the disk) if there is none.
 
         An existing key file is never overwritten: one of the wrong size is renamed to
-        KEY_DAMAGED<time> first. If the file cannot be read (any error but a missing
+        key.damaged-<time> first (keep_damaged). If the file cannot be read (any error but a missing
         file, e.g. a short read error of the disk) no new key is made: returns None and
         sets the warning, the backups stay off until the next start. So does a new key
         that cannot be written (e.g. a full disk): the app runs on without backups and

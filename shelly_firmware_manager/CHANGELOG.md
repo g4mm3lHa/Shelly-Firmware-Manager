@@ -2,16 +2,8 @@
 
 ## 3.15.1
 
-Release candidate. Stored device passwords are sealed with the key of the app, and
+Released 2026-12-06. Stored device passwords are sealed with the key of the app, and
 addresses in Home Assistant's internal network are refused as device addresses.
-
-Changes in rc2
-
-Security
-- Settings, Restart, Wi-Fi signal, schedules, device backup runs and the connection
-  test check the Shelly's identity first; another Shelly there gets no password.
-
-Changes in rc1
 
 Changed
 - Device passwords (Gen1 password, Gen2+ hash) are stored sealed with the key of the
@@ -40,6 +32,8 @@ Fixed
 Security
 - A device address in Home Assistant's internal network (172.30.32.0/23, IPv6
   fd0c:ac1e:2100::/48) or of the app is refused; the device shows it as not allowed.
+- Settings, Restart, Wi-Fi signal, schedules, device backup runs and the connection
+  test check the Shelly's identity first; another Shelly there gets no password.
 - Installations never send a signed request to another Shelly at the device's address
   (pre-check, wait after a restart, version queries).
 - A download base URL with user name or password is shown without them; the bug ticket
