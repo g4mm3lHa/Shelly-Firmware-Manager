@@ -114,6 +114,20 @@ async def test_connection_test_tries_the_next_device(mgr, monkeypatch):
     assert result["ok"] is True and len(tried) == 2
 
 
+async def test_connection_test_skips_another_shelly_at_the_address(net, mgr, monkeypatch):
+    """Without a chosen device: another Shelly at the address of the first device (another MAC
+    address in its /shelly answer) is not asked to fetch anything; it counts as no answer of
+    that device and the next one runs the test."""
+    await mgr.scan()
+    first = mgr.test_devices()[0]
+    net.other_device[first] = {"mac": "FFFFFFFFFFFF"}
+    tried = []
+    monkeypatch.setattr(shelly, "fetch_test", fetching(mgr, calls=tried))
+    result = await mgr.run_connection_test(None)
+    assert result["ok"] is True and result["device"] != mgr.devices[first]["name"]
+    assert len(tried) == 1 and tried[0][0] != mgr.devices[first]["origin"]
+
+
 async def test_connection_test_refusals(net, mgr, monkeypatch):
     """Not without a usable download base URL, a known Gen2+ device, nor twice at once."""
     with pytest.raises(ShellyError, match="run a check first"):

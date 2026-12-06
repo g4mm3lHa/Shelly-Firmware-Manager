@@ -550,14 +550,17 @@ async def test_staggered_restart_and_unreachable_device_notifies(mgr, net, actio
 
 async def test_cloud_switch_restarts_when_required_without_setting_entries(mgr, net, actions):
     """Cloud off: written to each device, restarted when the device asks for it; only
-    the run is logged, no "setting" entry per device."""
+    the run is logged, no "setting" entry per device. Each device is compared with the Shelly
+    at its address once (its /shelly answer before the setting); the restart right after the
+    setting reads it no second time."""
     await mgr.scan()
     actions["restart_required"] = True
     item = mgr.create_schedule(schedule_data(action="cloud_off", devices=[A, C]), "alice")
     before = len(mgr.events.entries)
+    identities = net.info_calls
     await run_jobs(mgr, item["next"])
     assert [c for _o, c in actions["write"]] == [{"cloud": False}, {"cloud": False}]
-    assert len(actions["restart"]) == 2
+    assert len(actions["restart"]) == 2 and net.info_calls == identities + 2
     new = mgr.events.entries[before:]
     assert [e["kind"] for e in new] == ["schedule"] and new[0]["result"] == "2 of 2 switched"
     assert {f["detail"] for f in new[0]["findings"]} == {"switched off, restarted"}

@@ -147,9 +147,24 @@ class DeviceSettings(Transfers):
             raise ShellyError(BLOCKER_TEXTS[blocker])
         return self.devices[device_id]
 
+    async def _known_device(self, device_id: str, dev: Device) -> None:
+        """Compare the Shelly that answers at the address of dev with the known device right
+        before an action sends it a signed request (shelly.device_info: its /shelly answer
+        needs no credentials). Another Shelly there (another MAC address than the known one –
+        of the device registry noted at the last check, else the stored one –, or another
+        generation, see refuse_other) raises OtherDeviceError (ANOTHER_SHELLY) at that answer:
+        nothing signed is sent to it, the entry stays as it is and no finding is noted (only
+        a check notes one, see note_other_shelly). Credentials are looked up only for the
+        known device itself, if its /shelly answer lacks a field of the device information."""
+        await shelly.device_info(
+            self.session, dev["origin"], self._auth_for(device_id), lambda gen, _sid, mac: refuse_other(dev, gen, mac)
+        )
+
     async def refresh_settings(self, device_id: str) -> dict[str, Any]:
-        """Read the current settings directly from the Shelly (before editing)."""
+        """Read the current settings directly from the Shelly (before editing); another
+        Shelly at its address is refused first (_known_device)."""
         dev = self._settings_device(device_id)
+        await self._known_device(device_id, dev)
         settings = await shelly.read_settings(
             self.session, dev["gen"], dev["origin"], dev["type"], self._auth(device_id, dev)
         )
@@ -296,6 +311,9 @@ class DeviceSettings(Transfers):
         attempt that reaches the device is written to the activity log – as failed if
         a value was not applied. An access point form the Shelly refused raises a
         ShellyError with a readable text that keeps the device's answer (_ap_refusal).
+        Another Shelly at the address of the device is refused before the settings are sent
+        (_known_device: nothing signed reaches it); that refusal is logged as a failed change
+        like any other error of the device.
         log_entry False: no entry of its own (the run of a schedule writes one entry for
         all its devices)."""
         dev = self._settings_device(device_id)
@@ -325,6 +343,7 @@ class DeviceSettings(Transfers):
                 raise ValueError(f"This device/firmware has no {label}")
         diff = self._settings_diff(dev, clean)
         try:
+            await self._known_device(device_id, dev)
             restart = await shelly.write_settings(
                 self.session, dev["gen"], dev["origin"], clean, self._auth(device_id, dev)
             )
@@ -472,17 +491,24 @@ class DeviceSettings(Transfers):
         """Wi-Fi signal of the device in dBm, read now for the installation dialog
         (same restrictions as reading the settings; not stored, not logged):
         {"rssi": dBm or None} – None for a device that is not on Wi-Fi (cable); a value
-        that cannot be read raises ShellyError (the dialog shows "unknown")."""
+        that cannot be read raises ShellyError (the dialog shows "unknown"). Another Shelly
+        at the address of the device is refused first (_known_device)."""
         dev = self._settings_device(device_id)
         try:
+            await self._known_device(device_id, dev)
             rssi = await shelly.wifi_signal(self.session, dev["gen"], dev["origin"], self._auth(device_id, dev))
         except (TimeoutError, aiohttp.ClientError, KeyError, ValueError, OSError) as err:
             raise ShellyError(f"Device not reachable: {error_text(err, 200) or type(err).__name__}") from None
         return {"rssi": rssi}
 
-    async def restart_device(self, device_id: str) -> None:
-        """Restart the Shelly (same restrictions as changing settings). Not logged."""
+    async def restart_device(self, device_id: str, identified: bool = False) -> None:
+        """Restart the Shelly (same restrictions as changing settings). Not logged. Another
+        Shelly at the address of the device is refused before the command (_known_device);
+        identified: the caller compared the device right before (a schedule restarts the
+        device just after changing its settings), so its /shelly answer is not read again."""
         dev = self._settings_device(device_id)
+        if not identified:
+            await self._known_device(device_id, dev)
         await shelly.restart(self.session, dev["gen"], dev["origin"], self._auth(device_id, dev))
         log.info("%s: restart requested", dev.get("name"))
 
