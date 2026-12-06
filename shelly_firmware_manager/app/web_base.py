@@ -11,6 +11,7 @@ a prepared export (store and backup export).
 """
 
 import asyncio
+import logging
 import re
 from collections.abc import Awaitable, Callable, Coroutine
 from pathlib import Path
@@ -22,7 +23,11 @@ from manager import Manager
 from manager_transfer import PART_MAX, TRANSFER_ID_RE
 from shelly import ShellyError, parse_json
 
+log = logging.getLogger("sfm.ui")
+
 DEVICE_ID_RE = re.compile(r"^[0-9a-f]{32}$")
+# Answer of a file system error while storing (not_stored): the reason without a path
+STORAGE_FAILED = "Could not be stored: {error} – details in the app log"
 UPLOAD_CHUNK = 128 * 1024  # bytes read from a request body or a file per step
 EXPORT_TOKEN_RE = re.compile(r"^[0-9a-f]{32}$")  # single-use token of a download
 
@@ -50,6 +55,14 @@ async def json_body(request: web.Request) -> dict[str, Any]:
     if not isinstance(body, dict):
         raise web.HTTPBadRequest(text="JSON object expected")
     return body
+
+
+def not_stored(err: OSError, what: str) -> web.HTTPConflict:
+    """409 answer of a file system error while files below /data are written (e.g. a full
+    disk): the answer names the reason only (STORAGE_FAILED), never a path; the whole error
+    goes to the log. what: the step, for the log line."""
+    log.error("%s: %s", what, err)
+    return web.HTTPConflict(text=STORAGE_FAILED.format(error=err.strerror or type(err).__name__))
 
 
 def unconfirmed() -> web.HTTPBadRequest:

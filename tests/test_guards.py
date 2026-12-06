@@ -134,6 +134,108 @@ async def test_lan_address_of_a_host(monkeypatch):
         assert await shelly_net.resolve_lan_address(host) is None
 
 
+# Kernel lists of a container in the internal network of Home Assistant that also has an
+# address in the home network: (IPv4 routing table, IPv6 interface addresses)
+FIB_TRIE = """Main:
+  +-- 0.0.0.0/0 3 0 5
+     |-- 0.0.0.0
+        /0 universe UNICAST
+     +-- 127.0.0.0/8 2 0 2
+        +-- 127.0.0.0/31 1 0 0
+           |-- 127.0.0.0
+              /8 host LOCAL
+           |-- 127.0.0.1
+              /32 host LOCAL
+        |-- 127.255.255.255
+           /32 link BROADCAST
+     +-- 172.30.32.0/23 2 0 2
+        |-- 172.30.32.0
+           /23 link UNICAST
+        |-- 172.30.33.7
+           /32 host LOCAL
+        |-- 172.30.33.255
+           /32 link BROADCAST
+     +-- 192.168.1.0/24 2 0 2
+        |-- 192.168.1.40
+           /32 host LOCAL
+"""
+IF_INET6 = """00000000000000000000000000000001 01 80 10 80       lo
+fd0cac1e210000000000000000000007 02 40 00 80     eth0
+fe80000000000000004209fffe1e2007 02 40 20 80     eth0
+"""
+
+
+def test_own_addresses_from_the_kernel_lists(tmp_path, monkeypatch):
+    """Device addresses: the app's own addresses are the '/32 host LOCAL' entries of the IPv4
+    routing table and the IPv6 interface addresses (no network, broadcast or route entry);
+    a list that cannot be read adds nothing."""
+    fib, inet6 = tmp_path / "fib_trie", tmp_path / "if_inet6"
+    fib.write_text(FIB_TRIE)
+    inet6.write_text(IF_INET6)
+    monkeypatch.setattr(shelly_net, "FIB_TRIE", fib)
+    monkeypatch.setattr(shelly_net, "IF_INET6", inet6)
+    assert shelly_net.own_addresses() == {ipaddress.ip_address(a) for a in (
+        "127.0.0.1", "172.30.33.7", "192.168.1.40", "::1", "fd0c:ac1e:2100::7", "fe80::42:9ff:fe1e:2007")}
+    monkeypatch.setattr(shelly_net, "FIB_TRIE", tmp_path / "missing")
+    assert shelly_net.own_addresses() == {ipaddress.ip_address(a) for a in ("::1", "fd0c:ac1e:2100::7", "fe80::42:9ff:fe1e:2007")}
+    monkeypatch.setattr(shelly_net, "IF_INET6", tmp_path / "missing")
+    assert shelly_net.own_addresses() == set()
+
+
+OWN = ("192.168.1.40", "fd5e:1::7")  # own addresses of the app outside the internal networks of Home Assistant
+# Addresses in the IPv6 network of the Supervisor's internal network (with IPv6 switched on)
+HA_IPV6 = ("fd0c:ac1e:2100::2", "fd0c:ac1e:2100:ffff::1")
+
+
+@pytest.mark.parametrize("address", ["172.30.32.1", "172.30.32.2", "172.30.33.254", *HA_IPV6, *OWN])
+async def test_home_assistant_addresses_refused_as_device_address(monkeypatch, address):
+    """Device addresses: the internal network of Home Assistant (172.30.32.0/23 and its IPv6
+    network fd0c:ac1e:2100::/48) and the app's own addresses are refused with reason home_assistant and their own text – also behind a
+    host name and over https; the address stays a LAN address (rule of the download base
+    URL, unchanged), and a stored origin there is not kept."""
+    monkeypatch.setattr(shelly_net, "own_addresses", lambda: {ipaddress.ip_address(a) for a in OWN})
+    ip = ipaddress.ip_address(address)
+    host = f"[{address}]" if ip.version == 6 else address
+    assert shelly_net.is_lan_address(ip) and not shelly_net.is_device_address(ip)
+    for url in (f"http://{host}/", f"https://{host}/"):
+        with pytest.raises(shelly_net.AddressError) as err:
+            await shelly_net.resolve_device_origin(url)
+        assert err.value.reason == shelly_net.ADDRESS_HOME_ASSISTANT
+        assert str(err.value) == shelly_net.home_assistant_text(address)
+        assert "Home Assistant itself" in str(err.value) and "Shelly integration" in str(err.value)
+    assert not shelly_net.lan_origin(f"http://{host}:80")
+
+    async def getaddrinfo(name, port, **_kwargs):
+        return [(None, None, None, "", (a, port)) for a in ("192.168.1.20", address)]
+
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", getaddrinfo)
+    with pytest.raises(shelly_net.AddressError) as err:
+        await shelly_net.resolve_device_origin("http://mixed.lan/")  # one address of HA refuses the name
+    assert err.value.reason == shelly_net.ADDRESS_HOME_ASSISTANT
+
+
+@pytest.mark.parametrize("address", ["172.30.31.255", "172.30.34.1", "172.16.0.1", "192.168.1.10", "10.0.0.7", "fd00::7",
+                                     "fd0c:ac1e:20ff:ffff::1", "fd0c:ac1e:2101::1"])
+async def test_lan_addresses_next_to_home_assistant_stay_device_addresses(monkeypatch, address):
+    """Device addresses: the usual private addresses, also right next to 172.30.32.0/23 and
+    fd0c:ac1e:2100::/48, are still pinned as before."""
+    monkeypatch.setattr(shelly_net, "own_addresses", lambda: {ipaddress.ip_address(a) for a in OWN})
+    ip = ipaddress.ip_address(address)
+    host = f"[{address}]" if ip.version == 6 else address
+    assert shelly_net.is_device_address(ip)
+    assert await shelly_net.resolve_device_origin(f"http://{host}/") == f"http://{host}:80"
+    assert shelly_net.lan_origin(f"https://{host}:443")
+
+
+async def test_download_base_url_keeps_its_rule_for_home_assistant_addresses(monkeypatch):
+    """The refusal of addresses of Home Assistant applies to devices only: the download base
+    URL and the host port check (resolve_lan_address) accept them as before."""
+    monkeypatch.setattr(shelly_net, "own_addresses", lambda: {ipaddress.ip_address(a) for a in OWN})
+    assert app_options.download_base_problem("http://172.30.32.1:8098") is None
+    assert app_options.download_base_problem("http://192.168.1.40:8098") is None
+    assert await shelly_net.resolve_lan_address("172.30.32.1") == "172.30.32.1"
+
+
 # ---------------------------------------------------------------- Device authentication
 
 
@@ -280,12 +382,27 @@ def test_download_sources_accepted(url):
         "https://example.com/fw.zip", "https://shelly.cloud.example.com/fw.zip", "https://notshelly.cloud/fw.zip",
         "https://user@updates.shelly.cloud/fw.zip", "ftp://updates.shelly.cloud/fw.zip", "file:///data/firmware/x",
         "https://192.168.1.2/fw.zip",
+        "https://:secret@updates.shelly.cloud/fw.zip", "https://@updates.shelly.cloud/fw.zip",
+        "https://updates.shelly.cloud:8443/fw.zip", "https://updates.shelly.cloud:80/fw.zip",
+        "http://updates.shelly.cloud:443/fw.zip", "https://updates.shelly.cloud:/fw.zip",
+        "https://updates.shelly.cloud:0/fw.zip", "https://updates.shelly.cloud:99999/fw.zip",
+        "https://updates.shelly.cloud:x/fw.zip", "https://under_score.shelly.cloud/fw.zip",
+        "https://updates.shelly.cloud./fw.zip",
     ],
 )
 def test_download_sources_refused(url):
-    """No other host, no credentials, no other scheme."""
-    with pytest.raises(ShellyError):
+    """No other host (the host rule of the certificate pins, tls.is_shelly_host), no user name
+    or password (also an empty one), no port but the default one of the scheme, no other scheme;
+    the refusal never names a password."""
+    with pytest.raises(ShellyError) as refused:
         shelly_cloud.check_download_url(url)
+    assert "secret" not in str(refused.value)
+
+
+@pytest.mark.parametrize("url", ["https://fwcdn.shelly.cloud:443/x", "http://archive.shelly.cloud:80/x"])
+def test_default_ports_of_download_sources_accepted(url):
+    """The default port of the scheme may be named."""
+    shelly_cloud.check_download_url(url)
 
 
 def test_gen2_downloads_are_https_only():
@@ -322,9 +439,13 @@ def test_version_order():
     ("ftp://192.168.1.10", False),
     ("http://192.168.1.10:99999", False),
     (None, False),
+    ("http://172.30.32.1", False),            # the internal network of Home Assistant
+    ("https://172.30.33.5:443", False),
+    ("http://172.30.34.1", True),             # next to it: a usual private address
 ])
 def test_lan_origin(origin, kept):
-    """Origins read from the state file: only http(s)://<IP inside LAN_NETWORKS> is kept."""
+    """Origins read from the state file: only http(s)://<IP inside LAN_NETWORKS> is kept,
+    never one of Home Assistant itself."""
     assert shelly_net.lan_origin(origin) is kept
 
 

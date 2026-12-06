@@ -27,6 +27,7 @@ from manager_core import (
     STATUS_READY,
     STATUS_UNCLEAR,
     Device,
+    own_shelly_answered,
     refuse_other,
     severity_of,
     unexpected_text,
@@ -128,16 +129,17 @@ class DeviceSettings(Transfers):
         dev["settings_at"] = int(time.time())
         return True
 
-    def _settings_device(self, device_id: str, local: bool = False) -> Device:
+    def _settings_device(self, device_id: str, local: bool = False, identifies: bool = False) -> Device:
         """Device whose settings may be read/changed now (edit_blocker: reachable; not
         installing, checked – in a full check also while it waits for the Shelly update
-        server or downloads its firmware –, reloading, restoring or restarting; its last check
-        found no other Shelly at its address). Raises ShellyError with the text of the reason
-        otherwise – OtherDeviceError (ANOTHER_SHELLY) for another Shelly, like the check.
-        local: nothing is sent to the device (forgetting the stored password), so another
-        Shelly at its address does not block it."""
+        server or downloads its firmware –, reloading, restoring or restarting; no other Shelly
+        found at its address, see other_shelly_found). Raises ShellyError with the text of the
+        reason otherwise – OtherDeviceError (ANOTHER_SHELLY) for another Shelly, like the check.
+        Another Shelly found at its address does not block a caller that sends nothing to the
+        device (local: forgetting the stored password) or one that compares the identity at the
+        /shelly answer before any credentials are sent (identifies: Reload Device Info)."""
         blocker = self.edit_blocker(device_id)
-        if blocker == BLOCK_OTHER_SHELLY and local:
+        if blocker == BLOCK_OTHER_SHELLY and (local or identifies):
             return self.devices[device_id]
         if blocker == BLOCK_OTHER_SHELLY:
             raise OtherDeviceError(ANOTHER_SHELLY)
@@ -145,9 +147,24 @@ class DeviceSettings(Transfers):
             raise ShellyError(BLOCKER_TEXTS[blocker])
         return self.devices[device_id]
 
+    async def _known_device(self, device_id: str, dev: Device) -> None:
+        """Compare the Shelly that answers at the address of dev with the known device right
+        before an action sends it a signed request (shelly.device_info: its /shelly answer
+        needs no credentials). Another Shelly there (another MAC address than the known one –
+        of the device registry noted at the last check, else the stored one –, or another
+        generation, see refuse_other) raises OtherDeviceError (ANOTHER_SHELLY) at that answer:
+        nothing signed is sent to it, the entry stays as it is and no finding is noted (only
+        a check notes one, see note_other_shelly). Credentials are looked up only for the
+        known device itself, if its /shelly answer lacks a field of the device information."""
+        await shelly.device_info(
+            self.session, dev["origin"], self._auth_for(device_id), lambda gen, _sid, mac: refuse_other(dev, gen, mac)
+        )
+
     async def refresh_settings(self, device_id: str) -> dict[str, Any]:
-        """Read the current settings directly from the Shelly (before editing)."""
+        """Read the current settings directly from the Shelly (before editing); another
+        Shelly at its address is refused first (_known_device)."""
         dev = self._settings_device(device_id)
+        await self._known_device(device_id, dev)
         settings = await shelly.read_settings(
             self.session, dev["gen"], dev["origin"], dev["type"], self._auth(device_id, dev)
         )
@@ -194,15 +211,20 @@ class DeviceSettings(Transfers):
         Another Shelly at the address (another MAC address than the one of the device
         registry noted at the last check, else the stored one, or another generation, see
         refuse_other) raises OtherDeviceError before any credentials are sent; the entry
-        stays as it is."""
+        stays as it is. So the reload also runs after a check found another Shelly there
+        (BLOCK_OTHER_SHELLY): if the device itself answers again, that finding ends
+        (own_shelly_answered: its shown state from before comes back – without a known
+        one the device shows no check result until the next check –, a scheduled
+        installation can run again) – nothing else does."""
         if self.checking:
             raise ShellyError("Check in progress – please try again afterwards")
-        dev = self._settings_device(device_id)
+        dev = self._settings_device(device_id, identifies=True)
         self.reloading.add(device_id)
 
         def identified(gen: int, sid: str | None, mac: str) -> None:
             """Compare the /shelly answer with the known device, then take its identity over."""
             refuse_other(dev, gen, mac)
+            own_shelly_answered(dev)
             dev.update(gen=gen, shelly_id=sid)
             if mac:
                 dev["mac"] = mac
@@ -289,6 +311,9 @@ class DeviceSettings(Transfers):
         attempt that reaches the device is written to the activity log – as failed if
         a value was not applied. An access point form the Shelly refused raises a
         ShellyError with a readable text that keeps the device's answer (_ap_refusal).
+        Another Shelly at the address of the device is refused before the settings are sent
+        (_known_device: nothing signed reaches it); that refusal is logged as a failed change
+        like any other error of the device.
         log_entry False: no entry of its own (the run of a schedule writes one entry for
         all its devices)."""
         dev = self._settings_device(device_id)
@@ -318,6 +343,7 @@ class DeviceSettings(Transfers):
                 raise ValueError(f"This device/firmware has no {label}")
         diff = self._settings_diff(dev, clean)
         try:
+            await self._known_device(device_id, dev)
             restart = await shelly.write_settings(
                 self.session, dev["gen"], dev["origin"], clean, self._auth(device_id, dev)
             )
@@ -465,17 +491,24 @@ class DeviceSettings(Transfers):
         """Wi-Fi signal of the device in dBm, read now for the installation dialog
         (same restrictions as reading the settings; not stored, not logged):
         {"rssi": dBm or None} – None for a device that is not on Wi-Fi (cable); a value
-        that cannot be read raises ShellyError (the dialog shows "unknown")."""
+        that cannot be read raises ShellyError (the dialog shows "unknown"). Another Shelly
+        at the address of the device is refused first (_known_device)."""
         dev = self._settings_device(device_id)
         try:
+            await self._known_device(device_id, dev)
             rssi = await shelly.wifi_signal(self.session, dev["gen"], dev["origin"], self._auth(device_id, dev))
         except (TimeoutError, aiohttp.ClientError, KeyError, ValueError, OSError) as err:
             raise ShellyError(f"Device not reachable: {error_text(err, 200) or type(err).__name__}") from None
         return {"rssi": rssi}
 
-    async def restart_device(self, device_id: str) -> None:
-        """Restart the Shelly (same restrictions as changing settings). Not logged."""
+    async def restart_device(self, device_id: str, identified: bool = False) -> None:
+        """Restart the Shelly (same restrictions as changing settings). Not logged. Another
+        Shelly at the address of the device is refused before the command (_known_device);
+        identified: the caller compared the device right before (a schedule restarts the
+        device just after changing its settings), so its /shelly answer is not read again."""
         dev = self._settings_device(device_id)
+        if not identified:
+            await self._known_device(device_id, dev)
         await shelly.restart(self.session, dev["gen"], dev["origin"], self._auth(device_id, dev))
         log.info("%s: restart requested", dev.get("name"))
 
@@ -513,7 +546,10 @@ class DeviceSettings(Transfers):
         each further signed request would count as one more failed attempt on the
         device. Results are logged – never the password or hash. A password longer than
         the generation accepts (Gen1: 50 characters) is refused before the device is
-        contacted.
+        contacted, and so is every mode that stores or needs a stored password while the
+        stored passwords are not available (Credentials.refusal); only "forget" and
+        enable/change without storing are left then. A confirmed new password whose file
+        cannot be written is kept in memory until the app restarts.
 
         user is the Home Assistant user (log). username is the Gen1 user name for
         store/enable (None: "admin"); change keeps the stored user name, remove and
@@ -540,6 +576,11 @@ class DeviceSettings(Transfers):
                 log.info("%s: stored device password deleted by %s", name, user)
                 self.events.add("password", device=name, action="forgotten", user=user)
             return {"protected": dev.get("auth_enabled")}
+        refusal = self.credentials.refusal
+        if refusal is not None and (keep or mode in ("change", "remove")):
+            # The stored passwords cannot be read or changed in this run: refused before the
+            # device is contacted, so the device never gets a password the app cannot keep
+            raise ShellyError(refusal)
         gen, origin, realm = dev["gen"], dev["origin"], dev.get("shelly_id")
         if mode in ("store", "enable", "change"):
             validate_password(password, max_password(gen))  # refused before the device is contacted
@@ -624,7 +665,9 @@ class DeviceSettings(Transfers):
         while a chosen device is Gen1 (as the dialog checks it). username (optional,
         checked once up front) is the user name for the Gen1 devices that get a password
         enabled or stored; Gen1 devices whose password is changed keep their stored user
-        name, Gen2+ devices always use "admin"."""
+        name, Gen2+ devices always use "admin". While the stored passwords are not
+        available (Credentials.refusal) an action that stores the password is refused as a
+        whole before any device is contacted."""
         if mode not in BULK_MODES:
             raise ValueError("Unknown password action")
         if confirm is not True:
@@ -644,6 +687,10 @@ class DeviceSettings(Transfers):
             raise ValueError(GEN1_TOO_LONG)
         if username is not None:
             validate_username(username)
+        refusal = self.credentials.refusal
+        if refusal is not None and keep:
+            # The stored passwords cannot be read or changed in this run: no device is contacted
+            raise ShellyError(refusal)
         slots = asyncio.Semaphore(int(self.options.get("max_parallel_installs", 5)))
 
         async def one(device_id: str) -> dict[str, Any]:
@@ -804,11 +851,12 @@ class DeviceSettings(Transfers):
             # Replaces (or, if not kept, deletes) the old credential only now
             try:
                 if keep:
-                    self.credentials.store(device_id, new)
+                    self.credentials.store(device_id, new, applied=True)
                 else:
-                    self.credentials.remove(device_id)
+                    self.credentials.remove(device_id, applied=True)
             except ShellyError as err:
-                # The device has the new password, only the file could not be written
+                # The device has the new password, only the file could not be written: the
+                # change is kept in memory (applied=True) and used until the app restarts
                 raise ShellyError(
                     f"The device confirmed the new password, but this app could not save the change: {err}. "
                     "It applies only until the app restarts – solve the storage problem, then check the "

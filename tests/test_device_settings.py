@@ -8,14 +8,17 @@ import re
 
 import aiohttp
 import data_paths
+import manager
 import manager_core
 import manager_devices
 import pytest
 import shelly
 import shelly_cloud
-from conftest import A, B, C
+from conftest import OPTIONS, A, B, C
 from helpers import OtherShelly
 from shelly import ShellyError
+
+REAL_DEVICE_INFO = shelly.device_info  # the real one: the net fixture replaces it in every test
 
 
 async def test_settings_refused_while_device_checked(mgr, net):
@@ -29,6 +32,38 @@ async def test_settings_refused_while_device_checked(mgr, net):
     net.gate.set()
     await task
     mgr._settings_device(B)  # allowed again
+
+
+async def test_stored_address_of_home_assistant_reaches_nothing(net, caplog):
+    """Device addresses: a stored origin in the internal network of Home Assistant (state file
+    edited by hand or written before the rule) is dropped at the start; reading or changing
+    the settings, Reload Device Info, Restart, the Wi-Fi signal and the password dialog are
+    refused (not checked yet) before any request – the manager has no session, so a request
+    could not even start. A stored LAN origin stays usable."""
+    devices = {
+        A: {"name": "K", "origin": "http://172.30.32.1:80", "gen": 2},
+        B: {"name": "H", "origin": "https://172.30.33.5:443", "gen": 2},
+        C: {"name": "G", "origin": "http://192.168.1.12:80", "gen": 2},
+    }
+    data_paths.STATE_FILE.write_text(json.dumps({"devices": devices}))
+    with caplog.at_level("WARNING", logger="sfm.manager"):
+        m = manager.Manager(dict(OPTIONS), session=None, token="t")
+    assert "origin" not in m.devices[A] and "origin" not in m.devices[B]
+    assert m.devices[C]["origin"] == "http://192.168.1.12:80" and m.edit_blocker(C) is None
+    assert sum("stored address outside the local network" in r.getMessage() for r in caplog.records) == 2
+    for device_id in (A, B):
+        assert m.edit_blocker(device_id) == manager_core.BLOCK_NOT_CHECKED
+        for action, args in (
+            (m.refresh_settings, ()),
+            (m.change_settings, ({"eco": True}, "u")),
+            (m.reload_device, ()),
+            (m.restart_device, ()),
+            (m.wifi_signal, ()),
+            (m.read_protection, ()),
+        ):
+            with pytest.raises(ShellyError):
+                await action(device_id, *args)
+    assert net.asked == [] and net.http_probes == []
 
 
 async def test_settings_refused_while_full_check_waits_for_the_server(mgr, net, monkeypatch):
@@ -67,7 +102,7 @@ async def test_nothing_goes_to_another_shelly_found_by_the_last_check(mgr, net, 
     the settings, Restart and the Wi-Fi signal are refused with that text (edit_blocker
     other_shelly) before any request – over the real transport nothing reaches the other
     Shelly, which asks for the stored password (Gen1 Basic, Gen2+ Digest in the realm of the
-    stored password). Without the blocker the same Restart would carry the password."""
+    stored password)."""
     await mgr.scan()
     dev = mgr.devices[A]
     dev["gen"] = gen
@@ -88,11 +123,112 @@ async def test_nothing_goes_to_another_shelly_found_by_the_last_check(mgr, net, 
         ):
             with pytest.raises(ShellyError, match=shelly.ANOTHER_SHELLY):
                 await action()
-        assert other.requests == []
-        dev["status"], dev["message"] = manager_core.STATUS_READY, None  # as after a check that found the device
+    assert other.requests == []
+
+
+@pytest.mark.parametrize("gen", [1, 2], ids=["gen1-basic", "gen2-digest"])
+async def test_actions_compare_the_device_before_they_sign(mgr, net, monkeypatch, gen):
+    """Another Shelly took the address of a device since the last check (no finding yet, so
+    no blocker): reading and changing the settings, Restart (also from the device row), the
+    Wi-Fi signal, the actions of a schedule and (Gen2+) the connection test each read only
+    its /shelly answer over the real transport, once, and are refused with "Another Shelly
+    answers at this address" – nothing signed reaches it (Gen1 Basic, Gen2+ Digest in the
+    realm of the stored password), the entry keeps its data and no finding is noted (only a
+    check notes one). The device itself at an address: the same Restart reads its /shelly
+    answer, then sends the signed command as before."""
+    await mgr.scan()
+    dev = mgr.devices[A]
+    dev["gen"] = gen
+    realm = "shelly-A" if gen >= 2 else None
+    mgr.credentials.store(A, mgr.credentials.candidate(gen, realm, "secret-pw"))
+    monkeypatch.setattr(shelly, "device_info", REAL_DEVICE_INFO)
+    # The Gen2+ answer leaves out app, ver and fw_id: without the comparison the device info
+    # would sign Shelly.GetDeviceInfo with the stored password
+    foreign = {"gen": gen, "id": realm, "mac": "FFFFFFFFFFFF", "type": "SHSW-1", "auth": True, "auth_en": True}
+    own = {**foreign, "mac": dev["mac"], "fw": "1.0", "app": "Plus1", "ver": "1.4.0", "fw_id": "b-1"}
+    kept = {key: dev.get(key) for key in ("status", "message", "mac", "gen", "version", "shelly_id")}
+    actions = [
+        lambda: mgr.refresh_settings(A),
+        lambda: mgr.change_settings(A, {"eco": True}, "u"),
+        lambda: mgr.restart_device(A),
+        lambda: mgr.restart_watched(A),
+        lambda: mgr.wifi_signal(A),
+    ]
+    async with aiohttp.ClientSession() as session, OtherShelly(foreign, realm) as other, OtherShelly(own, realm) as own_:
+        mgr.session = session
+        dev["origin"] = other.origin
+        for action in actions:
+            with pytest.raises(shelly.OtherDeviceError, match=f"^{shelly.ANOTHER_SHELLY}$"):
+                await action()
+        assert A not in mgr.restarting
+        for action in ("restart", "cloud_on"):
+            assert await mgr._act(A, action, "u") == {
+                "device": "Kitchen", "result": "refused", "detail": shelly.ANOTHER_SHELLY
+            }
+        count = len(actions) + 2
+        if gen >= 2:
+            result = await mgr.run_connection_test(A, "u")
+            assert result["ok"] is False and result["error"] == shelly.ANOTHER_SHELLY
+            count += 1
+        assert other.requests == [("GET", "/shelly", None)] * count and not other.signed
+        assert {key: dev.get(key) for key in kept} == kept and "other_shelly" not in dev
+        assert mgr.edit_blocker(A) is None
+        dev["origin"] = own_.origin
         with pytest.raises(shelly.AuthError):
             await mgr.restart_device(A)
-    assert len(other.signed) == 1 and other.signed[0][2].startswith("Basic " if gen == 1 else "Digest ")
+    assert own_.requests[0] == ("GET", "/shelly", None) and len(own_.signed) == 1
+    assert own_.signed[0][2].startswith("Basic " if gen == 1 else "Digest ")
+
+
+async def test_reload_ends_another_shelly_once_the_device_itself_answers(mgr, net):
+    """Reload Device Info after a check found another Shelly at the address: it runs (the
+    /shelly answer is compared before any credentials). Still another Shelly: refused,
+    nothing signed, the finding stays. The device itself: the finding ends and its state
+    from before comes back (ready, with its file), settings are possible again. After a
+    later check that reached nobody, the reload ends the finding and keeps that error."""
+    await mgr.scan()
+    dev = mgr.devices[A]
+    shown = (dev["status"], dev["message"], dev["file"])
+    net.other_device[A] = {"mac": "FFFFFFFFFFFF"}
+    await mgr.check_device(A)
+    net.auth_lookups.clear()
+    with pytest.raises(shelly.OtherDeviceError, match="^Another Shelly answers at this address$"):
+        await mgr.reload_device(A)
+    assert not net.auth_lookups and mgr.edit_blocker(A) == manager_core.BLOCK_OTHER_SHELLY
+    assert dev["message"] == shelly.ANOTHER_SHELLY and "info_refreshed" not in dev
+    net.other_device.clear()
+    await mgr.reload_device(A)
+    assert (dev["status"], dev["message"], dev["file"]) == shown and "other_shelly" not in dev
+    assert mgr.edit_blocker(A) is None and mgr.install_blocker(A) is None and dev["info_refreshed"]
+    net.other_device[A] = {"mac": "FFFFFFFFFFFF"}
+    await mgr.check_device(A)
+    net.other_device.clear()
+    net.unreachable.add(A)
+    await mgr.check_device(A)
+    net.unreachable.discard(A)
+    await mgr.reload_device(A)
+    assert mgr.edit_blocker(A) is None and dev["status"] == manager_core.STATUS_ERROR
+    assert dev["message"] != shelly.ANOTHER_SHELLY
+
+
+@pytest.mark.parametrize("saved", ["without marker", "empty before"])
+async def test_reload_ends_another_shelly_without_a_known_state_from_before(mgr, net, saved):
+    """Reload Device Info answered by the device itself also ends a finding whose state from
+    before is not known – the error saved by an earlier version without the marker, or a
+    marker with an empty "before": the error is taken off, the device shows no check result
+    (as one never checked) and the settings are possible again; the next check writes its
+    real state."""
+    await mgr.scan()
+    dev = mgr.devices[A]
+    dev.update(status=manager_core.STATUS_ERROR, message=shelly.ANOTHER_SHELLY, error_level="error")
+    if saved == "empty before":
+        dev["other_shelly"] = {"at": 1, "before": {}}
+    assert mgr.edit_blocker(A) == manager_core.BLOCK_OTHER_SHELLY
+    await mgr.reload_device(A)
+    assert "other_shelly" not in dev and mgr.edit_blocker(A) is None
+    assert not {"status", "message", "error_level", "unreachable"} & set(dev) and dev["info_refreshed"]
+    await mgr.check_device(A)
+    assert dev["status"] == manager_core.STATUS_READY and mgr.edit_blocker(A) is None
 
 
 async def test_stored_password_can_be_forgotten_while_another_shelly_answers(mgr, net):
@@ -615,6 +751,67 @@ async def test_enable_and_change_without_storing(mgr, device):
             await mgr.set_device_password(A, mode, "pw-2", confirm=True, keep=False)
     with pytest.raises(ValueError, match="storage choice"):
         await mgr.set_device_password(A, "enable", "pw-3", confirm=True, acknowledged=True, keep="no")
+
+
+def password_file_full(mgr, monkeypatch):
+    """Let every write of the password file fail as on a full disk (other files are written)."""
+    real = data_paths.write_atomic
+
+    def full(path, *args, **kwargs):
+        if path == mgr.credentials.path:
+            raise OSError(28, "No space left on device")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(data_paths, "write_atomic", full)
+
+
+@pytest.mark.parametrize("keep", [True, False])
+async def test_confirmed_change_applies_until_the_restart_when_not_saved(mgr, device, monkeypatch, keep):
+    """Device password: the device confirmed the new password but the password file cannot
+    be written – the error says so, and the app uses the new password (keep) or no longer
+    the old one (not kept) until the restart, so no request signs with a password the
+    device no longer accepts."""
+    await mgr.set_device_password(A, "enable", "pw-1", confirm=True, acknowledged=True)
+    password_file_full(mgr, monkeypatch)
+    with pytest.raises(ShellyError, match="confirmed the new password.*applies only until the app restarts"):
+        await mgr.set_device_password(A, "change", "pw-2", confirm=True, acknowledged=True, keep=keep)
+    if keep:
+        assert mgr.credentials.entries[A]["ha1"] == shelly.gen2_ha1(mgr.devices[A]["shelly_id"], "pw-2")
+    else:
+        assert not mgr.credentials.has_device_password(A)
+    assert device["ha1"] == shelly.gen2_ha1(mgr.devices[A]["shelly_id"], "pw-2")
+
+
+async def test_password_dialog_refuses_first_while_passwords_are_unavailable(mgr, device, monkeypatch):
+    """Device password: while the stored passwords cannot be read (file or key of the app),
+    every action that stores or needs a stored password is refused with the reason before
+    the device is contacted – for one device and for several; enabling without storing and
+    forgetting stay possible."""
+    import credentials
+
+    await mgr.set_device_password(A, "enable", "pw-1", confirm=True, acknowledged=True)
+    # As after a start with an unreadable file: nothing available, every change refused
+    monkeypatch.setattr(mgr.credentials, "_refusal", credentials.PASSWORDS_UNREADABLE)
+    monkeypatch.setattr(mgr.credentials, "entries", {})
+    asked = []
+    status = shelly.protection_status
+
+    async def counted(*args):
+        asked.append(1)
+        return await status(*args)
+
+    monkeypatch.setattr(shelly, "protection_status", counted)
+    writes = device["writes"]
+    for mode, keep in (("store", True), ("enable", True), ("change", True), ("change", False), ("remove", True)):
+        with pytest.raises(ShellyError, match="^The file of the device passwords cannot be read"):
+            await mgr.set_device_password(A, mode, "pw-2", confirm=True, acknowledged=True, keep=keep)
+    for mode in ("store", "set"):
+        with pytest.raises(ShellyError, match="^The file of the device passwords cannot be read"):
+            await mgr.set_passwords(mode, [A], "pw-2", confirm=True, acknowledged=True)
+    assert asked == [] and device["writes"] == writes
+    device.update(protected=False, ha1=None)
+    await mgr.set_device_password(A, "enable", "pw-3", confirm=True, acknowledged=True, keep=False)
+    assert device["protected"] and device["writes"] == writes + 1
 
 
 async def test_store_requires_protected_device(mgr, device):

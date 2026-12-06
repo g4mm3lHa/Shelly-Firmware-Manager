@@ -45,7 +45,7 @@ import device_tls
 import schedule
 import timetable
 from backup_store import BackupStore, normalize_mac
-from changelog import Changelogs
+from changelog import Changelogs, checked_version
 from credentials import BackupKeys, Credentials, DefaultConfigPasswords
 from events import EventLog
 from shelly import (
@@ -205,6 +205,41 @@ def valid_seen(value: object) -> TypeGuard[dict[str, Any]]:
     )
 
 
+def _generation(value: object) -> bool:
+    """True for a device generation as stored: a whole number of at least 1 (not a bool)."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 1
+
+
+def _text(value: object) -> bool:
+    """True for a text."""
+    return isinstance(value, str)
+
+
+# Fields of a stored device entry that the lists compare, sort or compute with, and the
+# check a stored value (not None) must pass. A value of another type (a state file edited by
+# hand or damaged otherwise) is dropped at the start with a warning (_check_device_fields):
+# the next check of the device sets it again
+DEVICE_FIELD_CHECKS: dict[str, Callable[[object], bool]] = {
+    "name": _text,
+    "type": _text,
+    "file": _text,
+    "gen": _generation,
+    "last_check": usable_time,
+    "last_success": usable_time,
+    "last_update": usable_time,
+}
+
+# Fields of a store entry (FirmwareMeta) that identify its firmware: a store
+# entry with a value of another type is dropped at the start with a warning – its file
+# stays and is read back like any file the store does not list (FirmwareStore.adopt_files)
+FIRMWARE_FIELD_CHECKS: dict[str, Callable[[object], bool]] = {"gen": _generation, "type": _text, "version": _text}
+
+
+def _damaged_fields(entry: dict[str, Any], checks: dict[str, Callable[[object], bool]]) -> list[str]:
+    """Names of the fields of a stored entry whose value (not None) fails its check."""
+    return [key for key, valid in checks.items() if entry.get(key) is not None and not valid(entry[key])]
+
+
 def seen_entry(info: device_tls.CertificateInfo) -> dict[str, Any]:
     """Device field tls_seen for a certificate the device presented now."""
     issuer = clip(info.issuer, ISSUER_MAX) if info.issuer else None
@@ -261,6 +296,55 @@ def refuse_other(dev: Device, gen: object, mac: object, known_mac: object = None
     the listed device dev (see answers_other); called before anything else is sent to it."""
     if answers_other(dev, gen, mac, known_mac):
         raise OtherDeviceError(ANOTHER_SHELLY)
+
+
+# Fields of the shown state a check replaces with the error ANOTHER_SHELLY; the marker
+# other_shelly keeps them as they were (see note_other_shelly, own_shelly_answered)
+OTHER_SHELLY_KEPT = ("status", "message", "error_level", "unreachable")
+
+
+def note_other_shelly(dev: Device) -> None:
+    """A check of dev found another Shelly at its address (called before the check writes
+    its error ANOTHER_SHELLY): marker other_shelly = {"at": seconds, "before": the shown state
+    until then (OTHER_SHELLY_KEPT)}. A marker that is already set keeps its time and state
+    (the state from before the first finding); a shown ANOTHER_SHELLY error is no state to
+    go back to ("before" stays empty). Only an answer of the device itself drops the marker
+    (own_shelly_answered): later results of nobody (e.g. not reachable) leave it set."""
+    if isinstance(dev.get("other_shelly"), dict):
+        return
+    shown_other = dev.get("status") == STATUS_ERROR and dev.get("message") == ANOTHER_SHELLY
+    before = {} if shown_other else {key: dev[key] for key in OTHER_SHELLY_KEPT if key in dev}
+    dev["other_shelly"] = {"at": int(time.time()), "before": before}
+
+
+def other_shelly_found(dev: Device) -> bool:
+    """Another Shelly answered at the address of dev and the device itself has not answered
+    there since (marker other_shelly, see note_other_shelly; a damaged marker counts as set).
+    A device that shows the error ANOTHER_SHELLY without the marker (state saved by an
+    earlier version) counts as well, until a check or Reload Device Info finds the device
+    itself again (own_shelly_answered)."""
+    if dev.get("other_shelly") is not None:
+        return True
+    return dev.get("status") == STATUS_ERROR and dev.get("message") == ANOTHER_SHELLY
+
+
+def own_shelly_answered(dev: Device) -> None:
+    """The device itself answered at its address (its /shelly answer matched, see
+    refuse_other; called before any credentials are sent): the marker other_shelly is
+    dropped. While the device still shows the error ANOTHER_SHELLY of that finding, its
+    shown state from before comes back (the marker's "before"). Without a usable one (a
+    marker with an empty "before", or the error saved by an earlier version without a
+    marker) the error is taken off and the device shows no check result, as one never
+    checked, until the next check writes its own; either way the lock of the finding
+    (other_shelly_found) ends."""
+    marker = dev.pop("other_shelly", None)
+    if not (dev.get("status") == STATUS_ERROR and dev.get("message") == ANOTHER_SHELLY):
+        return
+    before = marker.get("before") if isinstance(marker, dict) else None
+    for key in OTHER_SHELLY_KEPT:
+        dev.pop(key, None)
+    if isinstance(before, dict) and isinstance(before.get("status"), str):
+        dev.update({key: value for key, value in before.items() if key in OTHER_SHELLY_KEPT})
 
 
 def fingerprint(sha256_hex: str) -> str:
@@ -467,7 +551,7 @@ BLOCK_STORE_IMPORT = "store_import"  # a store or backup import stores its files
 BLOCK_BACKUP_RUN = "backup_running"  # "Back up now" for several devices runs
 BLOCK_FIRST_START = "first_start"  # the first-start question (import a firmware store or backups?) is not answered
 BLOCK_CERTIFICATE = "certificate"  # certificate not trusted yet or changed, or HTTPS switched off (needs_review)
-BLOCK_OTHER_SHELLY = "other_shelly"  # the last check of the device found another Shelly at its address
+BLOCK_OTHER_SHELLY = "other_shelly"  # a check found another Shelly at its address (other_shelly_found)
 BLOCKER_TEXTS = {
     BLOCK_INSTALLING: "Installation in progress – please try again afterwards",
     BLOCK_CHECKING: "Device is being checked – please try again afterwards",
@@ -944,10 +1028,12 @@ class ManagerCore:
         self.timetable_changed = asyncio.Event()
         data_paths.FW_DIR.mkdir(parents=True, exist_ok=True)
         self._remove_partial_downloads()
-        self.credentials = Credentials(data_paths.CREDENTIALS_FILE)
         self.changelogs = Changelogs(data_paths.CHANGELOG_FILE)
         self.events = EventLog(data_paths.EVENTS_FILE, options["log_retention_days"], options["log_entry_limit"])
+        # The key of the backup store is the key of the app: it also seals the device passwords
         self.backups = BackupStore(data_paths.BACKUP_DIR)
+        # Device passwords (sealed with the key of the app, see credentials.Credentials)
+        self.credentials = Credentials(data_paths.CREDENTIALS_FILE, lambda: self.backups.key)
         # Keys of device backups while the option "Store keys of device backups" is on
         # (encrypted with the key of the backup store, see credentials.BackupKeys)
         self.backup_keys = BackupKeys(data_paths.BACKUP_KEYS_FILE, lambda: self.backups.key)
@@ -976,8 +1062,11 @@ class ManagerCore:
         empty store registry; the firmware files are read again from the disk at the
         start (see FirmwareStore.adopt_files) – no file is ever removed for that.
         A stored device address (origin) that is not an IP address inside the private
-        networks (shelly_net.lan_origin) is dropped with a warning: nothing is sent to it,
-        the next check takes the address of the device registry."""
+        networks, or one of Home Assistant itself (shelly_net.lan_origin), is dropped with
+        a warning: nothing is sent to it,
+        the next check takes the address of the device registry. Device fields and store
+        entries of another type are dropped with a warning (_check_device_fields,
+        _check_firmware_entries), so a damaged state cannot break the lists at every call."""
         state_file = data_paths.STATE_FILE
         backup = state_file.with_suffix(".bak")
         try:
@@ -995,7 +1084,9 @@ class ManagerCore:
             with contextlib.suppress(OSError):
                 state_file.replace(state_file.with_suffix(".damaged"))  # kept for a manual look
             self._load_backup(backup)
+        self._check_firmware_entries()
         for dev in self.devices.values():
+            self._check_device_fields(dev)
             # A restart during an installation leaves an unclear state
             if dev.get("status") == STATUS_INSTALLING:
                 dev.update(status=STATUS_UNCLEAR, message="App was restarted during the installation")
@@ -1005,11 +1096,54 @@ class ManagerCore:
                 log.warning("%s: damaged scheduled installation dropped", plain(dev.get("name"), 64))
                 dev.pop("planned")
             if "origin" in dev and not lan_origin(dev["origin"]):
-                # Only an address inside the private networks is ever contacted; the next
-                # check takes the address of the device registry again
+                # Only an address inside the private networks that is not of Home Assistant
+                # itself is ever contacted; the next check takes the address of the device
+                # registry again
                 log.warning("%s: stored address outside the local network dropped", plain(dev.get("name"), 64))
                 dev.pop("origin")
             self._check_certificates(dev)
+
+    @staticmethod
+    def _check_device_fields(dev: Device) -> None:
+        """Drop a field of a loaded device whose value has another type than the app
+        stores (DEVICE_FIELD_CHECKS), with a warning: a state file edited by hand must
+        not break the lists at every call; the next check of the device sets it again."""
+        damaged = _damaged_fields(dev, DEVICE_FIELD_CHECKS)
+        if damaged:
+            # The name of the device while it is a text, else a neutral label (never the damaged value)
+            name = dev.get("name") if "name" not in damaged else "Device with a damaged name"
+            log.warning("%s: damaged device fields dropped: %s", plain(name, 64), ", ".join(damaged))
+        for key in damaged:
+            dev.pop(key)
+
+    def _check_firmware_entries(self) -> None:
+        """Check the loaded store entries, with a warning for each damaged one: an entry
+        whose firmware ID, generation or version has another type (FIRMWARE_FIELD_CHECKS) is
+        dropped (its file stays and is read back like an unlisted file); a size of another
+        type is read again from the file (dropped if that fails); a kept changelog of
+        another shape is checked like the changelog file (changelog.checked_version) and
+        dropped if it is no object."""
+        for name, meta in list(self.firmware.items()):
+            damaged = _damaged_fields(meta, FIRMWARE_FIELD_CHECKS)
+            if damaged:
+                log.warning("Damaged store entry %s dropped (%s)", plain(name, 80), ", ".join(damaged))
+                del self.firmware[name]
+                continue
+            size = meta.get("size")
+            if size is not None and (not isinstance(size, int) or isinstance(size, bool) or size < 0):
+                log.warning("Damaged size of the store entry %s read again from the file", plain(name, 80))
+                try:
+                    meta["size"] = (data_paths.FW_DIR / name).stat().st_size
+                except OSError:
+                    meta.pop("size")
+            if "changelog" in meta:
+                changelog = checked_version(meta["changelog"])
+                if changelog != meta["changelog"]:
+                    log.warning("Damaged changelog of the store entry %s checked", plain(name, 80))
+                if changelog is None:
+                    meta.pop("changelog")
+                else:
+                    meta["changelog"] = changelog
 
     @staticmethod
     def _check_certificates(dev: Device) -> None:
@@ -1217,8 +1351,9 @@ class ManagerCore:
             self._sync_directory(state_file.parent)
         except OSError as err:
             temp.unlink(missing_ok=True)
-            self.storage_error = clip(f"State could not be saved: {err}", 300)
-            log.error("%s", self.storage_error)
+            # The state and the UI get the reason only (no path below /data); the log the whole error
+            self.storage_error = clip(f"State could not be saved: {err.strerror or type(err).__name__}", 300)
+            log.error("State could not be saved: %s", err)
             return False
         self.storage_error = None
         return True
@@ -1478,15 +1613,14 @@ class ManagerCore:
         maps the port before the app starts, so a port in use would stop the app from
         starting. The host of the download base URL (the LAN address of Home Assistant) is
         asked for a TCP connection (closed at once, nothing sent); one that is accepted
-        means another program listens there. Without a usable address nothing is checked;
-        a host name is resolved first and checked only if all its addresses lie in the LAN
+        means another program listens there. Without a usable address nothing is checked: an
+        address that breaks the rule of a save (app_options.download_base_problem, e.g. one
+        stored by an older version or changed in the settings file) is not used; a host name
+        is resolved first and checked only if all its addresses lie in the LAN
         (shelly_net.resolve_lan_address), so the check never reaches outside the LAN."""
-        try:
-            host = urlsplit(url).hostname if url else None
-        except ValueError:
-            host = None
+        host = urlsplit(url).hostname if url and app_options.download_base_problem(url) is None else None
         if not host:
-            log.warning("Host port %d not checked: no download base URL", port)
+            log.warning("Host port %d not checked: no valid download base URL", port)
             return
         address = await resolve_lan_address(host)
         if address is None:
@@ -1579,6 +1713,14 @@ class ManagerCore:
         if problem:
             return "not_private" if problem == app_options.DOWNLOAD_BASE_NOT_PRIVATE else "invalid"
         return None
+
+    @property
+    def download_base_shown(self) -> str | None:
+        """The download base URL as the state, the start log line and the bug ticket text show
+        it: without a user name or password (app_options.shown_base_url); None while unset.
+        download_base itself stays the stored value (installations are blocked while it breaks
+        the rule, see download_base_issue)."""
+        return app_options.shown_base_url(self.download_base) if self.download_base else None
 
     async def restart_app(self) -> None:
         """Ask the Supervisor to restart this app so new options take effect."""
@@ -1718,16 +1860,18 @@ class ManagerCore:
     def edit_blocker(self, device_id: str) -> str | None:
         """Why the settings of the device cannot be read or changed now (BLOCK_* code;
         also restart, Wi-Fi signal, password, backup and default configuration): device_busy,
-        the device was never reached (no address or generation), or its last check found
-        another Shelly at its address (BLOCK_OTHER_SHELLY: no request goes there, so no stored
-        credentials either, until a check finds the device itself again). None: possible."""
+        the device was never reached (no address or generation), or a check found another
+        Shelly at its address (BLOCK_OTHER_SHELLY, other_shelly_found: no request goes there,
+        so no stored credentials either, until a check or Reload Device Info finds the device
+        itself again – a later result without an answer of the device, e.g. not reachable,
+        keeps it). None: possible."""
         busy = self.device_busy(device_id)
         if busy:
             return busy
         dev = self.devices.get(device_id, {})
         if not (dev.get("origin") and dev.get("gen")):
             return BLOCK_NOT_CHECKED
-        if dev.get("status") == STATUS_ERROR and dev.get("message") == ANOTHER_SHELLY:
+        if other_shelly_found(dev):
             return BLOCK_OTHER_SHELLY
         return None
 

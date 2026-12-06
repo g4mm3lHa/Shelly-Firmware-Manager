@@ -7,8 +7,9 @@ Assistant and moves with a backup export.
 
 An existing key file is never overwritten: one of the wrong size is renamed to
 `key.damaged-<time>` before a new key is created, and one that cannot be read leaves the
-backups off until the next start. At every start the tag of every file is checked
-against the key, so a file the key cannot open is never listed (a schedule would
+backups off until the next start; so does a new key that cannot be written (e.g. a full
+disk at the first start) – the app runs on without backups. At every start the tag of
+every file is checked against the key, so a file the key cannot open is never listed (a schedule would
 otherwise compare with a backup that cannot be restored). The check runs right after the
 start in the background (verify_in_background), so the servers do not wait for it; the
 first read of the list (entries, warning) or any change finishes it before it answers.
@@ -20,7 +21,12 @@ File format (all backups, also downloaded and exported ones):
 The payload is the JSON object {"meta", "data"}, compressed with zlib and encrypted
 with a key stream of SHAKE-256 over a per-file key (HMAC-SHA256 of the key and the
 random nonce of the header); the tag is an HMAC-SHA256 over everything before it
-(encrypt-then-MAC, standard library only). Stored backups use the key of this app. A
+(encrypt-then-MAC, standard library only). The header names the purpose of the content
+("purpose": backup, backup key, default-config password or device password – the key of
+this app seals all four, see credentials), so a sealed entry that names its purpose is never
+opened as another kind. Entries sealed before the header named a purpose (backups, backup
+keys, default-config passwords of earlier versions) are accepted as each of these three
+kinds (UNMARKED_PURPOSES), never as a device password. Stored backups use the key of this app. A
 downloaded or exported backup uses a key derived from its password instead (scrypt,
 parameters and salt in the header) – the key of this app never leaves /data. A device
 backup (kind "native") holds the archive of the device as data; it is stored the same
@@ -32,10 +38,15 @@ JSON, which starts with "{") and is the key of the backup files inside it (HMAC 
 "enc"/"mac" plus nonce). The two inputs can never be equal; a future format version
 would derive one named key per purpose.
 
-A file is only decrypted after its tag was verified; the unpacked size is limited.
-The index holds no settings, only what the lists show; a lost or damaged index is
-built again from the files. Backups that come from outside (import of a file or of a
-backup export) get their digest computed from their content (see clean_imported).
+A file is only decrypted after its tag was verified; the unpacked size is limited, and
+nothing larger is ever sealed (it could not be opened again).
+The index holds no settings, only what the lists show; a lost index is built again
+from the files, a damaged one is kept as `index.damaged-<time>` first. An index that
+cannot be read (disk error) is never written in that run: its marks "Kept" and
+"Imported" survive for the next start, the retention removes nothing meanwhile, and a
+changed mark or an import (which marks its backups) is refused (check_marks).
+Backups that come from outside (import of a file or of a backup export) get their
+digest computed from their content (see clean_imported).
 
 No device or network access here (see shelly_backup and manager_backups). Scrypt blocks
 for a moment: callers derive password keys in a worker thread.
@@ -79,7 +90,16 @@ INDEX = "index.json"
 
 KEY_FILE = "key"
 
-KEY_DAMAGED = KEY_FILE + ".damaged-"  # prefix of a key file of the wrong size, kept for a manual repair
+DAMAGED = ".damaged-"  # infix of a damaged file kept for a manual repair: <name without suffix>.damaged-<time>
+
+# Purposes of the content sealed with the key of this app (header "purpose")
+PURPOSE_BACKUP = "backup"  # a backup file (also downloaded and exported backups)
+PURPOSE_BACKUP_KEY = "backup key"  # an entry of credentials.BackupKeys
+PURPOSE_DEFAULT_PASSWORD = "default-config password"  # noqa: S105 – a purpose, an entry of credentials.DefaultConfigPasswords
+PURPOSE_DEVICE_PASSWORD = "device password"  # noqa: S105 – a purpose, an entry of credentials.Credentials
+# Purposes whose seals may carry no "purpose": backup files and the two sealed files were
+# stored before the header named it (device passwords were never sealed without it)
+UNMARKED_PURPOSES = frozenset({PURPOSE_BACKUP, PURPOSE_BACKUP_KEY, PURPOSE_DEFAULT_PASSWORD})
 
 KEY_BYTES = 32
 
@@ -112,11 +132,22 @@ SALT_BYTES = 16  # random salt of a password key
 
 SALT_RE = re.compile(rf"[0-9a-f]{{{SALT_BYTES * 2}}}")  # salt as the header of a file names it
 
-# Warning of the tab, and the error of every backup, while the key file cannot be read
+# Warning of the tab, and the error of every backup, while the key file cannot be read (or a
+# new key cannot be written)
 KEY_UNREADABLE = (
-    "The key of the backups cannot be read – backups are off until the app is restarted. "
+    "The key of the backups cannot be read or saved – backups are off until the app is restarted. "
     "Nothing was changed in the app data."
 )
+
+# Warning of the tab, and the refusal of a mark or an import, while the list of the backups cannot be read (disk error)
+INDEX_UNREADABLE = (
+    "The list of the backups cannot be read – the marks “Kept” and “Imported” are not shown and cannot be "
+    "changed, backups cannot be imported, and no backup is removed by the limit until the app is restarted. "
+    "Nothing was changed in the app data."
+)
+
+# Refusal of a backup whose content is larger than a backup file may unpack to (MAX_PAYLOAD)
+TOO_LARGE = "The settings of this device are too large for a backup"
 
 # Fields of an index entry (the meta data of the file plus size and the two markers)
 ENTRY_TEXT = {"device": 64, "model": 64, "type": 64, "fw": 64, "note": 160}
@@ -172,15 +203,27 @@ def _crypt(enc_key: bytes, nonce: bytes, data: bytes) -> bytes:
     return (int.from_bytes(data, "big") ^ int.from_bytes(stream, "big")).to_bytes(len(data), "big")
 
 
-def seal(key: bytes, meta: dict[str, Any], data: dict[str, Any], kdf: dict[str, Any] | None = None) -> bytes:
-    """One backup as file content, encrypted and authenticated with key (kdf: header
-    field of a password key, see password_header)."""
+def seal(
+    key: bytes,
+    meta: dict[str, Any],
+    data: dict[str, Any],
+    kdf: dict[str, Any] | None = None,
+    purpose: str = PURPOSE_BACKUP,
+) -> bytes:
+    """One backup (or another secret, see purpose) as file content, encrypted and
+    authenticated with key (kdf: header field of a password key, see password_header;
+    purpose: header field "purpose", checked by open_sealed). BackupError TOO_LARGE if the
+    content is larger than open_sealed unpacks (MAX_PAYLOAD): it could never be opened."""
     nonce = secrets.token_bytes(NONCE_BYTES)
     header: dict[str, Any] = {"format": FORMAT, "format_version": FORMAT_VERSION, "nonce": nonce.hex()}
     if kdf is not None:
         header["kdf"] = kdf
+    header["purpose"] = purpose
     head = json.dumps(header, separators=(",", ":")).encode()
-    payload = zlib.compress(json.dumps({"meta": meta, "data": data}, separators=(",", ":")).encode(), 6)
+    raw = json.dumps({"meta": meta, "data": data}, separators=(",", ":")).encode()
+    if len(raw) > MAX_PAYLOAD:
+        raise BackupError(TOO_LARGE)
+    payload = zlib.compress(raw, 6)
     enc_key, mac_key = _subkeys(key, nonce)
     body = MAGIC + len(head).to_bytes(4, "big") + head + _crypt(enc_key, nonce, payload)
     return body + hmac.new(mac_key, body, hashlib.sha256).digest()
@@ -220,22 +263,29 @@ def password_salt(header: dict[str, Any]) -> bytes:
     return salt
 
 
-def _verified(key: bytes, blob: bytes, wrong_key: str) -> tuple[bytes, bytes, int]:
+def _verified(key: bytes, blob: bytes, wrong_key: str, purpose: str = PURPOSE_BACKUP) -> tuple[bytes, bytes, int]:
     """(encryption key, nonce, offset of the ciphertext) of a backup file whose tag fits
-    key; BackupError with the text wrong_key if it does not (wrong key or changed file).
-    Nothing is decrypted here."""
+    key and whose header names this purpose (no purpose: only one of UNMARKED_PURPOSES);
+    BackupError with the text wrong_key if it does not (wrong key, changed file or content
+    of another kind). Nothing is decrypted here."""
     header, offset = read_header(blob)
     nonce = bytes.fromhex(header["nonce"])
     enc_key, mac_key = _subkeys(key, nonce)
     if not hmac.compare_digest(hmac.new(mac_key, blob[:-TAG_BYTES], hashlib.sha256).digest(), blob[-TAG_BYTES:]):
         raise BackupError(wrong_key)
+    named = header.get("purpose")  # covered by the tag
+    if named != purpose and not (named is None and purpose in UNMARKED_PURPOSES):
+        raise BackupError(wrong_key)
     return enc_key, nonce, offset
 
 
-def open_sealed(key: bytes, blob: bytes, wrong_key: str) -> tuple[dict[str, Any], dict[str, Any]]:
-    """(meta, data) of a backup file after its tag was verified with key; BackupError
-    with the text wrong_key if the tag does not fit (wrong key or changed file)."""
-    enc_key, nonce, offset = _verified(key, blob, wrong_key)
+def open_sealed(
+    key: bytes, blob: bytes, wrong_key: str, purpose: str = PURPOSE_BACKUP
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """(meta, data) of a backup file (or of another secret, see seal) after its tag and
+    purpose were verified with key; BackupError with the text wrong_key if they do not fit
+    (wrong key, changed file or content of another purpose)."""
+    enc_key, nonce, offset = _verified(key, blob, wrong_key, purpose)
     unpacker = zlib.decompressobj()
     try:
         raw = unpacker.decompress(_crypt(enc_key, nonce, blob[offset:-TAG_BYTES]), MAX_PAYLOAD + 1)
@@ -314,8 +364,9 @@ def clean_meta(meta: dict[str, Any]) -> dict[str, Any]:
 def clean_imported(meta: dict[str, Any], data: dict[str, Any]) -> dict[str, Any]:
     """clean_meta for a backup from outside (an imported file or backup export): the
     digest is computed from the content, never taken from the file (a wrong one would
-    let a schedule take changed settings for unchanged), and a time more than
-    MAX_AHEAD_S after now is refused (it would stay the newest backup for good)."""
+    let a schedule take changed settings for unchanged), a time more than
+    MAX_AHEAD_S after now is refused (it would stay the newest backup for good), and so is
+    the content of an app backup that is not shaped like one (shelly_backup.well_formed)."""
     clean = clean_meta(meta)
     if clean["at"] > time.time() + MAX_AHEAD_S:
         raise BackupError("Damaged backup file: its time lies in the future")
@@ -325,11 +376,30 @@ def clean_imported(meta: dict[str, Any], data: dict[str, Any]) -> dict[str, Any]
             raise BackupError(shelly_backup.NATIVE_PLAIN)
         clean["digest"] = native_digest(archive)
         return clean
+    if not shelly_backup.well_formed(clean["gen"], data):  # the comparison and the restore rely on the shape
+        raise BackupError("Damaged backup file: content incomplete")
     try:
         clean["digest"] = shelly_backup.digest(clean["gen"], data)
     except (TypeError, ValueError, KeyError, AttributeError, RecursionError):
         raise BackupError("Damaged backup file: content incomplete") from None
     return clean
+
+
+def keep_damaged(path: Path, content: bytes | None = None) -> Path:
+    """Rename a damaged file to <name without suffix>.damaged-<time> next to it (a random
+    ending if that name is taken: an earlier one is never overwritten) and return the new
+    path; OSError if it cannot be renamed. content (the file as it was read): the file
+    stays and a copy of it is written under that name instead (durably, mode 0600), for a
+    file that is about to be replaced; OSError if the copy cannot be written."""
+    damaged = path.with_name(path.stem + DAMAGED + time.strftime("%Y%m%d-%H%M%S"))
+    if damaged.exists():
+        damaged = damaged.with_name(f"{damaged.name}-{secrets.token_hex(3)}")
+    if content is None:
+        path.rename(damaged)
+    else:
+        temp = damaged.with_name(damaged.name + ".tmp")
+        data_paths.write_atomic(damaged, content, temp, durable=True, private=True)
+    return damaged
 
 
 class BackupStore:
@@ -353,6 +423,9 @@ class BackupStore:
         # with the matching key file they come back with their marks (a "Kept" backup
         # must not become one the retention removes)
         self._hidden: list[dict[str, Any]] = []
+        # Set if index.json could not be read at the start (disk error): it is not written in
+        # this run, marks cannot be changed and the retention removes nothing (the marks are unknown)
+        self._index_unread = False
         folder.mkdir(parents=True, exist_ok=True)
         for path in folder.glob(".part-*"):  # left behind by a crash while a file was written
             path.unlink(missing_ok=True)
@@ -366,9 +439,11 @@ class BackupStore:
         """The key of this app; created (and synced to the disk) if there is none.
 
         An existing key file is never overwritten: one of the wrong size is renamed to
-        KEY_DAMAGED<time> first. If the file cannot be read (any error but a missing
+        key.damaged-<time> first (keep_damaged). If the file cannot be read (any error but a missing
         file, e.g. a short read error of the disk) no new key is made: returns None and
-        sets the warning, the backups stay off until the next start."""
+        sets the warning, the backups stay off until the next start. So does a new key
+        that cannot be written (e.g. a full disk): the app runs on without backups and
+        sealed passwords."""
         path = self.folder / KEY_FILE
         try:
             key = path.read_bytes()
@@ -382,11 +457,8 @@ class BackupStore:
         else:
             if len(key) == KEY_BYTES:
                 return key
-            damaged = path.with_name(KEY_DAMAGED + time.strftime("%Y%m%d-%H%M%S"))
-            if damaged.exists():
-                damaged = damaged.with_name(f"{damaged.name}-{secrets.token_hex(3)}")
             try:
-                path.rename(damaged)
+                damaged = keep_damaged(path)
             except OSError as err:
                 log.error("Backup key has the wrong size and cannot be renamed (%s) – backups are off", err)
                 self._warning = KEY_UNREADABLE
@@ -396,7 +468,12 @@ class BackupStore:
                 damaged.name,
             )
         key = secrets.token_bytes(KEY_BYTES)
-        self._write(path, key)
+        try:
+            self._write(path, key)
+        except OSError as err:  # never stops the app: backups stay off until the next start
+            log.error("Backup key could not be saved (%s) – backups are off until the next start", err)
+            self._warning = KEY_UNREADABLE
+            return None
         return key
 
     def _key(self) -> bytes:
@@ -436,19 +513,33 @@ class BackupStore:
         every listed file is checked against the key afterwards (verify_pending, nothing
         is decrypted): a file it does not fit, or a listed file that cannot be read, is
         then taken off the list, counted in the warning and keeps its row (_hidden). An
-        index that is no JSON (also one nested too deeply, see parse_json) counts as
-        unreadable."""
+        index that is no JSON or no list of backups (also one nested too deeply, see
+        parse_json) is damaged: kept as index.damaged-<time>, then built again from the
+        files. An index that cannot be read (disk error) is left as it is for this run
+        (_index_unread): the list is built from the files without the marks."""
         listed: dict[str, dict[str, Any]] = {}
+        path = self.folder / INDEX
         try:
-            stored = parse_json((self.folder / INDEX).read_text(), finite=True)
+            stored = parse_json(path.read_text(), finite=True)
             rows = stored.get("backups") if isinstance(stored, dict) else None
-            for row in rows if isinstance(rows, list) else []:
+            if not isinstance(rows, list):
+                raise ValueError("no list of backups")
+            for row in rows:
                 if isinstance(row, dict) and isinstance(row.get("id"), str) and ID_RE.fullmatch(row["id"]):
                     listed[row["id"]] = row
         except FileNotFoundError:
             pass
-        except (OSError, ValueError) as err:
-            log.error("Backup list unreadable, reading the files again: %s", err)
+        except ValueError as err:
+            try:
+                damaged = keep_damaged(path)
+            except OSError as rename_error:  # left as it is, like an index that cannot be read
+                log.error("Backup list damaged, not renamed (%s) – left untouched until the next start", rename_error)
+                self._index_unread = True
+            else:
+                log.error("Backup list damaged (%s) – kept as %s, reading the files again", err, damaged.name)
+        except OSError as err:
+            log.error("Backup list unreadable (%s) – reading the files, left untouched until the next start", err)
+            self._index_unread = True
         files = {
             path.stem: path
             for path in sorted(self.folder.glob("*" + EXTENSION))
@@ -489,12 +580,16 @@ class BackupStore:
             self._save()
 
     def _set_warning(self) -> None:
-        """Warning of the tab while files cannot be read with the key of this app."""
+        """Warning of the tab while files cannot be read with the key of this app or the list
+        could not be read at the start."""
+        parts = [INDEX_UNREADABLE] if self._index_unread else []
         if self._unreadable:
-            self._warning = (
+            parts.append(
                 f"{self._unreadable} backup file(s) cannot be read with the key of this app and are not listed. "
                 "The files are kept in the app data."
             )
+        if parts:
+            self._warning = " ".join(parts)
 
     def verify_pending(self, limit: int | None = None) -> None:
         """Check the tag of listed files that are not checked yet (at most `limit`, all
@@ -549,8 +644,12 @@ class BackupStore:
 
     def _save(self) -> None:
         """Write the index; a write error is logged (the files themselves stay complete
-        and are read again at the next start)."""
+        and are read again at the next start). An index that could not be read at the
+        start is never replaced in this run (its marks would be lost): the files are
+        reconciled with it at the next start."""
         self.rev += 1
+        if self._index_unread:
+            return
         try:
             rows = self._entries + self._hidden
             self._write(self.folder / INDEX, json.dumps({"backups": rows}, separators=(",", ":")).encode())
@@ -579,21 +678,27 @@ class BackupStore:
     def _store_file(self, clean: dict[str, Any], data: dict[str, Any], kept: bool, imported: bool) -> dict[str, Any]:
         """Encrypt and write the file of one backup (clean: see clean_meta); returns its
         index entry, not listed yet. Changes nothing of the store itself, so it may run
-        in a worker thread; BackupError if the file cannot be written."""
+        in a worker thread; BackupError if the file cannot be written or could not be
+        opened again (larger than MAX_FILE, or its content than MAX_PAYLOAD: see seal)."""
         blob = seal(self._key(), clean, data)
         if len(blob) > MAX_FILE:
-            raise BackupError("The settings of this device are too large for a backup")
+            raise BackupError(TOO_LARGE)
         try:
             self._write(self._path(clean["id"]), blob)
         except OSError as err:
-            raise BackupError(f"The backup could not be written: {err}") from None
+            # the answer names the reason only, the path of the file goes to the log
+            log.error("Backup file could not be written: %s", err)
+            raise BackupError(f"The backup could not be written: {err.strerror or type(err).__name__}") from None
         return {**clean, "size": len(blob), "kept": kept, "imported": imported}
 
     def add(
         self, meta: dict[str, Any], data: dict[str, Any], kept: bool = False, imported: bool = False
     ) -> dict[str, Any]:
         """Store a backup (encrypted with the key of this app) and list it. Returns its
-        index entry; BackupError if the file cannot be written."""
+        index entry; BackupError if the file cannot be written, and INDEX_UNREADABLE for a
+        backup with a mark while the list could not be read (see check_marks)."""
+        if kept or imported:
+            self.check_marks()
         clean = clean_meta(meta)
         if self.get(clean["id"]) is not None:
             raise BackupError("This backup is stored already")
@@ -606,7 +711,10 @@ class BackupStore:
         """First half of storing many backups at once (backup import): encrypt and write
         the file of each (meta, data, kept), marked as imported. Blocking, for a worker
         thread: the list is neither read nor changed here. A file that cannot be
-        written is skipped (logged). Returns the entries for list_many."""
+        written is skipped (logged). Returns the entries for list_many. BackupError
+        INDEX_UNREADABLE before any file is written while the list could not be read
+        (check_marks: every imported backup carries a mark)."""
+        self.check_marks()
         written = []
         for meta, data, kept in items:
             try:
@@ -631,7 +739,9 @@ class BackupStore:
         try:
             blob = self._path(backup_id).read_bytes()
         except OSError as err:
-            raise BackupError(f"The backup file cannot be read: {err}") from None
+            # the answer names the reason only, the path of the file goes to the log
+            log.error("Backup file cannot be read: %s", err)
+            raise BackupError(f"The backup file cannot be read: {err.strerror or type(err).__name__}") from None
         return open_sealed(self._key(), blob, "The backup cannot be read with the key of this app")
 
     def load(self, backup_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -651,11 +761,21 @@ class BackupStore:
         self._save()
         return entry
 
+    def check_marks(self) -> None:
+        """BackupError INDEX_UNREADABLE while the list could not be read at the start: it is
+        not written in this run, so a mark ("Kept", "Imported") set now – a changed mark or
+        an imported backup – would be lost at the next start, when the list is built from the
+        files. A new backup without a mark is stored as usual."""
+        if self._index_unread:
+            raise BackupError(INDEX_UNREADABLE)
+
     def set_kept(self, backup_id: str, kept: bool) -> dict[str, Any]:
-        """Mark a backup as kept (never removed automatically) or take the mark off."""
+        """Mark a backup as kept (never removed automatically) or take the mark off;
+        BackupError INDEX_UNREADABLE while the list could not be read (the mark could not be saved)."""
         entry = self.get(backup_id)
         if entry is None:
             raise BackupError("Unknown backup")
+        self.check_marks()
         entry["kept"] = kept
         self._save()
         return entry
@@ -665,7 +785,11 @@ class BackupStore:
         kept only the newest `keep` stay. The backups with an ID in `spare` (the one just
         stored, the one being restored) still count but are not removed now; the next
         backup of the device applies the rule to them. Returns the removed entries
-        (oldest last)."""
+        (oldest last). Nothing is removed while the list could not be read at the start:
+        the marks "Kept" are unknown then."""
+        if self._index_unread:
+            log.info("Backup list unreadable – the limit of backups per device is applied after the next start")
+            return []
         counted = [e for e in self.of(mac) if not e["kept"]]
         removed = [e for e in counted[max(keep, 1) :] if e["id"] not in spare]
         for entry in removed:

@@ -113,7 +113,7 @@ class Manager(Schedules):
         stored = self._downgrade_candidates(kept)
         backups = self.backup_counts()
         for key, dev in self.devices.items():
-            origin = dev.get("origin")  # checked by resolve_device_origin: private IP
+            origin = dev.get("origin")  # checked by resolve_device_origin: private IP, not of Home Assistant
             devices.append(
                 {
                     "id": key,
@@ -216,7 +216,10 @@ class Manager(Schedules):
             },
             "scanning": self.checking,
             "progress": dict(self.progress) if self.progress else None,
-            "storage_error": self.storage_error or self.state_warning or self.settings_warning,
+            # also what is wrong with the stored device passwords (never a password)
+            "storage_error": (
+                self.storage_error or self.state_warning or self.settings_warning or self.credentials.warning
+            ),
             "gen1_enabled": self.gen1_enabled,
             "allow_downgrade": self.allow_downgrade,
             "beta_firmware": self.beta_firmware,
@@ -235,7 +238,7 @@ class Manager(Schedules):
             # host port of the download server (None: switched off or not read from the Supervisor)
             "host_port": self.host_port if self.host_port_known else None,
             "download_base": {
-                "url": self.download_base,
+                "url": self.download_base_shown,  # never a user name or password of a refused address
                 "issue": self.download_base_issue,
                 "message": DOWNLOAD_BASE_MESSAGES.get(self.download_base_issue or ""),
             },
@@ -281,7 +284,7 @@ class Manager(Schedules):
             "arch": platform.machine(),
             "device": {**dev, "ip": shelly_net.origin_ip(origin) if origin else None, "cert_state": cert_state(dev)},
             "password_stored": self.credentials.has_device_password(device_id),
-            "download_base": self.download_base,
+            "download_base": self.download_base_shown,  # its host name is masked by the report
             "connection_test": self.current_connection_test(),
             "options": {
                 "restrict_downloads": "on" if self.restrict_downloads else "off",

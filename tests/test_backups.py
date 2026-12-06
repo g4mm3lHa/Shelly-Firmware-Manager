@@ -6,11 +6,14 @@ combined store exports of earlier versions), and the API.
 No connection is opened: the Shellys are in-memory fakes (FakeShelly, FakeGen1)."""
 
 import asyncio
+import hashlib
+import hmac
 import io
 import json
 import secrets
 import time
 import zipfile
+import zlib
 
 import backup_store
 import data_paths
@@ -148,6 +151,54 @@ def test_sealed_file_roundtrip_and_refusals():
         backup_store.read_header(other_version)
     with pytest.raises(BackupError, match="not downloaded with a password"):
         backup_store.password_salt(backup_store.read_header(blob)[0])
+
+
+def unmarked_seal(key, meta, data):
+    """Content sealed as before the header named a purpose (no field "purpose")."""
+    nonce = secrets.token_bytes(backup_store.NONCE_BYTES)
+    header = {"format": backup_store.FORMAT, "format_version": backup_store.FORMAT_VERSION, "nonce": nonce.hex()}
+    head = json.dumps(header).encode()
+    enc_key, mac_key = backup_store._subkeys(key, nonce)
+    payload = zlib.compress(json.dumps({"meta": meta, "data": data}).encode())
+    body = backup_store.MAGIC + len(head).to_bytes(4, "big") + head + backup_store._crypt(enc_key, nonce, payload)
+    return body + hmac.new(mac_key, body, hashlib.sha256).digest()
+
+
+def test_the_seal_names_its_purpose():
+    """Key of the app: every seal names its purpose in the header (covered by the tag), and
+    content of one purpose never opens as another; seals stored before the header named a
+    purpose open as a backup, a backup key or a default-config password, never as a device
+    password."""
+    key = bytes(range(32))
+    blob = backup_store.seal(key, {"id": "a"}, {"key": "k"}, purpose=backup_store.PURPOSE_BACKUP_KEY)
+    assert backup_store.read_header(blob)[0]["purpose"] == "backup key"
+    assert backup_store.open_sealed(key, blob, "wrong", backup_store.PURPOSE_BACKUP_KEY)[1] == {"key": "k"}
+    for other in (backup_store.PURPOSE_BACKUP, backup_store.PURPOSE_DEVICE_PASSWORD):
+        with pytest.raises(BackupError, match="wrong"):
+            backup_store.open_sealed(key, blob, "wrong", other)
+    changed = blob.replace(b'"purpose":"backup key"', b'"purpose":"backup-key"')
+    with pytest.raises(BackupError, match="wrong"):  # the header is covered by the tag
+        backup_store.open_sealed(key, changed, "wrong", backup_store.PURPOSE_BACKUP_KEY)
+    assert backup_store.read_header(backup_store.seal(key, {}, {}))[0]["purpose"] == "backup"
+    old = unmarked_seal(key, {"id": "a"}, {"x": 1})
+    for purpose in backup_store.UNMARKED_PURPOSES:
+        assert backup_store.open_sealed(key, old, "wrong", purpose) == ({"id": "a"}, {"x": 1})
+    with pytest.raises(BackupError, match="wrong"):
+        backup_store.open_sealed(key, old, "wrong", backup_store.PURPOSE_DEVICE_PASSWORD)
+
+
+def test_content_too_large_to_open_is_never_stored(tmp_path):
+    """A backup whose content is larger than a file may unpack to is refused before it is
+    stored, even if it compresses below the file limit (it could never be opened)."""
+    store = BackupStore(tmp_path / "b")
+    big = {"config": {"sys": {"note": "a" * (backup_store.MAX_PAYLOAD + 1)}}}
+    with pytest.raises(BackupError, match="too large for a backup"):
+        store.add(dict(META), big)
+    assert store.entries == [] and not list((tmp_path / "b").glob("*.sfmb"))
+    assert not (tmp_path / "b" / backup_store.INDEX).exists()  # nothing listed either
+    fits = {"config": {"sys": {"note": "a" * (backup_store.MAX_PAYLOAD - 1000)}}}
+    entry = store.add(dict(META), fits)
+    assert entry["size"] < backup_store.MAX_FILE and store.load(META["id"])[1] == fits
 
 
 def test_meta_is_reduced_to_known_fields():
@@ -295,6 +346,44 @@ def test_a_read_error_at_the_start_keeps_the_row_and_its_marks(tmp_path, monkeyp
     monkeypatch.setattr(type(broken), "read_bytes", real_read)
     back = BackupStore(folder)
     assert [e["id"] for e in back.entries] == [META["id"]] and back.entries[0]["kept"] and back.warning is None
+
+
+def test_a_list_that_cannot_be_read_keeps_its_marks(tmp_path, monkeypatch):
+    """List of the backups: a read error of index.json at the start (disk error) leaves the
+    file as it is for that run – the backups are listed from their files without the marks,
+    a mark cannot be changed and the limit removes nothing – so "Kept" and "Imported" are
+    back at the next start; a damaged list is kept as index.damaged-<time>."""
+    folder = tmp_path / "b"
+    store = BackupStore(folder)
+    store.add(dict(META), {"config": {}}, kept=True)
+    store.add({**META, "id": "e" * 16, "at": META["at"] + 1}, {"config": {}}, imported=True)
+    index = folder / backup_store.INDEX
+    saved = index.read_bytes()
+    real_read = type(index).read_text
+
+    def failing_read(path, *args, **kwargs):
+        if path == index:
+            raise OSError(5, "Input/output error")
+        return real_read(path, *args, **kwargs)
+
+    monkeypatch.setattr(type(index), "read_text", failing_read)
+    unread = BackupStore(folder)
+    assert sorted(e["id"] for e in unread.entries) == sorted([META["id"], "e" * 16])
+    assert not any(e["kept"] or e["imported"] for e in unread.entries)
+    assert unread.warning == backup_store.INDEX_UNREADABLE
+    with pytest.raises(BackupError, match="list of the backups cannot be read"):
+        unread.set_kept(META["id"], False)
+    new = unread.add({**META, "id": "f" * 16, "at": META["at"] + 2}, {"config": {}})
+    assert unread.prune(META["mac"], 1, spare={new["id"]}) == [] and len(unread.entries) == 3
+    assert index.read_bytes() == saved
+    monkeypatch.setattr(type(index), "read_text", real_read)
+    back = BackupStore(folder)
+    marks = {e["id"]: (e["kept"], e["imported"]) for e in back.entries}
+    assert marks == {META["id"]: (True, False), "e" * 16: (False, True), "f" * 16: (False, False)}
+    index.write_text("{broken")
+    rebuilt = BackupStore(folder)
+    assert len(rebuilt.entries) == 3 and rebuilt.warning is None
+    assert [p.read_text() for p in folder.glob("index.damaged-*")] == ["{broken"]
 
 
 async def test_the_files_are_checked_after_the_start(tmp_path):
@@ -1005,6 +1094,42 @@ async def test_backup_run_stops_a_device_that_takes_too_long(backed, net, shelly
     assert not mgr.backups.of("AABBCC00000B") and mgr.backup_job["finished"]
 
 
+async def test_backups_of_one_device_stop_a_device_that_takes_too_long(backed, net, shellys, monkeypatch):
+    """Backups of one device outside a run ("Back up now", the backup before an installation
+    and the one "Before restore"): a device that is not read within DEVICE_RUN_S (it answers
+    ever so slowly) fails like any backup with DEVICE_RUN_SLOW – nothing is stored, installed
+    or restored, and the device is free again afterwards."""
+    mgr = backed
+    backup = await mgr.backup_now(A, "alice")
+    slow = fake(shellys, net, A)
+    slow.config["switch:0"]["initial_state"] = "on"
+    answer = slow.rpc
+
+    async def hanging(method, params=None):
+        if method == "Script.GetCode":
+            await asyncio.sleep(30)
+        return await answer(method, params)
+
+    slow.rpc = hanging
+    monkeypatch.setattr(manager_backups, "DEVICE_RUN_S", 0.2)
+    with pytest.raises(ShellyError, match=f"^{manager_backups.DEVICE_RUN_SLOW}$"):
+        await mgr.backup_now(A, "alice")
+    assert mgr.devices[A]["backup_failed"]["message"] == manager_backups.DEVICE_RUN_SLOW
+    failed = backup_events(mgr, "failed")[-1]
+    assert (failed["reason"], failed["severity"], failed["error"]) == ("manual", "error", manager_backups.DEVICE_RUN_SLOW)
+    mgr.backup_before_install = True
+    with pytest.raises(ShellyError, match="^Backup before the installation failed – nothing was installed: The device"):
+        await mgr.backup_before_installation(A, mgr.devices[A], "alice")
+    assert backup_events(mgr, "failed")[-1]["reason"] == "update"
+    mgr.reserve_restore(backup["id"], ["settings"], False, "alice")
+    await mgr.run_restore()
+    assert mgr.restore_job["error"] == (
+        f"The backup before the restore failed – nothing was restored: {manager_backups.DEVICE_RUN_SLOW}"
+    )
+    assert mgr.restore_job["finished"] and not mgr.restoring and slow.config["switch:0"]["initial_state"] == "on"
+    assert [e["id"] for e in mgr.backups.of("AABBCC00000A")] == [backup["id"]]
+
+
 # ---------------------------------------------------------------- Manager: installation and schedules
 
 
@@ -1222,6 +1347,51 @@ async def test_preview_of_a_backup_nested_too_deeply(backed, monkeypatch):
         await mgr.preview_restore(backup["id"])
 
 
+@pytest.mark.parametrize(
+    ("gen", "data"),
+    [
+        (2, {"config": []}),
+        (2, {"scripts": []}),
+        (2, {"config": {}, "scripts": [{"id": 1, "code": "x"}]}),
+        (2, {"config": {}, "scripts": [{"id": "1", "name": "s"}]}),
+        (2, {"config": {}, "scripts": [{"id": 1, "name": "s", "code": 7}]}),
+        (2, {"config": {}, "schedules": {"id": 1}}),
+        (2, {"config": {}, "webhooks": [1]}),
+        (2, {"config": {}, "schedules": [{}] * (shelly_backup.MAX_SCHEDULES + 1)}),
+        (1, {"settings": [], "actions": None}),
+        (1, {"settings": {}, "actions": []}),
+    ],
+)
+async def test_a_backup_of_another_shape_is_neither_imported_nor_compared(backed, net, shellys, gen, data):
+    """Backups from outside: content not shaped like a backup is refused by the import; one
+    stored before (an earlier import) is refused by the preview before any request to the
+    device, and by the restore before the backup "Before restore" – a clear refusal, never
+    an error of the server."""
+    with pytest.raises(BackupError, match="incomplete"):
+        backup_store.clean_imported({**META, "gen": gen, "at": 1_700_000_000}, data)
+    mgr = backed
+    stored = mgr.backups.add({**META, "id": "d" * 16, "gen": gen, "at": int(time.time()) - 60}, data)
+    count = len(mgr.backups.entries)
+    net.asked.clear()
+    calls = {origin: list(device.calls) for origin, device in shellys.items()}
+    with pytest.raises(ShellyError, match="content is damaged"):
+        await mgr.preview_restore(stored["id"])
+    assert net.asked == [] and calls == {origin: device.calls for origin, device in shellys.items()}
+    if gen == 2:  # the fake devices are Gen2+: the restore reaches the content
+        mgr.reserve_restore(stored["id"], ["settings"], False, "alice")
+        await mgr.run_restore()
+        assert mgr.restore_job["error"] == manager_backups.NOT_WELL_FORMED and not mgr.restore_job["safety"]
+        assert len(mgr.backups.entries) == count
+
+
+def test_well_formed_backups_pass_the_shape_check():
+    """Backups as the app reads them pass the check of imported backups (also Gen1 without actions)."""
+    assert shelly_backup.well_formed(2, {"config": {}, "scripts": [{"id": 1, "name": "s", "code": "x"}]})
+    assert shelly_backup.well_formed(2, {"config": {"sys": {}}, "schedules": None, "webhooks": [{"id": 1}]})
+    assert shelly_backup.well_formed(1, {"settings": {"name": "x"}, "actions": None, "protected": True})
+    assert backup_store.clean_imported({**META, "gen": 1, "at": 1_700_000_000}, {"settings": {}, "actions": {}})
+
+
 async def test_restore_stopped_by_the_app_is_logged(backed, monkeypatch):
     """Restore: the app stops while a backup is restored – the restore ends with an error and
     a log entry, the device is released."""
@@ -1320,6 +1490,36 @@ async def test_download_and_import_roundtrip(backed, net, shellys):
     mgr.reserve_restore(entry["id"], ["settings"], False, "bob")
     await mgr.run_restore()
     assert device.config["switch:0"]["initial_state"] == "off"
+
+
+async def test_imports_are_refused_while_the_list_cannot_be_read(backed, net, shellys, monkeypatch):
+    """List of the backups: while index.json could not be read at the start, an imported
+    backup would lose its marks "Kept" and "Imported" at the next start (the list is built
+    from the files then) – the import of a file and of a backup export are refused with the
+    reason before anything is stored (a checked file stays staged); a new backup without a
+    mark is stored as usual."""
+    mgr = backed
+    backup = await mgr.backup_now(A, "alice")
+    prepared = await mgr.prepare_backup_download(backup["id"], "alice")
+    content, _filename = mgr.take_backup_download(prepared["token"])
+    data, _password, _answer = await backup_export_bytes(mgr)
+    mgr.delete_backup(backup["id"], True, "alice")
+    staged = await mgr.stage_backup_import(A, chunks(content), len(content))
+    await mgr.check_backup_import(staged["token"], prepared["password"])
+    monkeypatch.setattr(mgr.backups, "_index_unread", True)
+    with pytest.raises(BackupError, match="^The list of the backups cannot be read.*cannot be imported"):
+        mgr.confirm_backup_import(staged["token"], "bob")
+    with pytest.raises(BackupError, match="^The list of the backups cannot be read"):
+        await mgr.stage_backup_import(A, chunks(content), len(content))
+    with pytest.raises(BackupError, match="^The list of the backups cannot be read"):
+        await mgr.stage_backup_store_import_part(chunks(data), len(data), len(data), 0, None)
+    with pytest.raises(BackupError, match="^The list of the backups cannot be read"):
+        mgr.backups.write_many([({**backup}, {"config": {}}, True)])
+    assert mgr.backups.entries == [] and not list((net.data / "backups").glob("*.sfmb"))
+    again = await mgr.backup_now(A, "alice")
+    assert not again["kept"] and not again["imported"]
+    monkeypatch.setattr(mgr.backups, "_index_unread", False)
+    assert mgr.confirm_backup_import(staged["token"], "bob")["imported"]
 
 
 async def backup_export_bytes(mgr, user="alice"):

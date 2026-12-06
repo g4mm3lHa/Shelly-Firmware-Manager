@@ -20,12 +20,13 @@ import manager_core
 import schedule
 from aiohttp import web
 from aiohttp.log import server_logger
-from download_server import ParserErrorLog, build_download_app
+from download_server import CappedSite, ParserErrorLog, build_download_app
 from manager import Manager
+from shelly import plain
 from tls import CertificatePins
 from web_ui import build_ui_app
 
-VERSION = "3.15.0"  # must match config.yaml
+VERSION = "3.15.1"  # must match config.yaml
 
 OPTIONS_FILE = Path("/data/options.json")
 UI_PORT = 8099  # Ingress (internal)
@@ -53,16 +54,21 @@ server_logger.addFilter(ParserErrorLog())
 USER_AGENT = "Mozilla/5.0"
 
 
-async def start_site(app: web.Application, port: int, keepalive_s: float | None = None) -> web.AppRunner:
+async def start_site(
+    app: web.Application, port: int, keepalive_s: float | None = None, capped: bool = False
+) -> web.AppRunner:
     """Start an aiohttp application on all interfaces of the container. keepalive_s: idle
-    time after which a connection is closed (None: aiohttp's default)."""
+    time after which a connection is closed (None: aiohttp's default). capped: the open
+    connections are limited in all and per client address (download_server.CappedSite;
+    the download server, reachable from the whole LAN)."""
     # access_log=None: own, concise logging instead of an access log
     extra: dict[str, Any] = {} if keepalive_s is None else {"keepalive_timeout": keepalive_s}
     runner = web.AppRunner(app, access_log=None, shutdown_timeout=SHUTDOWN_TIMEOUT_S, **extra)
     await runner.setup()
     # Binding to all interfaces is required in the container; access is
     # controlled by the middlewares (Ingress IP or file/device checks).
-    await web.TCPSite(runner, "0.0.0.0", port).start()  # nosec B104  # noqa: S104
+    site = CappedSite(runner, port) if capped else web.TCPSite(runner, "0.0.0.0", port)  # nosec B104  # noqa: S104
+    await site.start()
     return runner
 
 
@@ -147,7 +153,7 @@ async def main() -> None:
         await mgr.start_timetable()
         runners = [
             await start_site(build_ui_app(mgr, app_version=VERSION), UI_PORT),
-            await start_site(build_download_app(mgr), DOWNLOAD_PORT, DOWNLOAD_KEEPALIVE_S),
+            await start_site(build_download_app(mgr), DOWNLOAD_PORT, DOWNLOAD_KEEPALIVE_S, capped=True),
         ]
         # The tags of the stored backups are checked now, after the servers started
         # (the first read of the backup list finishes the check before it answers)
@@ -159,7 +165,8 @@ async def main() -> None:
             mgr.check_time,
             mgr.tz_name,
             schedule.iso_utc(schedule.next_run(mgr.schedule, time.time(), mgr.tz)),
-            mgr.download_base or "(not set – installations disabled)",
+            # without a user name or password and without control characters (a hand-edited file)
+            plain(mgr.download_base_shown) if mgr.download_base_shown else "(not set – installations disabled)",
         )
         if mgr.download_base_issue in ("not_private", "invalid"):
             log.warning("download_base_url is not allowed – installations are disabled (see the notice in the app)")

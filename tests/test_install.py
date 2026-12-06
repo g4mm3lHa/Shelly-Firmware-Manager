@@ -23,7 +23,10 @@ import shelly_cloud
 from aiohttp import WSMsgType, web
 from aiohttp.test_utils import TestClient, TestServer
 from conftest import OPTIONS, A, B, C
-from helpers import store
+from helpers import OtherShelly, store
+
+REAL_DEVICE_INFO = shelly.device_info  # the real one: the net fixture replaces it in every test
+REAL_TRIGGER_UPDATE = shelly.trigger_update  # the real one: some fixtures replace it
 
 
 def test_install_timing_constants():
@@ -1142,7 +1145,7 @@ async def test_refused_version_query_ends_the_signed_requests(mgr, monkeypatch):
     mgr._set_step(A, "verify")
     sent = []
 
-    async def device_info(_session, _origin, auth_for=None):
+    async def device_info(_session, _origin, auth_for=None, _on_identity=None):
         sent.append(auth_for(2))
         raise shelly.AuthBlockedError("blocked") if len(sent) == 1 else shelly.AuthError("password required")
 
@@ -1849,16 +1852,18 @@ async def test_restart_first_without_answer_installs_nothing(mgr, monkeypatch):
 
 async def test_restart_from_the_row_shows_restarting(mgr, monkeypatch):
     """Restart of the device row: "restarting" until the device answers again, then the
-    status from before; no answer within RESTART_WAIT_S: the device shows the error."""
-    calls = restart_fakes(monkeypatch, [shelly.ShellyError("down"), {"version": "1.4.0"}])
+    status from before; no answer within RESTART_WAIT_S: the device shows the error. The
+    identity of the device is read once before the command."""
+    me = {"version": "1.4.0"}
+    calls = restart_fakes(monkeypatch, [me, shelly.ShellyError("down"), me])
     mgr.devices[A] = dict(RESTART_DEV, status="ready", message="Provided, not installed")
     await mgr.restart_watched(A)
-    assert calls == ["restart"] and A in mgr.restarting
+    assert calls == ["info", "restart"] and A in mgr.restarting
     assert next(d for d in mgr.public_state()["devices"] if d["id"] == A)["activity"] == "restarting"
     ended = mgr.restarting[A]
     await mgr.watch_restart(A)
     assert A not in mgr.restarting and ended.is_set() and mgr.devices[A]["status"] == "ready"
-    calls = restart_fakes(monkeypatch, [shelly.ShellyError("down")])
+    calls = restart_fakes(monkeypatch, [me, shelly.ShellyError("down")])
     monkeypatch.setattr(manager_installs, "RESTART_WAIT_S", 0.05)
     await mgr.restart_watched(A)
     await mgr.watch_restart(A)
@@ -2319,3 +2324,116 @@ async def test_backup_before_the_installation_keeps_the_certificate_error(mgr, n
     net.https[A] = CERT_TWO
     assert await mgr.install(A, dev["sha256"], "alice") is False
     assert dev["message"] == shelly.CERT_CHANGED and dev["backup_failed"]["message"] == shelly.CERT_CHANGED
+
+
+# ---- Another Shelly at the address: refused at its /shelly answer, nothing signed
+
+OWN_INFO = {"id": "shelly-A", "mac": "AABBCC00000A", "gen": 2, "app": "Plus1", "model": "SNSW-001X16EU",
+            "ver": "1.4.0", "fw_id": "b-old", "auth_en": True}
+# Another Shelly whose /shelly answer lacks app, ver and fw_id: the real device_info would sign
+# Shelly.GetDeviceInfo with the stored password unless the identity is compared first
+FOREIGN_INFO = {"id": "shelly-A", "mac": "AABBCC0000FF", "gen": 2, "model": "SNSW-001X16EU", "auth_en": True}
+
+
+def protected_device(mgr, monkeypatch):
+    """Device A with a stored password and its real MAC address, ready for _install with the
+    real shelly.device_info (the file check is skipped)."""
+    dev = install_device(mgr)
+    dev["mac"] = "AABBCC00000A"
+    mgr.credentials.store(A, mgr.credentials.candidate(2, "shelly-A", "secret-pw"))
+    monkeypatch.setattr(shelly, "device_info", REAL_DEVICE_INFO)
+    monkeypatch.setattr(shelly_cloud, "file_sha256", lambda *_a: "s")
+    return dev
+
+
+@pytest.mark.parametrize("restart_first", [False, True])
+async def test_pre_check_refuses_another_shelly_before_credentials(mgr, monkeypatch, restart_first):
+    """Installation: another Shelly answers at the address at the pre-check (also before
+    "Restart & install"). Over the real transport only its /shelly answer is read: nothing is
+    signed, nothing restarted or installed, and the installation stops with "changed since the
+    check"."""
+    dev = protected_device(mgr, monkeypatch)
+    sent = []
+    monkeypatch.setattr(shelly, "restart", lambda *args: sent.append("restart"))
+    monkeypatch.setattr(shelly, "trigger_update", lambda *args: sent.append("update"))
+    async with aiohttp.ClientSession() as session, OtherShelly(FOREIGN_INFO, realm="shelly-A") as other:
+        mgr.session = session
+        dev["origin"] = other.origin
+        with pytest.raises(shelly.ShellyError, match="changed since the check") as err:
+            await mgr._install(A, dev, "s", restart_first=restart_first)
+    assert type(err.value) is shelly.ShellyError and not sent
+    assert other.requests and not other.signed and {path for _m, path, _h in other.requests} == {"/shelly"}
+
+
+async def test_version_query_after_the_command_refuses_another_shelly(mgr, monkeypatch, quick_install):
+    """Installation: after the update command another Shelly answers at the address. The
+    version query stops at its /shelly answer (nothing signed) and the result is unconfirmed
+    with "Another Shelly answers at this address", at once."""
+    dev = protected_device(mgr, monkeypatch)
+    async with (
+        aiohttp.ClientSession() as session,
+        OtherShelly(OWN_INFO, realm="shelly-A") as own,
+        OtherShelly(FOREIGN_INFO, realm="shelly-A") as other,
+    ):
+        mgr.session = session
+        dev["origin"] = own.origin
+
+        async def trigger(*_args):
+            dev["origin"] = other.origin  # the address now leads to another Shelly
+
+        monkeypatch.setattr(shelly, "trigger_update", trigger)
+        assert await mgr._install(A, dev, "s") == (False, shelly.ANOTHER_SHELLY)
+    assert dev["status"] == manager_core.STATUS_UNCLEAR
+    assert dev["message"] == f"Target version not confirmed. {shelly.ANOTHER_SHELLY}"
+    assert not own.signed and other.requests and not other.signed
+    assert {path for _m, path, _h in other.requests} == {"/shelly"}
+
+
+async def test_wait_after_a_restart_never_signs_for_another_shelly(mgr, monkeypatch):
+    """Waiting for the device after a restart: another Shelly at the address counts as no
+    answer – only its /shelly answer is read, nothing signed."""
+    dev = protected_device(mgr, monkeypatch)
+    monkeypatch.setattr(manager_installs, "RESTART_SETTLE_S", 0)
+    monkeypatch.setattr(manager_installs, "RESTART_POLL_S", 0.01)
+    monkeypatch.setattr(manager_installs, "RESTART_WAIT_S", 0.05)
+    async with aiohttp.ClientSession() as session, OtherShelly(FOREIGN_INFO, realm="shelly-A") as other:
+        mgr.session = session
+        dev["origin"] = other.origin
+        assert await mgr._back_after_restart(A, dev, time.monotonic()) is False
+    assert other.requests and not other.signed and {path for _m, path, _h in other.requests} == {"/shelly"}
+
+
+# ---- Update command over HTTP: a connection not made in time
+
+async def test_command_without_a_connection_in_time_is_sent_again(mgr, monkeypatch, weak_wifi):
+    """Update command over HTTP (Gen1) through the real transport: the connection is not made
+    within its limit (aiohttp ConnectionTimeoutError) – the command did not leave, so after a
+    new pre-check it is sent again within the window, and arrives once."""
+    received = []
+
+    async def ota(request):
+        received.append(request.path_qs)
+        return web.json_response({"status": "updating"})
+
+    app = web.Application()
+    app.router.add_get("/ota", ota)
+    start_connection = aiohttp.connector.aiohappyeyeballs.start_connection
+    attempts = []
+
+    async def first_never(*args, **kwargs):
+        attempts.append(1)
+        if len(attempts) == 1:
+            await asyncio.sleep(60)  # the first connection is never made
+        return await start_connection(*args, **kwargs)
+
+    monkeypatch.setattr(shelly, "DEVICE_TIMEOUT", aiohttp.ClientTimeout(total=2, sock_connect=0.1))
+    monkeypatch.setattr(aiohttp.connector.aiohappyeyeballs, "start_connection", first_never)
+    monkeypatch.setattr(shelly, "trigger_update", REAL_TRIGGER_UPDATE)
+    weak_wifi["answers"] = [{}, {}]
+    async with TestServer(app, host="127.0.0.1") as server, aiohttp.ClientSession() as session:
+        mgr.session = session
+        dev = install_device(mgr, gen=1)
+        dev["origin"] = str(server.make_url("")).rstrip("/")
+        assert await mgr._command_update(A, dev, "http://h/x.zip", None, {"dev": dev}) is None
+    assert len(attempts) == 2 and received == ["/ota?url=http://h/x.zip"]
+    assert mgr.install_steps[A]["attempt"] == 2

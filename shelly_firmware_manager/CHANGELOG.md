@@ -1,5 +1,49 @@
 # Changelog
 
+## 3.15.1
+
+Released 2026-12-06. Stored device passwords are sealed with the key of the app, and
+addresses in Home Assistant's internal network are refused as device addresses.
+
+Changed
+- Device passwords (Gen1 password, Gen2+ hash) are stored sealed with the key of the
+  app and bound to their device; existing passwords are converted at the first start.
+- Another Shelly at a device's address: settings stay locked until a check or "Reload
+  device info" finds the device itself; that reload brings back its state.
+
+Fixed
+- A damaged password file is kept as `credentials.damaged-<time>`; a key file that
+  cannot be written no longer stops the app (backups and passwords are off).
+- Unreadable files of backup keys, default-config passwords or the backup list are no
+  longer overwritten; "Kept" and "Imported" marks survive, nothing is pruned.
+- Backups that could never be opened again, or imports not shaped like a backup, are
+  refused before anything is stored.
+- A single backup (also before an installation or a restore) and the upload of a device
+  backup stop after 10 minutes instead of blocking the installation or restore.
+- A restored device backup is confirmed only by a restart, also when status requests
+  get lost on weak Wi-Fi.
+- An update command over HTTP whose connection was not made in time is sent again
+  within the pre-check window.
+- The restore result "did not come back within 2 minutes" is translated.
+- Damaged fields in the app's data files no longer break the device list, Firmware tab
+  or Logs tab; bad entries are dropped with a warning in the app log.
+- A download base URL with `?`, `#`, an empty port or port 0 is refused.
+
+Security
+- A device address in Home Assistant's internal network (172.30.32.0/23, IPv6
+  fd0c:ac1e:2100::/48) or of the app is refused; the device shows it as not allowed.
+- Settings, Restart, Wi-Fi signal, schedules, device backup runs and the connection
+  test check the Shelly's identity first; another Shelly there gets no password.
+- Installations never send a signed request to another Shelly at the device's address
+  (pre-check, wait after a restart, version queries).
+- A download base URL with user name or password is shown without them; the bug ticket
+  text masks its host name.
+- Manufacturer downloads only from shelly.cloud hosts on the default port, without user
+  name or password; an invalid firmware ID is refused before any request.
+- Storage errors of uploads, imports and backups name the reason, never a file path.
+- Download server (port 8098) accepts at most 128 open connections, 40 per address
+  (room for 20 parallel installations of Shellys behind one router).
+
 ## 3.15.0
 
 Released 2026-12-04. Shellys with firmware 2.2.0 or newer make complete device backups

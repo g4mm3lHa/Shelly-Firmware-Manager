@@ -65,23 +65,31 @@ async def session():
         yield s
 
 
+@pytest.fixture
+def test_port(https, monkeypatch):
+    """The local test server listens on a free port; the manufacturer rule allows only the
+    default port of the scheme, so that port stands in for 443 here."""
+    monkeypatch.setitem(shelly_cloud.DEFAULT_PORTS, "https", https)
+    return https
+
+
 def pins(*fingerprints):
     return tls.CertificatePins([{"host": "updates.shelly.cloud", "sha256": f} for f in fingerprints])
 
 
-async def test_pinned_certificate_is_accepted(https, certificate, session):
+async def test_pinned_certificate_is_accepted(test_port, certificate, session):
     """The stored fingerprint accepts the in-house certificate, also as one of
     several entries of the host."""
-    url = f"https://updates.shelly.cloud:{https}/changelog"
+    url = f"https://updates.shelly.cloud:{test_port}/changelog"
     fingerprint = certificate[2]
     assert await shelly_cloud.fetch_cloud_text(session, url, pins(fingerprint), 1024) == "changelog"
     assert await shelly_cloud.fetch_cloud_text(session, url, pins(OTHER, fingerprint), 1024) == "changelog"
 
 
-async def test_other_certificate_is_refused_with_its_fingerprint(https, certificate, session):
+async def test_other_certificate_is_refused_with_its_fingerprint(test_port, certificate, session):
     """A certificate that matches none of the stored fingerprints is refused; the
     message names the presented one."""
-    url = f"https://updates.shelly.cloud:{https}/changelog"
+    url = f"https://updates.shelly.cloud:{test_port}/changelog"
     with pytest.raises(shelly.ShellyError, match="matches NONE of the stored fingerprints") as err:
         await shelly_cloud.fetch_cloud_text(session, url, pins(OTHER), 1024)
     assert f"Presented: {certificate[2]}." in str(err.value)

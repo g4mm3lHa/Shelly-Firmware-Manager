@@ -48,10 +48,11 @@ from manager_core import (
     holds_file,
     markdown_text,
     needs_review,
+    refuse_other,
     section_of,
     unexpected_text,
 )
-from shelly import ANOTHER_SHELLY, AuthError, DeviceAuth, ShellyError, error_text
+from shelly import ANOTHER_SHELLY, AuthError, DeviceAuth, OtherDeviceError, ShellyError, error_text
 
 log = logging.getLogger("sfm.manager")
 
@@ -61,6 +62,8 @@ log = logging.getLogger("sfm.manager")
 # Refusal of an approval whose file is not provided (anymore), also for a Gen1 device while
 # Gen1 updates are disabled
 APPROVAL_STALE = "Approval does not match the provided update (anymore)"
+# Pre-check of an installation: another device answers at the address, or the device runs another build
+DEVICE_CHANGED = "Device or firmware changed since the check – please check again"
 
 INSTALL_FIRST_CHECK_S = 30  # polling: wait after the update command
 
@@ -404,12 +407,26 @@ class Installs(Checks):
         else:
             dev["message"] = f"Downgraded to {dev.get('version')}"
 
+    async def _device_info(self, dev: Device, auth_for: Callable[[int], DeviceAuth | None]) -> dict[str, Any]:
+        """shelly.device_info of the device of an installation (auth_for: its credentials
+        lookup). Another device at its address (another MAC address than the known one or
+        another generation, see refuse_other) is refused with OtherDeviceError at its
+        /shelly answer, before any credentials are sent – also when that answer lacks a
+        field that Shelly.GetDeviceInfo would have to fill in."""
+        return await shelly.device_info(
+            self.session, dev["origin"], auth_for, lambda gen, _shelly_id, mac: refuse_other(dev, gen, mac)
+        )
+
     async def _verify_unchanged(self, device_id: str, dev: Device) -> None:
         """Pre-check of an installation: the device at the address is the checked one
-        (MAC) and still runs the checked build; ShellyError otherwise."""
-        current = await shelly.device_info(self.session, dev["origin"], self._auth_for(device_id))
+        (MAC address and generation, compared at its /shelly answer before any credentials
+        are sent) and still runs the checked build; ShellyError (DEVICE_CHANGED) otherwise."""
+        try:
+            current = await self._device_info(dev, self._auth_for(device_id))
+        except OtherDeviceError:
+            raise ShellyError(DEVICE_CHANGED) from None
         if current["mac"] != dev.get("mac") or current["build"] != dev.get("pending_build"):
-            raise ShellyError("Device or firmware changed since the check – please check again")
+            raise ShellyError(DEVICE_CHANGED)
 
     # ------------------------------------------------------------------------- Steps and weak Wi-Fi
 
@@ -627,12 +644,13 @@ class Installs(Checks):
 
     async def _update_over_http(self, dev: Device, url: str, auth: DeviceAuth | None) -> None:
         """Update command over HTTP (Gen1, or Gen2+ without a usable WebSocket). A
-        connection that was never made raises (the command did not leave: it may be
-        sent again); without an answer to a sent command the device may update anyway –
-        the installation then waits for it and the command is never sent twice."""
+        connection that was never made – refused, unreachable, or not made within the
+        connection limit (ConnectionTimeoutError) – raises (the command did not leave: it
+        may be sent again); without an answer to a sent command the device may update
+        anyway – the installation then waits for it and the command is never sent twice."""
         try:
             await shelly.trigger_update(self.session, dev["gen"], dev["origin"], url, auth)
-        except aiohttp.ClientConnectorError:
+        except (aiohttp.ClientConnectorError, aiohttp.ConnectionTimeoutError):
             raise
         except (TimeoutError, aiohttp.ClientError, OSError) as err:
             log.warning("%s: no answer to the update command (%s) – waiting for the device",
@@ -657,12 +675,14 @@ class Installs(Checks):
         """Wait after a restart command sent at started (monotonic) until the device
         answers again (see _restart_and_wait). False if it did not answer within
         RESTART_WAIT_S. A certificate error (CERTIFICATE_ERRORS) is raised: the device
-        is back, with a certificate that needs a review."""
+        is back, with a certificate that needs a review. Another Shelly at the address
+        (OtherDeviceError at its /shelly answer, see _device_info) counts as no answer of
+        the device: nothing more is sent to it."""
         went_down = False
         await asyncio.sleep(RESTART_SETTLE_S)
         while True:
             try:
-                await shelly.device_info(self.session, dev["origin"], self._auth_for(device_id))
+                await self._device_info(dev, self._auth_for(device_id))
                 if went_down:
                     return True
                 if time.monotonic() - started >= RESTART_DOWN_S:
@@ -682,10 +702,13 @@ class Installs(Checks):
         dialog). From the command on the device is restarting (row "Restarting", a check
         waits for its end, see restart_end) until it answers again – see watch_restart, run
         in the background by the caller. The command is sent here, not by restart_device:
-        _settings_device refuses a device that is restarting."""
+        _settings_device refuses a device that is restarting. Another Shelly at the address of
+        the device is refused before the command (_known_device: only its /shelly answer is
+        read); the device is not restarting then."""
         dev = self._settings_device(device_id)
         self.restarting[device_id] = asyncio.Event()  # no await before: nothing starts in between
         try:
+            await self._known_device(device_id, dev)
             await shelly.restart(self.session, dev["gen"], dev["origin"], self._auth(device_id, dev))
         except BaseException:
             self._restart_ended(device_id)
@@ -785,15 +808,21 @@ class Installs(Checks):
         """3. Wait for the result. Success only when the device reports exactly the
         target version (parsed version number; Gen1 the vX.Y.Z part). Gen2+ with
         OTA events: see _await_over_events; if the WebSocket ends before the update
-        was applied, the version is polled (_await_by_polling).
+        was applied, the version is polled (_await_by_polling). Another Shelly that
+        answers a version query at the address (OtherDeviceError, refused at its /shelly
+        answer) ends the wait at once: the result is unconfirmed with ANOTHER_SHELLY as the
+        diagnosis (as in _confirm) and nothing more is sent to it.
         Returns (confirmed, diagnosis or None); raises ShellyError on an error."""
-        if ota["events"]:
-            result = await self._await_over_events(device_id, dev, ota)
-            if result is not None:
-                return result
-            log.info("%s: device WebSocket ended before the update was applied – polling the version", dev["name"])
-            self._set_step(device_id, "install", usual=STEP_USUAL_POLLING_S, give_up=INSTALL_WAIT_S)
-        return await self._await_by_polling(device_id, dev, ota)
+        try:
+            if ota["events"]:
+                result = await self._await_over_events(device_id, dev, ota)
+                if result is not None:
+                    return result
+                log.info("%s: device WebSocket ended before the update was applied – polling the version", dev["name"])
+                self._set_step(device_id, "install", usual=STEP_USUAL_POLLING_S, give_up=INSTALL_WAIT_S)
+            return await self._await_by_polling(device_id, dev, ota)
+        except OtherDeviceError:
+            return self._unconfirmed(dev, ANOTHER_SHELLY)
 
     async def _await_over_events(
         self, device_id: str, dev: Device, ota: dict[str, Any]
@@ -1048,10 +1077,12 @@ class Installs(Checks):
         blocked sign-in of the query (it signs only if /shelly lacks a field) also gives
         None and ends the signed requests of this installation (_version_refused). A
         certificate error (CERTIFICATE_ERRORS) is raised: the device answered, with
-        another certificate (see _install)."""
+        another certificate (see _install); so is OtherDeviceError: another Shelly answers
+        at the address, refused at its /shelly answer (see _device_info and
+        _await_target_version)."""
         try:
-            return await shelly.device_info(self.session, dev["origin"], self._poll_auth(device_id))
-        except CERTIFICATE_ERRORS:
+            return await self._device_info(dev, self._poll_auth(device_id))
+        except (OtherDeviceError, *CERTIFICATE_ERRORS):
             raise
         except AuthError as err:
             self._version_refused(device_id, dev, err)
@@ -1136,7 +1167,7 @@ class Installs(Checks):
             downloaded = self._downloaded(dev)
             check_restart = False  # back on the old version after a gap: did it restart?
             try:
-                info = await shelly.device_info(self.session, dev["origin"], self._poll_auth(device_id))
+                info = await self._device_info(dev, self._poll_auth(device_id))
                 reported = shelly.parse_version(info["version"])
                 last_alive = time.monotonic()  # a valid answer: the device runs
                 if reported == target:
@@ -1147,8 +1178,8 @@ class Installs(Checks):
                 if not unexpected and not downloaded and elapsed >= INSTALL_NO_DOWNLOAD_S:
                     break  # reachable, old version, nothing downloaded
                 check_restart = not unexpected and went_down and not checked
-            except CERTIFICATE_ERRORS:
-                raise  # the device answered with another certificate (see _install)
+            except (OtherDeviceError, *CERTIFICATE_ERRORS):
+                raise  # another Shelly (see _await_target_version), or another certificate (see _install)
             except (TimeoutError, aiohttp.ClientError, ShellyError) as err:
                 if isinstance(err, AuthError):
                     self._version_refused(device_id, dev, err)  # no further signed query (counted as no answer)
@@ -1489,7 +1520,9 @@ class Installs(Checks):
 
     async def _test_with(self, device_id: str, url: str) -> dict[str, Any]:
         """One device of the connection test: {"ok", "device", "ip", "seconds", "error"};
-        "silent" if the device itself did not answer (another one may be tried)."""
+        "silent" if the device itself did not answer (another one may be tried). Another
+        Shelly at its address is refused before the signed request (_known_device): it counts
+        as no answer of the device, with the error ANOTHER_SHELLY."""
         dev = self.devices[device_id]
         ip = shelly_net.origin_ip(str(dev["origin"])) or ""
         result: dict[str, Any] = {"ok": False, "device": dev.get("name"), "ip": ip, "seconds": None, "error": None}
@@ -1498,6 +1531,8 @@ class Installs(Checks):
         loop = asyncio.get_running_loop()
         started = loop.time()
         try:
+            await self._known_device(device_id, dev)
+            started = loop.time()  # the time of the fetch alone
             origin, auth = str(dev["origin"]), self._auth(device_id, dev)
             answer = await shelly.fetch_test(self.session, origin, url + TEST_PATH + token, auth)
             seconds = round(loop.time() - started, 1)
@@ -1519,6 +1554,9 @@ class Installs(Checks):
         except (TimeoutError, aiohttp.ClientError, OSError) as err:
             log.warning("Connection test: %s did not answer", dev.get("name"))
             result.update(error=f"Device not reachable: {error_text(err, 200) or type(err).__name__}", silent=True)
+        except OtherDeviceError as err:
+            log.warning("Connection test: %s – %s", dev.get("name"), err)
+            result.update(error=str(err), silent=True)
         except ShellyError as err:
             raw = error_text(err, 300)
             result["error"] = shelly.fetch_error(raw, url)

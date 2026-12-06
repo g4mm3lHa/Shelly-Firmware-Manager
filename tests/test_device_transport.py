@@ -907,6 +907,40 @@ async def test_device_restore_is_confirmed_by_the_uptime_while_it_can_be_asked(
     assert methods[0] == "Sys.RestoreBackup" and "Sys.GetStatus" in methods
 
 
+@pytest.mark.parametrize("loss", ["timeout", "disconnect", "error"])
+async def test_device_restore_lost_uptime_requests_are_asked_again(session, monkeypatch, loss):
+    """Restore of a device backup over the real transport on weak Wi-Fi: the command is sent,
+    one /shelly request after it fails and the first two Sys.GetStatus requests are lost (no
+    answer in time, a closed connection or an HTTP error). The device kept running: the
+    uptime is asked again until it answers, and its long uptime leaves the restore not
+    confirmed – a lost request never stands in for a restart."""
+    monkeypatch.setattr(shelly, "DEVICE_TIMEOUT", aiohttp.ClientTimeout(total=0.2, sock_connect=0.2))
+    monkeypatch.setattr(shelly_backup, "RESTART_FIRST_S", 0)
+    monkeypatch.setattr(shelly_backup, "RESTART_POLL_S", 0.01)
+    monkeypatch.setattr(shelly_backup, "NATIVE_WAIT_S", 1.5)
+    routes = restore_device(restarts=False, disconnect=False, lost=1, uptime=True)
+    answer, state = routes["/rpc"], {"lost": 2}
+
+    async def lossy(request, body):
+        if body["method"] == "Sys.GetStatus" and state["lost"]:
+            state["lost"] -= 1
+            if loss == "timeout":
+                await asyncio.sleep(0.5)  # longer than the time limit of the request
+            elif loss == "disconnect":
+                request.transport.close()
+            else:
+                return web.Response(status=500, text="Internal Server Error")
+        return answer(request, body)
+
+    routes["/rpc"] = lossy
+    async with FakeDevice(routes=routes) as dev:
+        target = shelly_backup.Target(session, 2, dev.origin, None)
+        outcome = await shelly_backup.native_restore(target, "k", lambda _step: None)
+    assert outcome == (shelly_backup.NATIVE_UNCONFIRMED, True)
+    methods = [body["method"] for _m, path, _h, body in dev.requests if path == "/rpc"]
+    assert methods[0] == "Sys.RestoreBackup" and methods.count("Sys.GetStatus") > 2 and state["lost"] == 0
+
+
 def upload_device(limit, status=413):
     """Device of a backup upload over HTTP: a request body above limit bytes is refused with
     status and no RPC error object (the real device sends no JSON then); otherwise

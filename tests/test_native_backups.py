@@ -36,6 +36,7 @@ NEW = "2.2.0"  # first firmware with device backups the app uses
 CERT_ONE, CERT_TWO = bytes(range(32)), bytes(range(1, 33))
 HALL_HTTPS = "https://192.168.1.11:443"
 REAL_DEVICE_INFO = shelly.device_info  # the real one: the net fixture replaces it in every test
+REAL_DEVICE_RPC = shelly.device_rpc  # the real one: the shellys fixture replaces it
 
 
 class Shellys(dict):
@@ -461,6 +462,20 @@ async def test_key_that_cannot_be_stored_discards_the_backup(net, shellys, monke
     assert mgr.backup_job["results"][0]["result"] == "refused" and not mgr.backups.of("AABBCC00000A")
 
 
+async def test_an_unreadable_file_of_stored_keys_is_never_overwritten(net, shellys):
+    """Stored keys: a file that cannot be read at the start is left as it is – a device backup
+    whose key would be stored is refused and discarded (the keys in the file are not replaced
+    by an empty list); switching the option off empties it, as the option asks."""
+    data_paths.BACKUP_KEYS_FILE.write_text("{broken")
+    mgr = await native_manager(net, shellys, backup_keys_store=True)
+    ids = mgr.reserve_backup_run([A], "native")
+    await mgr.run_backups(ids, "alice")
+    assert mgr.backup_job["results"][0]["result"] == "refused" and not mgr.backups.of("AABBCC00000A")
+    assert data_paths.BACKUP_KEYS_FILE.read_text() == "{broken" and not mgr.backup_keys.entries
+    await mgr.save_options({"backup_keys_store": False}, "alice")
+    assert json.loads(data_paths.BACKUP_KEYS_FILE.read_text()) == {}
+
+
 async def test_device_waiting_for_its_turn_is_checked_again_before_its_restart(net, shellys, monkeypatch):
     """One device backup at a time: work that started on a waiting device (here Reload
     Device Info) refuses its device backup when its turn comes – it is never restarted
@@ -616,6 +631,28 @@ async def test_restore_sends_no_credentials_to_another_device_that_leaves_out_it
             assert mgr.events.entries[-1]["event"] == "restore_failed"
     assert other.requests and not other.signed and {path for _m, path, _h in other.requests} == {"/shelly"}
     assert not mgr.backups.of("AABBCC0000FF")
+
+
+async def test_device_backup_run_asks_another_shelly_for_nothing_signed(net, shellys, monkeypatch):
+    """A device backup of a run ("Back up now" for several devices, schedule) asks the device
+    whether it can make one (Shelly.ListMethods, signed) – another Gen2+ Shelly that took the
+    address since the last check is refused at its /shelly answer first: over the real
+    transport nothing signed reaches it and the device of the run fails with "Another Shelly
+    answers at this address – no backup was stored" (its entry keeps its data)."""
+    mgr = await native_manager(net, shellys)
+    mgr.credentials.store(A, mgr.credentials.candidate(2, "shelly-A", "secret-pw"))
+    info = {"id": "shelly-A", "mac": "AABBCC0000FF", "gen": 2, "model": "SNSW-001X16EU", "auth_en": True}
+    monkeypatch.setattr(shelly, "device_info", REAL_DEVICE_INFO)
+    monkeypatch.setattr(shelly, "device_rpc", REAL_DEVICE_RPC)
+    slots, native_slots = asyncio.Semaphore(2), asyncio.Semaphore(1)
+    async with aiohttp.ClientSession() as session, OtherShelly(info, realm="shelly-A") as other:
+        mgr.session = session
+        mgr.devices[A]["origin"] = other.origin
+        result, key = await mgr._native_result(A, "manual", None, "alice", slots, native_slots)
+    assert result["result"] == manager_backups.RESULT_REFUSED and key is None
+    assert result["detail"] == manager_backups.OTHER_SHELLY_NOT_STORED
+    assert other.requests == [("GET", "/shelly", None)] and not other.signed
+    assert not mgr.backups.of("AABBCC0000FF") and "other_shelly" not in mgr.devices[A]
 
 
 async def test_preview_names_a_refusal_of_the_own_device_with_the_choice(net, shellys):
@@ -858,6 +895,30 @@ async def test_device_backup_run_stops_a_device_that_takes_too_long(net, shellys
     (result,) = mgr.backup_job["results"]
     assert result["result"] == "refused" and result["detail"] == manager_backups.DEVICE_RUN_SLOW
     assert mgr.backup_job["keys"] == 0 and A not in mgr.restarting and not mgr.backups.of("AABBCC00000A")
+
+
+async def test_restore_upload_stops_a_device_that_takes_too_long(net, shellys, monkeypatch):
+    """Restore of a device backup: a device that takes the blocks of the upload ever so slowly
+    is stopped after DEVICE_RUN_S – the restore fails with its own text (the device answered,
+    it was only slow) before Sys.RestoreBackup is sent, and the device is no longer "restoring"."""
+    mgr = await native_manager(net, shellys)
+    entry, keys = await make_native(mgr)
+    device = fake(shellys, net, A)
+    answer = device.rpc
+
+    async def slow(method, params=None):
+        if method == "Sys.UploadBackup":
+            await asyncio.sleep(30)
+        return await answer(method, params)
+
+    monkeypatch.setattr(device, "rpc", slow)
+    monkeypatch.setattr(manager_backups, "DEVICE_RUN_S", 0.2)
+    mgr.reserve_restore(entry["id"], None, None, "alice", key=keys[0]["key"], erase_acknowledged=True)
+    await mgr.run_restore()
+    job = mgr.restore_job
+    assert job["finished"] and job["result"] is None and job["error"] == manager_backups.UPLOAD_SLOW
+    assert device.restored == [] and A not in mgr.restoring and mgr._restore_key is None
+    assert mgr.events.entries[-1]["event"] == "restore_failed"
 
 
 async def test_restore_of_a_device_backup_to_another_listed_device_of_the_model(net, shellys):
