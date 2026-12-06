@@ -1111,7 +1111,7 @@ class ManagerCore:
         damaged = _damaged_fields(dev, DEVICE_FIELD_CHECKS)
         if damaged:
             # The name of the device while it is a text, else a neutral label (never the damaged value)
-            name =dev.get("name") if "name" not in damaged else "Device with a damaged name"
+            name = dev.get("name") if "name" not in damaged else "Device with a damaged name"
             log.warning("%s: damaged device fields dropped: %s", plain(name, 64), ", ".join(damaged))
         for key in damaged:
             dev.pop(key)

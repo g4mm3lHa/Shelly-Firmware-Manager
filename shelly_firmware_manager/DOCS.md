@@ -1585,7 +1585,10 @@ The app connects only to:
 - **Shelly servers** below `shelly.cloud` – version offers, firmware downloads and the
   official changelog pages. Only the firmware ID (e.g. `Plus1`) and, for Gen2+ devices,
   the installed firmware version are part of the request; no other information about
-  your devices or Home Assistant is sent.
+  your devices or Home Assistant is sent. Firmware downloads go only to these hosts on
+  the default port (80 or 443) and without a user name or password in the address; a
+  firmware ID with other characters than letters, digits, `_` and `-` is refused before
+  any request.
 - **Home Assistant** via the Supervisor – device registry, entity registry (battery
   sensors of the Shelly integration), area registry (for the **Area** column), the
   Shelly config entries and discovery flows (for **Shellys not

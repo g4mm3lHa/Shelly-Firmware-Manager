@@ -25,7 +25,8 @@ Nothing is installed without your approval.
   default configuration for a factory reset.
 - English, German, Dutch, French, Italian, Spanish, Polish, Portuguese (machine translated).
 
-Requires Home Assistant 2026.10 or newer and the Home Assistant Shelly integration (the
+Requires Home Assistant OS or Home Assistant Supervised, version 2026.10 or newer, on a
+64-bit system (`aarch64` or `amd64`), and the Home Assistant Shelly integration (the
 app works with the devices it knows: Shellys on Wi-Fi/LAN; not Shelly BLU, Zigbee, Matter
 or MQTT-only devices – Gen4 with Zigbee/Matter firmware only when also set up in the
 Shelly integration). The Shellys must reach Home Assistant on TCP port 8098. Only original
