@@ -194,7 +194,7 @@ const errorLine = e => e.error ? el("div", e.error, "bad") : null;
 const subLine = text => text ? el("div", text, "sub") : null;
 /** Description of each entry kind: label (English, the type tag), content (desktop: main line and details), summary
  *  (phone summary lines and the "Entry" of the delete dialog) and tile (phone body where it differs from content:
- *  null = content). Entries of an unknown kind show the kind itself (OTHER). */
+ *  null = content, [] = nothing below the summary). Entries of an unknown kind show the kind itself (OTHER). */
 const KINDS = {
   check: {label: "Check",
     content: e => {
@@ -205,7 +205,8 @@ const KINDS = {
     },
     summary: e => e.skipped ? ["Scheduled check cancelled", e.skipped]
       : [`${TRIGGER_LABELS[e.trigger] || "Scheduled"} · ${plural(e.devices, "device")} · ${e.duration} s`, checkCounts(e)],
-    tile: e => [e.findings?.length || e.ignored?.length ? checkFindings(e) : el("div", checkCounts(e), "sub")]},
+    // A cancelled check has nothing below its summary (its reason is the second summary line)
+    tile: e => e.skipped ? [] : [e.findings?.length || e.ignored?.length ? checkFindings(e) : el("div", checkCounts(e), "sub")]},
   download: {label: "Download",
     content: e => [box("div", null, `Firmware downloaded: ${e.type} ${e.version} · ${mb(e.size || 0)} · ${sha(e)} `,
       e.https === false ? el("span", "HTTP only", "tag warn") : null, e.beta ? el("span", "Beta", "tag beta") : null)],
@@ -270,8 +271,8 @@ const KINDS = {
     },
     summary: e => e.event === "run" ? [`“${e.name}”: ${e.action}`, e.result] : e.event === "missed" ? [`“${e.name}”: ${e.action} missed`]
       : [`“${e.name}” ${SCHEDULE_EVENTS[e.event] || e.event}`],
-    // A run opens with its devices (an empty list when there are none)
-    tile: e => e.event === "run" ? [runFindings(e)] : null},
+    // A run opens with its devices; a run without devices has nothing below its summary (its result is the second line)
+    tile: e => e.event !== "run" ? null : e.findings?.length || e.left_out?.length ? [runFindings(e)] : []},
   backup: {label: "Backup",
     content: e => {
       if (comparedOpens(e)) return [keptDetails(`log-${e.id}-cmp`, backupLine(e), comparedDetails(e))];
@@ -348,8 +349,8 @@ function logRow(e, d, unread) {
   if (e.id) row.dataset.key = e.id;   // the keyboard focus stays in this entry when the list is redrawn
   return row;
 }
-/** Mobile entry: time/type/outcome, short summary, details collapsed. Details that
- *  only repeat the summary are left out: the summary is shown without expansion. */
+/** Mobile entry: time/type/outcome, short summary, details collapsed. Details that are
+ *  empty or only repeat the summary are left out: the summary is shown without expansion. */
 function logTile(e, d, unread) {
   const sev = severity(e), kind = kindOf(e), summary = kind.summary(e);
   const head = box("div", "log-head", el("span", `${pad(d.getHours())}:${pad(d.getMinutes())}`, "num sub"),
@@ -357,7 +358,8 @@ function logTile(e, d, unread) {
   const body = box("div", "log-details", ...(kind.tile?.(e) || kind.content(e)));
   // The user stands top right, beside the first summary line
   const lines = () => summary.map((x, i) => i === 0 && e.user ? box("div", "first", el("span", x), el("span", e.user, "user")) : el("div", x));
-  const same = [...body.children].map(c => c.textContent.trim()).join("\n") === summary.join("\n");
+  const text = [...body.children].map(c => c.textContent.trim()).join("\n");
+  const same = !text || text === summary.join("\n");
   const tile = box("div", "log-m" + entryClass(unread), head);
   if (e.id) tile.dataset.key = e.id;
   if (same) { tile.append(box("div", "log-sum", ...lines())); return tile; }

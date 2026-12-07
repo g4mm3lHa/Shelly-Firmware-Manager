@@ -369,10 +369,17 @@ updates** or **Backups**. The choice is kept per browser; phones keep the ten ic
 
 **Row menu** ⋮ per device: Check for updates, Install update (for a scheduled
 installation: **Install now** and **Cancel scheduled installation**), Offer update now (only
-while an update is on hold), Downgrade, Device details (status, firmware with build date
+while an update is on hold), Downgrade, Device details (status, device health, firmware with build date
 and previous version, model, generation, firmware ID, NTP server and history), Comparison after
 update (until the next check of the device), Reload device info, Open web UI, the device settings, Ignore / Resume device and Restart. On touch
 devices a tap on a disabled button shows the reason.
+
+**Device health** at the top of Device details reads the Wi-Fi signal, the uptime with the time of the
+last restart, the internal temperature of the device and the battery level, each only where the device
+reports it. The values are read live when the dialog opens (and with **Read again**); they are not
+stored or logged. The temperature turns red only when the device itself reports overtemperature.
+Nothing is read from a sleeping battery device, a device that was not reachable at the last check,
+or while an action runs on the device.
 
 **Battery devices** (e.g. H&T, door/window sensors) sleep between wake-ups and answer
 only while they are awake. The app recognises them from Home Assistant (the battery
@@ -1233,6 +1240,8 @@ Gen2+ firmware is downloaded over HTTPS only.
 | The device did not answer within 2 minutes after its restart – nothing was installed | **Restart the device first** restarted the Shelly, but it did not come back in time. Check that it is online, then try the installation again |
 | No update is held back for this device | **Offer update now** found no held version any more (e.g. the device was checked meanwhile). Reload the page |
 | Weak Wi-Fi signal (−80 dBm or below) in the installation dialog | The Shelly downloads the firmware over Wi-Fi and the download may fail. Improve the reception (access point, antenna position) or install anyway and retry if it fails |
+| The battery device is asleep – wake it up and check it first (Device health) | The device sleeps between wake-ups and cannot be read. Wake it up (e.g. press its button), check it, then open Device details again |
+| The device was not reachable at the last check – check it first (Device health) | The app does not contact a device that did not answer at its last check. Check it again; once it answers, Device health can be read |
 | The Shelly reports X instead of the target version Y | Check the device; run "Check for updates" again |
 | Certificate of … is not publicly trusted | See [Certificate pinning](#shelly-servers) |
 | The Shelly requires a password | Store the device password (see [Device passwords](#device-passwords)) |

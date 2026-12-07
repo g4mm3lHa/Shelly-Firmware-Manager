@@ -212,6 +212,7 @@ def build_ui_app(mgr: Manager, ingress_ip: str = INGRESS_PROXY_IP, app_version: 
     app.router.add_post("/api/schedules/{sid}/run", schedules.schedule_run)
     app.router.add_post("/api/devices/{id}/offer-now", devices.offer_now)
     app.router.add_post("/api/devices/{id}/signal", devices.wifi_signal)
+    app.router.add_post("/api/devices/{id}/health", devices.device_health)
     app.router.add_get("/api/devices/{id}/changelog", devices.changelog)
     app.router.add_get("/api/devices/{id}/downgrades", devices.downgrades)
     app.router.add_post("/api/devices/{id}/settings/refresh", devices.settings_refresh)

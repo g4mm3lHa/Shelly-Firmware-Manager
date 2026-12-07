@@ -240,6 +240,36 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
 - **Device details (F5, F22):** rows "Build date" (offered or held version, date only)
   and "Previous version" ("<version> is stored" / "is not stored", Gen2+; name approved
   2026-11-24).
+- **Device health (mockup `3.15.2-zustand`, approved 2026-12-07):** section "Device health"
+  in the dialog "Device details" right below the status line, before "Firmware"; only in
+  the dialog, not in the expanded phone tile. Values are read live when the dialog opens
+  (one request), neither stored nor logged; no automatic re-read.
+  Head: title like the other sections; right "Read hh:mm:ss" (11 px, secondary colour) and
+  a round 24 px button (MDI "refresh") named and tooltipped "Read again".
+  Tiles (surface `--surf`, radius `--radius-s`, icon circle 32 px, phones 28 px; label
+  11 px, value 16 px / 600, phones 15 px; sub-line 11 px), in this order, a value the
+  device does not report drops its tile:
+  1. "Wi-Fi signal" (MDI "wifi"): "−58 dBm", sub-line good / fair / weak (classes of the
+     installation dialog). good: circle and sub-line green; fair: neutral; weak (−80 dBm and
+     below): yellow circle, value in `--warn-text` with a warning triangle before it, yellow
+     sub-line. A device on the cable: no tile.
+  2. "Uptime" (MDI "clock"): duration ("12 days 4 h", "1 day 3 h", "3 h 12 min", "4 min"),
+     sub-line "since <date time>" (read time minus uptime, computed in the browser, minute
+     precision).
+  3. "Temperature" (MDI "thermometer"): the reported value with one decimal, °C only; the
+     device's own temperature only (no sensor values), the highest of several channels.
+     When the device itself reports an overtemperature: red circle, value in `--error-text`
+     with a warning triangle before it, no text after it; no threshold of its own.
+  4. "Battery" (MDI "battery"): "87 %", only when the device reports it.
+  Grid: desktop all tiles in one row of equal width; below 701 px two columns, a single
+  last tile spans the full width; the sub-line may wrap there.
+  States: reading: spinner and "Reading …", the height of one tile row reserved. Battery
+  device asleep: no request, the text "The device is asleep. Its values can be read only
+  while it is awake.", "Read again" stays. Not readable: yellow line with a triangle "Not
+  readable – <reason>", no log entry. Not reachable at the last check (block "Not
+  reachable"): no section, no request. While an installation, check, reload, restore or
+  restart runs (or the settings cannot be read: `edit_blocker`): no request, "Not available
+  – <reason>" with the texts of the greyed-out settings controls.
 - **Shellys not listed (F10, F11):** line "N of M Shellys listed · Why are K missing?"
   (link style) only while at least one is missing: right in the toolbar before
   "Columns" on wide screens, above the first card on phones; opens the dialog "Shellys

@@ -33,6 +33,7 @@ import logging
 import data_paths
 import device_tls
 import manager
+import manager_devices
 import shelly_net
 import web_ui
 from aiohttp import web
@@ -358,7 +359,9 @@ if scenario in ("features", "docs"):  # backups of device settings and Shellys i
     stored(3, 9, "downgrade", "1.5.0 → 1.4.0", version="1.5.0")
     stored(6, 1, "restore")
     stored(6, 20, "schedule", "Weekly backup")
-    stored(8, 5, "manual")
+    # Gen1 firmware strings: build date and version, wrapped after the "/" in the list
+    stored(8, 5, "manual", version="20230913-114008/v1.14.0-gcb84623")
+    stored(8, 40, "schedule", "Weekly backup", version="20230503-101129/v1.13.0-g9aed950")
     stored(9, 33, "manual", kept=True)
     # A device removed from Home Assistant keeps its backups; one of a device that is not listed any more
     removed = m.devices[f"{13:032x}"]
@@ -491,6 +494,40 @@ async def demo_signal(device_id):
     return {"rssi": None if dev.get("gen") == 1 else -50 - (int(device_id, 16) * 7) % 40}
 
 m.wifi_signal = demo_signal
+
+# Device health of the status dialog (values per demo device; the demo reaches no Shelly):
+# a weak signal, an overtemperature, a battery device awake, a device on the cable (no rssi),
+# one without a temperature, the Gen1 device, one that does not answer and a slow one
+HEALTH = {
+    "Kitchen light": {"rssi": -58, "uptime": 1052580, "temperature": 47.2},
+    "Heat pump": {"rssi": -84, "uptime": 11520, "temperature": 68.4},
+    "Sauna": {"rssi": -63, "uptime": 176400, "temperature": 96.8, "overtemp": True},
+    "Garden plug": {"rssi": -71, "uptime": 3567600, "temperature": 52.1},
+    "Carport": {"rssi": -66, "uptime": 240, "battery": 87},
+    "Wallbox meter": {"uptime": 7430400, "temperature": 41.5},
+    "Terrace": {"rssi": -49, "uptime": 86400 * 3 + 300},
+}
+HEALTH_SLOW = "Hall"  # answers after HEALTH_SLOW_S: the state "Reading …" stays visible
+HEALTH_SLOW_S = 4
+HEALTH_SILENT = "Office desk"  # does not answer
+
+
+async def demo_health(device_id):
+    """Device health from HEALTH (refusals of the app stay); other devices get values from their number."""
+    dev = m._settings_device(device_id)
+    if dev.get("status") == "asleep":
+        raise ShellyError(manager_devices.HEALTH_ASLEEP)
+    if dev.get("unreachable") is True:
+        raise ShellyError(manager_devices.HEALTH_UNREACHABLE)
+    if dev["name"] == HEALTH_SLOW:
+        await asyncio.sleep(HEALTH_SLOW_S)
+    if dev["name"] == HEALTH_SILENT:
+        await asyncio.sleep(1)
+        raise ShellyError("Device not reachable: timeout")
+    i = int(device_id, 16)
+    return {"health": HEALTH.get(dev["name"], {"rssi": -50 - (i * 7) % 29, "uptime": 3600 * (5 + i * 13), "temperature": 38 + i % 9 + 0.4})}
+
+m.device_health = demo_health
 
 # Current values of the device dialogs (NTP server, power-on action, eco mode, access point, ...):
 # the demo reaches no Shelly, so it answers with the stored values of the device and one

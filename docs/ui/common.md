@@ -45,9 +45,9 @@ as the UI change). Read when you change a dialog, the toolbar, card heads or too
   entries (name; below it IP · installed → target · source, mockup `M9`); desktop keeps
   the table; "Power-on action" stays a table.
 - Status dialog (row menu entry "Device details"): title = device name, message left /
-  status pill right, sections Firmware, Device (Model with "Gen n", Firmware ID, NTP;
-  empty rows hidden) and History. The phone list ("Details" in the tile) shows the same
-  values.
+  status pill right, sections Device health (read live, see `devices.md`), Firmware, Device
+  (Model with "Gen n", Firmware ID, NTP; empty rows hidden) and History. The phone list
+  ("Details" in the tile) shows the same values, except Device health (dialog only).
 - **Keyboard (3.11.0, approved 2026-11-23):** a redraw
   of a tab keeps the keyboard focus on the same control (rows and tiles are matched by
   their `data-key`, the control by its label). A dialog is named by its title and starts
@@ -121,6 +121,9 @@ as the UI change). Read when you change a dialog, the toolbar, card heads or too
 - Kind "Default configuration" (3.15.0-rc1 findings A10): default configurations set, replaced,
   removed or failed and the stored passwords deleted, never a password; own filter "Default
   configurations" after "Backups" (no longer under Backups).
+- Phone tile: when nothing is behind the summary (a cancelled scheduled check, a schedule run
+  without devices), the reason or result stays the second summary line, with no chevron and
+  no empty details.
 
 ## Toolbar and card heads (3.5.0, variant B)
 - Same toolbar in all tabs: search, sort and filter only as small round icons (36 px

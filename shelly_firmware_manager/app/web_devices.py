@@ -229,6 +229,13 @@ class DeviceRoutes(Handlers):
         await json_body(request)
         return web.json_response(await guarded(self.mgr.wifi_signal(device_id)))
 
+    async def device_health(self, request: web.Request) -> web.StreamResponse:
+        """Health of the device, read now (status dialog): {"health": {...}}. A POST with an
+        empty JSON object: the request contacts the Shelly, so it needs the CSRF token."""
+        device_id = self.device_id_from(request)
+        await json_body(request)
+        return web.json_response(await guarded(self.mgr.device_health(device_id)))
+
     async def downgrades(self, request: web.Request) -> web.StreamResponse:
         """Stored older stable versions for a downgrade (Gen1: none)."""
         device_id = self.device_id_from(request)

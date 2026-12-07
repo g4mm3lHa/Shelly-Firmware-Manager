@@ -1,10 +1,10 @@
 // Devices tab: status and action icons, the device table / phone tiles and the row menu.
 import {
   $, api, attachTip, box, card, cardHead, closeModal, collator, confirmDialog, devUrl, el, emptyCard, externalLink, filterControl, fmt, hideTip, icon,
-  iconButton, input, isoDay, loadLocal, matches, modal, modelGen, openDetails, reloadAfter, saveLocal, searchText, searchTool, section,
-  selected, setTip, sortControl, t, toast, toolButton, ui, valueList, webUrl,
+  iconButton, input, isoDay, loadLocal, matches, modal, modelGen, openDetails, pad, reloadAfter, saveLocal, searchText, searchTool, section,
+  selected, setTip, sortControl, t, tn, toast, toolButton, ui, valueList, webUrl,
 } from "./core.js";
-import {OFFER_SOURCES, cancelPlan, daysAgo, openDowngrade, openInstall, signalLabel} from "./install.js";
+import {OFFER_SOURCES, cancelPlan, daysAgo, dbm, openDowngrade, openInstall, signalClass, signalLabel, signalTone} from "./install.js";
 import {
   aopLabel, aopSummary, aopTone, editAccessPoint, editAop, editPassword, editSwitch, editValue, featureStrip,
   restartDevice,
@@ -192,8 +192,82 @@ function backupsSection(d) {
     [t("Stored"), b ? t("{n} of {keep}", {n: b.count - b.kept, keep: ui.state.backup_keep}) + (b.kept ? " " + t("+ {n} kept", {n: b.kept}) : "") : null]]),
   box("div", "bk-more", show));
 }
+// ---- Device health
+// Section "Device health" of the device details: values read now from the device (POST
+// api/devices/<id>/health, not stored, not logged), one tile per reported value in the order
+// Wi-Fi signal, uptime, temperature, battery; read when the dialog opens and on "Read again" only
+/** Running time as "12 days 4 h", "3 h 12 min" or "4 min". */
+function uptimeText(sec) {
+  const days = Math.floor(sec / 86400), h = Math.floor(sec % 86400 / 3600), m = Math.floor(sec % 3600 / 60);
+  if (days) return tn(days, "1 day {h} h", "{n} days {h} h", {h});
+  return h ? t("{h} h {m} min", {h, m}) : t("{m} min", {m});
+}
+/** Value of a tile: in the warning or error colour with a triangle before it when alarm is set. */
+function healthValue(text, alarm) {
+  const strong = el("strong", null, alarm ? "health-alarm" : "");
+  if (alarm) strong.append(icon("warn"));
+  strong.append(el("span", text));
+  return strong;
+}
+/** One tile: icon circle, label, value and sub-line; tone "ok", "warn", "err" or "" (neutral). */
+const healthTile = (iconName, label, value, sub, tone = "", alarm = false) => box("div", "health-tile" + (tone ? " h-" + tone : ""),
+  box("span", "health-ic", icon(iconName)), box("div", "health-txt", el("span", label, "health-label"), healthValue(value, alarm),
+    sub ? el("span", sub, "health-sub") : null));
+/** Tiles of the reported values (missing ones are left out); readAt: time of the read in ms. */
+function healthTiles(v, readAt) {
+  const tiles = [];
+  if (typeof v.rssi === "number") {
+    tiles.push(healthTile("wifi", t("Wi-Fi signal"), dbm(v.rssi), signalClass(v.rssi), signalTone(v.rssi), signalTone(v.rssi) === "warn"));
+  }
+  if (typeof v.uptime === "number") {
+    tiles.push(healthTile("clock", t("Uptime"), uptimeText(v.uptime), t("since {time}", {time: fmt(readAt / 1000 - v.uptime)})));
+  }
+  if (typeof v.temperature === "number") {
+    tiles.push(healthTile("thermometer", t("Temperature"), `${v.temperature.toFixed(1)} °C`, null, v.overtemp ? "err" : "", !!v.overtemp));
+  }
+  if (typeof v.battery === "number") tiles.push(healthTile("battery", t("Battery"), `${v.battery} %`, null));
+  return box("div", "health-tiles", ...tiles);
+}
+/** Note line of the section; warn: yellow with a triangle before it. */
+function healthNote(text, warn = false) {
+  const line = box("p", "hint health-note" + (warn ? " warnc" : ""));
+  if (warn) line.append(icon("warn"));
+  line.append(el("span", text));
+  return line;
+}
+/** Section "Device health" of the device details. No request for a battery device asleep
+ *  (a note instead) or while edit_blocker names a reason ("Not available – reason": an
+ *  installation, check, reload, restore or restart runs, or the device cannot be read; also
+ *  for a device not reachable at its last check, found by a check while the dialog is open);
+ *  a failed read shows "Not readable – reason". "Read again" uses the current state of the device. */
+function healthSection(d) {
+  const read = el("span", "", "health-read"), again = iconButton("refresh", t("Read again"), null, "health-again");
+  const body = box("div", "health-body"), head = box("div", "health-head", el("h3", t("Device health")), read, again);
+  const load = () => {
+    const dev = ui.state.devices.find(x => x.id === d.id) || d;
+    read.textContent = "";
+    if (asleep(dev)) return body.replaceChildren(healthNote(t("The device is asleep. Its values can be read only while it is awake.")));
+    // Not reachable since the dialog opened (a check meanwhile): no request, the server would refuse it
+    const reason = dev.edit_blocker ? blockerText(dev.edit_blocker, dev)
+      : dev.unreachable ? t("The device was not reachable at the last check – check it first") : "";
+    if (reason) return body.replaceChildren(healthNote(t("Not available – {reason}", {reason})));
+    again.disabled = true;
+    body.replaceChildren(box("p", "hint health-note health-wait", el("span", null, "spinner"), el("span", t("Reading …"))));
+    // POST with the CSRF token: reading contacts the Shelly
+    api(`${devUrl(dev)}/health`, {}).then(r => {
+      const at = new Date();
+      read.textContent = t("Read {time}", {time: `${pad(at.getHours())}:${pad(at.getMinutes())}:${pad(at.getSeconds())}`});
+      body.replaceChildren(healthTiles(r.health || {}, at.getTime()));
+    }, e => body.replaceChildren(healthNote(t("Not readable – {reason}", {reason: e.message}), true)))
+      .finally(() => { again.disabled = false; });
+  };
+  again.onclick = load;
+  load();
+  return box("section", "dsec health", head, body);
+}
 /** "Device details" popup: message left, status right on one line (a device that did not
- *  answer: "Not reachable", the causes and "Try again" below), then the sections Firmware,
+ *  answer: "Not reachable", the causes and "Try again" below), then the sections Device health
+ *  (not for a device not reachable at the last check), Firmware,
  *  Device (model, generation, firmware ID, NTP), History and Backups; "Details for a bug
  *  ticket" bottom left. */
 function showStatus(d) {
@@ -204,7 +278,7 @@ function showStatus(d) {
     box("div", "dstatus", el("p", unreachable ? t("Not reachable") : d.message || "", "dmsg" + (bad ? " bad" : "")),
       needsReview(d) ? certPill(d) : el("span", STATUS_LABELS[key] || d.status, "pill p-" + (key || "").replace(/[^a-z]/g, "")));
   const provided = d.has_update || d.retry;
-  modal(d.name, [head, unreachable ? unreachableBlock(d) : null,
+  modal(d.name, [head, unreachable ? unreachableBlock(d) : healthSection(d),
     section(t("Firmware"), valueList([[t("Installed"), d.version],
       [t("Available"), held(d) ? t("{version} · on hold until {until}", {version: d.hold.version, until: d.hold.until}) :
         d.offer_version && d.beta ? t("{version} (beta)", {version: d.offer_version}) : d.offer_version],
