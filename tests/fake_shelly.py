@@ -130,6 +130,12 @@ class FakeShelly:
         self.default_max = 57_344  # bytes a default configuration may take
         self.default_error = None  # error the device reports for it after the restart
         self.default_params = []  # params of every *DefaultConfig call
+        # Component states of Shelly.GetStatus (device health); uptime in sys follows self.uptime
+        self.status = {
+            "sys": {},
+            "wifi": {"sta_ip": "192.168.1.10", "status": "got ip", "ssid": "Home", "rssi": -62},
+            "switch:0": {"id": 0, "output": False, "temperature": {"tC": 41.36, "tF": 106.4}},
+        }
 
     def component(self, namespace, params):
         key = namespace.lower() + (f":{params['id']}" if "id" in params else "")
@@ -167,6 +173,10 @@ class FakeShelly:
             return self.native_rpc(method, params)
         if method == "Shelly.GetConfig":
             return copy.deepcopy(self.config)
+        if method == "Shelly.GetStatus":
+            status = copy.deepcopy(self.status)
+            status["sys"] = {**status.get("sys", {}), "uptime": self.uptime}
+            return status
         if verb == "SetConfig" and namespace != "Script":
             key = self.component(namespace, params)
             refused = self.refused & set(self.leaves(params["config"]))
@@ -332,12 +342,21 @@ class FakeGen1:
             ],
         }
         self.actions = {"out_on_url": [{"index": 0, "urls": [], "enabled": False}]} if actions else None
+        # Answer of /status (device health): the device's own temperature and its Wi-Fi connection
+        self.status = {
+            "wifi_sta": {"connected": True, "ssid": "Home", "ip": "192.168.1.11", "rssi": -71},
+            "uptime": 86400,
+            "temperature": 52.04,
+            "overtemperature": False,
+        }
         self.calls = []
 
     async def get(self, path, params=None):
         await asyncio.sleep(0)
         pairs = list(params or [])
         self.calls.append((path, pairs))
+        if path == "/status":
+            return copy.deepcopy(self.status)
         if path == "/settings/actions":
             if self.actions is None:
                 raise UnsupportedError("Not supported by this device")

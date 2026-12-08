@@ -17,6 +17,7 @@ system error while an upload or import is stored answers 409 `STORAGE_FAILED` wi
 | `POST /api/devices/{id}/planned/cancel` | `cancel_plan` (`confirm`) |
 | `POST /api/devices/{id}/offer-now` | `held_version`, `reserve_check`, then `release_hold` + check of the device (409 if nothing is held or the check cannot start; the hold stays then) |
 | `POST /api/devices/{id}/signal` | `wifi_signal` (`{}` → `{rssi}`, read now; None: cable; not readable → 409, shown as "unknown") |
+| `POST /api/devices/{id}/health` | `device_health` (`{}` → `{health: {rssi?, uptime?, temperature?, overtemp?, battery?}}`, read now, only reported values; asleep / unreachable at the last check, busy, another Shelly or a device error → 409) |
 | `GET /api/devices/{id}/downgrades` | `downgrade_versions`, `downgrade_blocker` |
 | `GET /api/devices/{id}/changelog` | `changelog_for` |
 | `POST /api/devices/{id}/settings/refresh` | `refresh_settings` |

@@ -2450,18 +2450,14 @@ div.log-m key=000000000001
     span.spacer
     button.icon.red.log-del aria=Delete entry
       svg.svg
-  details closed
-    summary
-      div.first
-        span
-          "Scheduled check cancelled"
-        span.user
-          "Schedule"
-      div
-        "another check or installation was running"
-        span.chev
-    div.log-details
-      div.sub
+  div.log-sum
+    div.first
+      span
+        "Scheduled check cancelled"
+      span.user
+        "Schedule"
+    div
+      "another check or installation was running"
 -- text
 | 12:00
 | Check
@@ -4583,18 +4579,14 @@ div.log-m key=000000000047
     span.spacer
     button.icon.red.log-del aria=Delete entry
       svg.svg
-  details closed
-    summary
-      div.first
-        span
-          "“Daily cloud off”: Cloud off"
-        span.user
-          "Schedule"
-      div
-        "nothing to do"
-        span.chev
-    div.log-details
-      ul
+  div.log-sum
+    div.first
+      span
+        "“Daily cloud off”: Cloud off"
+      span.user
+        "Schedule"
+    div
+      "nothing to do"
 -- text
 | 03:50
 | Schedule

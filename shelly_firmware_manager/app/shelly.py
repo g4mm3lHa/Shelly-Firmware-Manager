@@ -1137,6 +1137,96 @@ def _rssi(status: object) -> int | None:
     return int(rssi)
 
 
+# Gen2+ components whose status carries the device's own temperature (temperature.tC) and
+# reports "overtemp" in errors: outputs of switches, covers and lights. Sensor components
+# (temperature:n of an add-on or a sensor device) measure the surroundings and are left out
+INTERNAL_TEMPERATURE_COMPONENTS = ("switch", "cover", "light", "rgb", "rgbw", "cct", "rgbcct")
+TEMPERATURE_RANGE_C = (-40.0, 150.0)  # a plausible device temperature in °C (else the value is left out)
+
+
+def _number(value: object, low: float, high: float) -> float | None:
+    """value if it is a finite number from low to high (a bool, a text, NaN or infinity
+    is refused), else None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not low <= value <= high:
+        return None
+    return float(value)
+
+
+def _gen2_health(status: dict[str, Any]) -> dict[str, Any]:
+    """Temperature, overtemperature and battery from a Gen2+ Shelly.GetStatus (see device_health)."""
+    health: dict[str, Any] = {}
+    temperatures: list[float] = []
+    for key, component in status.items():
+        if not isinstance(component, dict):
+            continue
+        kind = key.partition(":")[0]
+        if kind in INTERNAL_TEMPERATURE_COMPONENTS:
+            temperature = component.get("temperature")
+            value = _number(temperature.get("tC"), *TEMPERATURE_RANGE_C) if isinstance(temperature, dict) else None
+            if value is not None:
+                temperatures.append(value)
+            errors = component.get("errors")
+            if isinstance(errors, list) and "overtemp" in errors:
+                health["overtemp"] = True
+        elif kind == "devicepower" and "battery" not in health:
+            battery = component.get("battery")
+            percent = _number(battery.get("percent"), 0, 100) if isinstance(battery, dict) else None
+            if percent is not None:
+                health["battery"] = int(percent)
+    if temperatures:
+        health["temperature"] = round(max(temperatures), 1)
+    return health
+
+
+def _gen1_health(status: dict[str, Any]) -> dict[str, Any]:
+    """Temperature, overtemperature and battery from a Gen1 /status (see device_health)."""
+    health: dict[str, Any] = {}
+    temperature = _number(status.get("temperature"), *TEMPERATURE_RANGE_C)
+    if temperature is not None:
+        health["temperature"] = round(temperature, 1)
+    if status.get("overtemperature") is True:
+        health["overtemp"] = True
+    battery = status.get("bat")
+    percent = _number(battery.get("value"), 0, 100) if isinstance(battery, dict) else None
+    if percent is not None:
+        health["battery"] = int(percent)
+    return health
+
+
+async def device_health(
+    session: aiohttp.ClientSession, gen: int, origin: str, auth: DeviceAuth | None = None
+) -> dict[str, Any]:
+    """Health of the device, read now in one request (Gen2+ Shelly.GetStatus, Gen1 /status).
+
+    Returns only the values the device reports in a plausible range:
+    "rssi" (int dBm, only while connected over Wi-Fi: a device on the cable has none),
+    "uptime" (int seconds since the device started), "temperature" (float °C, one decimal:
+    the device's own temperature, the highest of its channels), "overtemp" (True, only
+    when the device reports an overtemperature) and "battery" (int percent).
+    Gen2+: sys.uptime, wifi.rssi, temperature.tC and errors "overtemp" of the components
+    in INTERNAL_TEMPERATURE_COMPONENTS, devicepower battery.percent. Gen1: uptime,
+    wifi_sta.rssi, temperature and overtemperature (the device's own; tmp of a sensor
+    device measures the surroundings and is left out), bat.value. Errors are raised as
+    usual; the answer is neither kept nor logged."""
+    if gen >= 2:
+        status = await _rpc(session, origin, "Shelly.GetStatus", auth=auth)
+        sys_status = status.get("sys")
+        uptime = sys_status.get("uptime") if isinstance(sys_status, dict) else None
+        wifi = status.get("wifi")
+        health = _gen2_health(status)
+    else:
+        status = await _device_json(session, origin, "/status", auth)
+        uptime, wifi = status.get("uptime"), status.get("wifi_sta")
+        health = _gen1_health(status)
+    seconds = _number(uptime, 0, 2**40 - 1)
+    if seconds is not None:
+        health["uptime"] = int(seconds)
+    rssi = _rssi(wifi)
+    if rssi is not None:
+        health["rssi"] = rssi
+    return health
+
+
 async def link_status(
     session: aiohttp.ClientSession, gen: int, origin: str, auth: DeviceAuth | None = None
 ) -> dict[str, int | None]:

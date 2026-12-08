@@ -62,9 +62,13 @@ const versionStep = (from, to) => `${from || "–"}  →  ${to || "–"}`;
 // ---- Before installing: previous version (installed version stored) and Wi-Fi signal
 // Signal classes in dBm: better than -70 good, -70 to -79 fair, -80 and below weak
 const WEAK_RSSI = -80, FAIR_RSSI = -70;
-const dbm = rssi => `${String(rssi).replace("-", "−")} dBm`;
+/** Wi-Fi signal in dBm with a typographic minus, e.g. "−58 dBm". */
+export const dbm = rssi => `${String(rssi).replace("-", "−")} dBm`;
 const weak = rssi => typeof rssi === "number" && rssi <= WEAK_RSSI;
-const signalClass = rssi => weak(rssi) ? t("weak") : rssi <= FAIR_RSSI ? t("fair") : t("good");
+/** Signal class as shown: "weak", "fair" or "good" (translated). */
+export const signalClass = rssi => weak(rssi) ? t("weak") : rssi <= FAIR_RSSI ? t("fair") : t("good");
+/** Tone of a signal class: "warn" (weak), "" (fair) or "ok" (good). */
+export const signalTone = rssi => weak(rssi) ? "warn" : rssi <= FAIR_RSSI ? "" : "ok";
 const signalText = rssi => `${dbm(rssi)} · ${signalClass(rssi)}.`;
 /** Wi-Fi signal with its class, e.g. "−84 dBm (weak)" (status of a running installation). */
 export const signalLabel = rssi => `${dbm(rssi)} (${signalClass(rssi)})`;

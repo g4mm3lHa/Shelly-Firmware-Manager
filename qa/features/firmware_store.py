@@ -8,6 +8,7 @@ from features.devices import (
     _action_popups,
     _battery,
     _certificates,
+    _device_health,
     _device_list,
     _download_line,
     _install_steps,
@@ -50,7 +51,8 @@ def firmware_store(browser, out):
             icons = f.locator(".fw-row .actions button[aria-label^='Downgrade to']").count()
             check(f"{case}: downgrade off – no downgrade icon", icons == 0, str(icons))
             ctx.close()
-        ctx, page, f, errors = open_page(browser, FEATURES, width, scheme, embedded, ignore=("/upload/confirm", "/password/state"))
+        # The demo's Office desk does not answer the device health read: its 409 is expected
+        ctx, page, f, errors = open_page(browser, FEATURES, width, scheme, embedded, ignore=("/upload/confirm", "/password/state", "/health"))
 
         c = SimpleNamespace(case=case, f=f, page=page, out=out, width=width, index=index, last=last, errors=errors)
         _device_list(c)
@@ -61,6 +63,7 @@ def firmware_store(browser, out):
         _name_tips(c)
         _short_versions(c)
         _battery(c)
+        _device_health(c)
         _sections(c)
         _certificates(c)
         _install_steps(c)

@@ -1,5 +1,26 @@
 # Changelog
 
+## 3.15.2
+
+Release candidate. Device details show the health of a device, read live, and two
+layout faults in the Logs and Backups tabs are fixed.
+
+Changes in rc1
+
+Added
+- Device details: section "Device health" with Wi-Fi signal, uptime with the time of the
+  last restart, internal temperature and battery level, each only where reported.
+- Device health is read live (Gen2+ `Shelly.GetStatus`, Gen1 `/status`), not stored or
+  logged; red temperature only on overtemperature reported by the device itself.
+- Device health sends no request to a sleeping battery device, to a device not reachable
+  at the last check or while an action runs on the device.
+
+Fixed
+- Logs tab (phone): a cancelled check or a schedule run without devices no longer shows
+  an empty expandable tile; the reason stays in the summary.
+- Backups tab: a long Gen1 firmware string no longer runs into "Contents"; it wraps
+  after the "/", the full text is in the tooltip.
+
 ## 3.15.1
 
 Released 2026-12-06. Stored device passwords are sealed with the key of the app, and
