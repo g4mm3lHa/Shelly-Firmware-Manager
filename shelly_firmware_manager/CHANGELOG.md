@@ -2,30 +2,8 @@
 
 ## 3.15.2
 
-Release candidate. Device details show the health of a device, read live, and two
-layout faults in the Logs and Backups tabs are fixed.
-
-Changes in rc4
-
-Fixed
-- A Shelly that restarts within a second (e.g. Gen3) no longer shows "Restarting" for
-  30 s: the restart counts as ended once its uptime is shorter than the time since then.
-- Devices tab: an open row menu follows the state; entries greyed out while an action
-  ran become available again when it ends, without opening the menu again.
-
-Changes in rc3
-
-Changed
-- Devices tab: Bluetooth of firmware 2.0+ also shows on when the Shelly reported it in
-  use at the last read (`ble` status flags, taken from the status read of the check).
-
-Changes in rc2
-
-Changed
-- Devices tab: Bluetooth of firmware 2.0+ (no switch) is no longer blue; the icon shows
-  off, or on while Home Assistant uses the Shelly as Bluetooth proxy; tooltip "automatic".
-
-Changes in rc1
+Released 2026-12-11. Device details show the health of a device, read live; Bluetooth
+of firmware 2.0+ shows whether it is in use, and a restart ends without a long wait.
 
 Added
 - Device details: section "Device health" with Wi-Fi signal, uptime with the time of the
@@ -35,7 +13,16 @@ Added
 - Device health sends no request to a sleeping battery device, to a device not reachable
   at the last check or while an action runs on the device.
 
+Changed
+- Devices tab: Bluetooth of firmware 2.0+ (no switch) has no colour of its own; it shows
+  on when the Shelly reported it in use at the last read or Home Assistant uses it as
+  Bluetooth proxy (`ble` status flags), else off; the tooltip says "automatic".
+
 Fixed
+- A Shelly that restarts within a second (e.g. Gen3) no longer shows "Restarting" for
+  30 s: the restart counts as ended once its uptime is shorter than the time since then.
+- Devices tab: an open row menu follows the state; entries greyed out while an action
+  ran become available again when it ends, without opening the menu again.
 - Logs tab (phone): a cancelled check or a schedule run without devices no longer shows
   an empty expandable tile; the reason stays in the summary.
 - Backups tab: a long Gen1 firmware string no longer runs into "Contents"; it wraps

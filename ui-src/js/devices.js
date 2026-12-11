@@ -1078,16 +1078,18 @@ function openRowMenu(d, anchor, refresh = false) {
   add(t("Restart"), () => restartDevice(d), can, "red");
   const r = anchor.getBoundingClientRect();
   if (refresh) {
-    // Drawn again only when an entry changed (a click in progress is not lost); the keyboard
+    // Drawn again only when an entry changed (a click in progress is not lost), placed again at its
+    // ⋮ button in any case (a new sort order may move the row); the keyboard
     // focus stays on the entry with the same text, else on the first available one
     const look = nodes => nodes.map(n => `${n.tagName}|${n.textContent}|${n.disabled ? 1 : 0}`).join("\n");
     if (r.bottom < 0 || r.top > innerHeight) { closeRowMenu(); return; }   // its row left the window
-    if (look(items) === look([...rowmenu.children])) return;
-    const focused = rowmenu.contains(document.activeElement) ? document.activeElement.textContent : null;
-    rowmenu.replaceChildren(...items);
-    if (focused !== null) {
-      const live = [...rowmenu.querySelectorAll("a,button:not(:disabled)")];
-      (live.find(n => n.textContent === focused) || live[0])?.focus({preventScroll: true});
+    if (look(items) !== look([...rowmenu.children])) {
+      const focused = rowmenu.contains(document.activeElement) ? document.activeElement.textContent : null;
+      rowmenu.replaceChildren(...items);
+      if (focused !== null) {
+        const live = [...rowmenu.querySelectorAll("a,button:not(:disabled)")];
+        (live.find(n => n.textContent === focused) || live[0])?.focus({preventScroll: true});
+      }
     }
   } else {
     rowmenu.replaceChildren(...items);
