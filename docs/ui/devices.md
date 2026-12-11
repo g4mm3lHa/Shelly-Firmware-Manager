@@ -69,7 +69,8 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   While a device is installed, checked, reloaded, restored or restarted, or its last check
   found another Shelly at its address (`other_shelly`), its action icons,
   the NTP cell, the pencil and Restart are greyed out with "Not available – <reason>" in
-  the tooltip; the row menu greys out its entries with the reason below them. "Install
+  the tooltip; the row menu greys out its entries with the reason below them (an open
+  menu is drawn again with each new state, so they become available when the work ends). "Install
   now" of a scheduled installation follows the install rule (only the plan may block).
 - A confirmed installation keeps the device in "Updates available" as "Updated", an
   unconfirmed one with the status "Unconfirmed" (both: no checkbox, same indentation;

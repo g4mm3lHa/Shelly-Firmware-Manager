@@ -5,6 +5,14 @@
 Release candidate. Device details show the health of a device, read live, and two
 layout faults in the Logs and Backups tabs are fixed.
 
+Changes in rc4
+
+Fixed
+- A Shelly that restarts within a second (e.g. Gen3) no longer shows "Restarting" for
+  30 s: the restart counts as ended once its uptime is shorter than the time since then.
+- Devices tab: an open row menu follows the state; entries greyed out while an action
+  ran become available again when it ends, without opening the menu again.
+
 Changes in rc3
 
 Changed

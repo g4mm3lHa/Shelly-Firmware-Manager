@@ -639,7 +639,10 @@ const COLUMNS = {
     setTip(b, label + blockedLine(d)); b.setAttribute("aria-label", label); b.disabled = !editable(d); b.onclick = () => editValue(d, "ntp");
     return [b];
   }},
-  menu: {label: "", fixed: true, cell: d => [iconButton("dots", t("Actions for {name}", {name: d.name}), e => openRowMenu(d, e.currentTarget))]},
+  menu: {label: "", fixed: true, cell: d => {
+    const b = iconButton("dots", t("Actions for {name}", {name: d.name}), e => openRowMenu(d, e.currentTarget));
+    b.dataset.device = d.id; return [b];   // an open row menu finds its button again after a new drawing
+  }},
   // Mobile card only (hidden on wide screens by CSS, not offered in the column chooser)
   details: {label: "", fixed: true, cell: d => [detailsCell(d)]},
 };
@@ -871,6 +874,7 @@ export function renderDevices() {
     scroll.scrollLeft = left;
     if (scroll.scrollLeft) scroll.dataset.restored = "1";   // its scroll event leaves an open row menu open
   }
+  refreshRowMenu();
 }
 // ---- CSV export
 // Toolbar icon (wide screens, before "Columns"): saves the list as shown – search, filter
@@ -960,6 +964,7 @@ searchTool($("dev-search"));
 // ---------------------------------------------------------------- Row menu ⋮
 const rowmenu = $("rowmenu");
 let menuOwner = null;   // label of the ⋮ button the open menu belongs to
+let menuDevice = null;   // ID of the device the open menu belongs to
 /** What the row menu entries of a device depend on: the state, whether its settings can be
  *  changed (edit_blocker) and the reason of menu_blocker (the full check or work on this
  *  device itself; "" while nothing blocks). */
@@ -1014,10 +1019,12 @@ const MENU_ACTIONS = [
 const menuAction = key => MENU_ACTIONS.find(a => a.key === key);
 /** Open the action menu of a device next to its ⋮ button. Choosing an entry and the
  *  Escape key return the keyboard focus to that button. The permanent entries come from
- *  MENU_ACTIONS (same availability as their action icons). */
-function openRowMenu(d, anchor) {
+ *  MENU_ACTIONS (same availability as their action icons). refresh: the open menu is
+ *  drawn again with the current state of the device (see refreshRowMenu); the keyboard
+ *  focus stays on the entry it was on. */
+function openRowMenu(d, anchor, refresh = false) {
   const c = menuContext(d), can = c.can, items = [];
-  menuOwner = anchor.getAttribute("aria-label");
+  menuOwner = anchor.getAttribute("aria-label"); menuDevice = d.id;
   const add = (text, fn, enabled = can, cls = "") => {
     const b = el("button", text, cls); b.role = "menuitem"; b.disabled = !enabled;
     b.onclick = () => { closeRowMenu(true); fn(); }; items.push(b);
@@ -1069,11 +1076,35 @@ function openRowMenu(d, anchor) {
   // Group 5: restart
   items.push(el("hr"));
   add(t("Restart"), () => restartDevice(d), can, "red");
-  rowmenu.replaceChildren(...items); rowmenu.hidden = false;
   const r = anchor.getBoundingClientRect();
+  if (refresh) {
+    // Drawn again only when an entry changed (a click in progress is not lost); the keyboard
+    // focus stays on the entry with the same text, else on the first available one
+    const look = nodes => nodes.map(n => `${n.tagName}|${n.textContent}|${n.disabled ? 1 : 0}`).join("\n");
+    if (r.bottom < 0 || r.top > innerHeight) { closeRowMenu(); return; }   // its row left the window
+    if (look(items) === look([...rowmenu.children])) return;
+    const focused = rowmenu.contains(document.activeElement) ? document.activeElement.textContent : null;
+    rowmenu.replaceChildren(...items);
+    if (focused !== null) {
+      const live = [...rowmenu.querySelectorAll("a,button:not(:disabled)")];
+      (live.find(n => n.textContent === focused) || live[0])?.focus({preventScroll: true});
+    }
+  } else {
+    rowmenu.replaceChildren(...items);
+  }
+  rowmenu.hidden = false;
   rowmenu.style.top = Math.min(r.bottom + 4, innerHeight - rowmenu.offsetHeight - 8) + "px";
   rowmenu.style.left = Math.max(8, r.right - rowmenu.offsetWidth) + "px";
-  const first = rowmenu.querySelector("a,button:not(:disabled)"); if (first) first.focus();
+  if (!refresh) rowmenu.querySelector("a,button:not(:disabled)")?.focus();
+}
+/** An open row menu follows the state after each new drawing of the list: its entries are
+ *  enabled or greyed out as the device allows now (e.g. once a running action has ended).
+ *  It closes when its device or its ⋮ button is no longer in the list. */
+function refreshRowMenu() {
+  if (rowmenu.hidden) return;
+  const d = (ui.state?.devices || []).find(x => x.id === menuDevice);
+  const anchor = d && [...document.querySelectorAll("#dev-cards td.c-menu button")].find(b => b.dataset.device === d.id);
+  if (anchor) openRowMenu(d, anchor, true); else closeRowMenu();
 }
 /** Check only this device (no installation); the server refuses a second check (409). */
 function checkDevice(d) {
