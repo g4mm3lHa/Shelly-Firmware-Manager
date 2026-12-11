@@ -353,8 +353,9 @@ updates** or **Backups**. The choice is kept per browser; phones keep the ten ic
 - **Bluetooth:** a switch on Gen2+ firmware below 2.0.0 (this includes the Gen2 models
   that stay on 1.7.x). Firmware 2.0.0 and later has no Bluetooth switch: the Shelly turns
   Bluetooth on by itself when it is needed (Shelly BLU devices, BTHome, scripts) and for a
-  few minutes after a restart for setup in the Shelly app. The icon is then blue
-  ("automatic") and its popup only explains this. The app recognises this from the
+  few minutes after a restart for setup in the Shelly app. The icon then shows "off"
+  (tooltip **off (automatic)**), or "on" while Home Assistant uses the Shelly as Bluetooth
+  proxy; its popup only explains this. The app recognises this from the
   settings the Shelly reports, not from the version. Gen1 devices have no Bluetooth.
 - **Bluetooth proxy:** if Home Assistant uses the Shelly as Bluetooth proxy (its script
   `aioshelly_ble_integration` runs on the device), the Bluetooth popup says so. Home

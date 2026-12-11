@@ -267,7 +267,7 @@ button.pill{cursor:pointer}
   70%,100%{box-shadow:0 0 0 5px color-mix(in srgb,var(--tone) 0%,transparent)}}
 .act.alert.s-on{--tone:var(--error-color)}
 /* Bluetooth switched by the Shelly itself (firmware 2.0+): neither on nor off */
-.act.s-auto,.fstrip.t-auto{--tone:var(--primary-color)}
+.fstrip.t-auto{--tone:var(--primary-color)}
 .act.s-on.c-warn{--tone:var(--warning-color);--tone-text:var(--warn-text)}
 .status-cell{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
 .spinner{width:10px;height:10px;border-radius:50%;border:2px solid currentColor;border-right-color:transparent;

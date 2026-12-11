@@ -6,8 +6,9 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
 ## Devices table and phone tiles
 - Gen1 AP read-only. Bluetooth only global on/off where supported, else disabled icon
   with explanation. Firmware 2.0+ (`ble` without `enable`, 2026-11-28, mockup
-  `ble-automatisch`): Bluetooth icon blue (primary colour) = "automatic", tooltip
-  "Bluetooth: automatic (no switch)" (+ proxy note), click opens a note (strip with blue
+  `ble-automatisch`; colours approved 2026-12-11): "automatic" has no colour of its own –
+  icon as "on" while Home Assistant's proxy script runs, else as "off"; tooltip "Bluetooth:
+  on (automatic)" / "off (automatic)" (+ proxy note), click opens a note (strip with blue
   icon, pill "Automatic", one sentence), no switch. Ignored: own group, yellow "Ignored" label, no install until
   resumed; name, IP, firmware and icons dimmed (70 %), status and "Ignored" at full
   strength (2026-11-22, L3).
