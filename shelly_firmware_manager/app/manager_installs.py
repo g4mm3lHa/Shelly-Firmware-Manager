@@ -100,6 +100,7 @@ RESTART_DOWN_S = 30  # a device that still answers is queried this long for goin
 RESTART_DOWN_POLL_S = 1  # query interval until it stops answering
 RESTART_WAIT_S = 120  # the device must answer again within 2 minutes
 RESTART_POLL_S = 3  # query interval while waiting for its answer
+RESTART_UPTIME_MARGIN_S = 2  # running time this much shorter than the time since the command = restarted
 
 MAX_SERVED_IPS = 16  # download diagnosis: client addresses recorded per file
 
@@ -677,14 +678,22 @@ class Installs(Checks):
         RESTART_WAIT_S. A certificate error (CERTIFICATE_ERRORS) is raised: the device
         is back, with a certificate that needs a review. Another Shelly at the address
         (OtherDeviceError at its /shelly answer, see _device_info) counts as no answer of
-        the device: nothing more is sent to it."""
-        went_down = False
+        the device: nothing more is sent to it. A device that restarts between two queries
+        (no pause seen) is back as soon as its running time (shelly.link_status uptime) is
+        shorter than the time since the command; RESTART_DOWN_S is the last resort when
+        it reports none."""
+        went_down, ask_uptime = False, True
         await asyncio.sleep(RESTART_SETTLE_S)
         while True:
             try:
                 await self._device_info(dev, self._auth_for(device_id))
                 if went_down:
                     return True
+                if ask_uptime:
+                    restarted = await self._restarted_since(device_id, dev, started)
+                    if restarted:
+                        return True
+                    ask_uptime = restarted is not None  # refused sign-in: no further signed request
                 if time.monotonic() - started >= RESTART_DOWN_S:
                     log.info("%s: no pause seen after the restart command", dev["name"])
                     self._update_step(device_id, restart_unseen=True)  # Restart & install: it may still come
@@ -696,6 +705,25 @@ class Installs(Checks):
                 if time.monotonic() - started >= RESTART_WAIT_S:
                     return False
             await asyncio.sleep(RESTART_POLL_S if went_down else RESTART_DOWN_POLL_S)
+
+    async def _restarted_since(self, device_id: str, dev: Device, started: float) -> bool | None:
+        """Whether the device, which has just answered with its identity, has started again
+        since started (monotonic): its running time is shorter than the time passed since
+        then. A request that gets no answer is raised (the device is going down); False
+        when the device reports no running time or refuses the request in another way;
+        None after a refused or blocked sign-in (AuthError): the caller asks no more."""
+        try:
+            status = await shelly.link_status(self.session, dev["gen"], dev["origin"], self._auth(device_id, dev))
+        except CERTIFICATE_ERRORS:
+            raise
+        except AuthError:
+            return None
+        except ShellyError:
+            return False
+        uptime = status["uptime"]
+        # The uptime is in whole seconds and the device restarts only after a short delay of
+        # its own: a margin keeps a device that booted just before the command from counting
+        return uptime is not None and uptime + RESTART_UPTIME_MARGIN_S < time.monotonic() - started
 
     async def restart_watched(self, device_id: str) -> None:
         """Restart from the device row: send the command (an error is raised for the
