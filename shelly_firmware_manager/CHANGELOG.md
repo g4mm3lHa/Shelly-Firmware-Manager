@@ -5,6 +5,12 @@
 Release candidate. Device details show the health of a device, read live, and two
 layout faults in the Logs and Backups tabs are fixed.
 
+Changes in rc3
+
+Changed
+- Devices tab: Bluetooth of firmware 2.0+ also shows on when the Shelly reported it in
+  use at the last read (`ble` status flags, taken from the status read of the check).
+
 Changes in rc2
 
 Changed

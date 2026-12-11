@@ -76,8 +76,8 @@ HEALTH_UNREACHABLE = "The device was not reachable at the last check – check i
 
 # Settings returned after a change (the device dialogs show what the device stored)
 SETTINGS_ANSWER = (
-    "shelly_name", "ntp", "eco", "ap", "ap_config", "ble", "ble_proxy", "cloud", "cloud_connected", "debug_ws",
-    "outputs",
+    "shelly_name", "ntp", "eco", "ap", "ap_config", "ble", "ble_proxy", "ble_active", "cloud", "cloud_connected",
+    "debug_ws", "outputs",
 )
 
 
