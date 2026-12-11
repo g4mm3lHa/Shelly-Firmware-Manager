@@ -267,7 +267,7 @@ button.pill{cursor:pointer}
   70%,100%{box-shadow:0 0 0 5px color-mix(in srgb,var(--tone) 0%,transparent)}}
 .act.alert.s-on{--tone:var(--error-color)}
 /* Bluetooth switched by the Shelly itself (firmware 2.0+): neither on nor off */
-.act.s-auto,.fstrip.t-auto{--tone:var(--primary-color)}
+.fstrip.t-auto{--tone:var(--primary-color)}
 .act.s-on.c-warn{--tone:var(--warning-color);--tone-text:var(--warn-text)}
 .status-cell{display:flex;flex-wrap:wrap;gap:4px;align-items:center}
 .spinner{width:10px;height:10px;border-radius:50%;border:2px solid currentColor;border-right-color:transparent;
@@ -372,6 +372,36 @@ dl.kv>dd.src{font-size:var(--fs-small)}
 .dsec{margin:14px 0 4px}
 .dsec>h3,.dsec-sum{margin:0 0 4px;font-size:var(--fs-tag);font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--secondary-text-color)}
 .dsec-sum{cursor:pointer}   /* a collapsed section (changelog of one device): the title opens it */
+/* Device health (device details): title, read time and "Read again" on one line; tiles of the values read now,
+   on the desktop in one row of equal width, below 701 px in two columns (a single last tile spans both) */
+.health-head{display:flex;align-items:center;gap:8px;min-height:24px;margin-bottom:2px}
+.health-head h3{margin:0;flex:1;font-size:var(--fs-tag);font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--secondary-text-color)}
+.health-read{font-size:var(--fs-tag);color:var(--secondary-text-color)}
+button.icon.health-again{width:24px;height:24px;min-height:0;padding:0;flex:none}
+button.icon.health-again svg{width:var(--icon-m);height:var(--icon-m)}
+.health-note{margin:4px 0;display:flex;gap:8px;align-items:center}
+.health-note>svg{width:var(--icon-s);height:var(--icon-s);fill:currentColor;flex:none}
+.health-body:has(.health-wait){min-height:66px}
+.health-tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(0,1fr));gap:8px;margin-top:4px}
+.health-tile{display:flex;gap:10px;align-items:center;padding:8px 12px;border-radius:var(--radius-s);background:var(--surf);min-width:0;
+  --tone:var(--secondary-text-color)}
+.health-tile.h-ok{--tone:var(--success-color)}
+.health-tile.h-warn{--tone:var(--warning-color)}
+.health-tile.h-err{--tone:var(--error-color)}
+.health-ic{flex:none;width:32px;height:32px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;
+  background:color-mix(in srgb,var(--tone) 18%,transparent);color:color-mix(in srgb,var(--tone) 70%,var(--primary-text-color))}
+.health-ic svg{width:var(--icon);height:var(--icon);fill:currentColor}
+.health-txt{display:flex;flex-direction:column;min-width:0;line-height:1.3}
+.health-txt strong{font-weight:600;font-size:var(--fs-head);white-space:nowrap}
+.health-label,.health-sub{font-size:var(--fs-tag);color:var(--secondary-text-color);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.health-txt strong.health-alarm{color:var(--error-text);display:inline-flex;gap:5px;align-items:center}
+.health-tile.h-warn strong.health-alarm{color:var(--warn-text)}
+.health-txt strong.health-alarm svg{width:var(--icon-m);height:var(--icon-m);fill:currentColor;flex:none}
+.health-tile.h-ok .health-sub{color:var(--success-text)}
+.health-tile.h-warn .health-sub{color:var(--warn-text)}
+@media (max-width:700px){.health-tiles{grid-template-columns:repeat(2,minmax(0,1fr))}.health-tile{padding:8px 10px;gap:8px}
+  .health-tile:last-child:nth-child(odd){grid-column:1 / -1}.health-ic{width:28px;height:28px}.health-txt strong{font-size:var(--fs-title)}
+  .health-sub{white-space:normal}}
 /* Status dialog: message left, status pill right */
 .dstatus{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-top:12px}
 .dmsg{margin:0;line-height:1.45}
@@ -976,7 +1006,7 @@ button.icon.help{padding:2px;color:var(--secondary-text-color)}button.icon.help 
 .bk-enc,.bk-pin{display:inline-flex;align-items:center;gap:4px}.bk-enc svg,.bk-pin svg{width:var(--icon-xs);height:var(--icon-xs);fill:currentColor}
 .bk-pin{color:var(--secondary-text-color);font-size:var(--fs-tag);margin-left:8px}
 .backups .card-head .sub{font-weight:400}
-.bk-row{display:grid;grid-template-columns:36px minmax(0,2fr) minmax(0,2.4fr) minmax(0,.7fr) minmax(0,1.1fr) minmax(0,.6fr) 44px;gap:12px;align-items:center;
+.bk-row{display:grid;grid-template-columns:36px minmax(0,2fr) minmax(0,2fr) minmax(0,1.1fr) minmax(0,1.1fr) minmax(0,.6fr) 44px;gap:12px;align-items:center;
   padding:8px 16px}
 .bk-row.bk-none{grid-template-columns:minmax(0,2fr) minmax(0,4.9fr) auto;padding:10px 16px}
 .backups>:last-child{border-bottom:0}
@@ -992,8 +1022,10 @@ button.icon.help{padding:2px;color:var(--secondary-text-color)}button.icon.help 
 .bk-tog.open::after{margin-top:4px;transform:rotate(-135deg)}
 /* Backups of a device: inset list below its row; in the "Backups" dialog two-line entries */
 .bk-list{margin:0 8px 3px;border:0;border-radius:0 0 var(--radius-s) var(--radius-s);background:var(--card-background-color)}   /* joined to its open row */
-.bk-item{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,2fr) minmax(0,.8fr) minmax(0,2.4fr) minmax(0,.6fr) 190px;gap:12px;align-items:center;padding:6px 12px}
+.bk-item{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1.8fr) minmax(0,1.4fr) minmax(0,2.2fr) minmax(0,.6fr) 190px;gap:12px;align-items:center;padding:6px 12px}
 .bk-parts .tag{margin:0 0 0 6px}
+/* Gen1 firmware: a line break only between build date and version; inside a part only when it alone is too wide */
+.bk-ver>span{display:inline-block;max-width:100%;overflow-wrap:anywhere}
 .bk-warn svg{width:var(--icon-m);height:var(--icon-m);fill:var(--warning-color);vertical-align:-3px;margin-right:6px}
 .bk-why-none{color:var(--secondary-text-color);font-size:var(--fs-small)}
 .bk-dhead{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:12px}

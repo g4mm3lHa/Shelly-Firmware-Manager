@@ -1,10 +1,10 @@
 // Devices tab: status and action icons, the device table / phone tiles and the row menu.
 import {
   $, api, attachTip, box, card, cardHead, closeModal, collator, confirmDialog, devUrl, el, emptyCard, externalLink, filterControl, fmt, hideTip, icon,
-  iconButton, input, isoDay, loadLocal, matches, modal, modelGen, openDetails, reloadAfter, saveLocal, searchText, searchTool, section,
-  selected, setTip, sortControl, t, toast, toolButton, ui, valueList, webUrl,
+  iconButton, input, isoDay, loadLocal, matches, modal, modelGen, openDetails, pad, reloadAfter, saveLocal, searchText, searchTool, section,
+  selected, setTip, sortControl, t, tn, toast, toolButton, ui, valueList, webUrl,
 } from "./core.js";
-import {OFFER_SOURCES, cancelPlan, daysAgo, openDowngrade, openInstall, signalLabel} from "./install.js";
+import {OFFER_SOURCES, cancelPlan, daysAgo, dbm, openDowngrade, openInstall, signalClass, signalLabel, signalTone} from "./install.js";
 import {
   aopLabel, aopSummary, aopTone, editAccessPoint, editAop, editPassword, editSwitch, editValue, featureStrip,
   restartDevice,
@@ -192,8 +192,82 @@ function backupsSection(d) {
     [t("Stored"), b ? t("{n} of {keep}", {n: b.count - b.kept, keep: ui.state.backup_keep}) + (b.kept ? " " + t("+ {n} kept", {n: b.kept}) : "") : null]]),
   box("div", "bk-more", show));
 }
+// ---- Device health
+// Section "Device health" of the device details: values read now from the device (POST
+// api/devices/<id>/health, not stored, not logged), one tile per reported value in the order
+// Wi-Fi signal, uptime, temperature, battery; read when the dialog opens and on "Read again" only
+/** Running time as "12 days 4 h", "3 h 12 min" or "4 min". */
+function uptimeText(sec) {
+  const days = Math.floor(sec / 86400), h = Math.floor(sec % 86400 / 3600), m = Math.floor(sec % 3600 / 60);
+  if (days) return tn(days, "1 day {h} h", "{n} days {h} h", {h});
+  return h ? t("{h} h {m} min", {h, m}) : t("{m} min", {m});
+}
+/** Value of a tile: in the warning or error colour with a triangle before it when alarm is set. */
+function healthValue(text, alarm) {
+  const strong = el("strong", null, alarm ? "health-alarm" : "");
+  if (alarm) strong.append(icon("warn"));
+  strong.append(el("span", text));
+  return strong;
+}
+/** One tile: icon circle, label, value and sub-line; tone "ok", "warn", "err" or "" (neutral). */
+const healthTile = (iconName, label, value, sub, tone = "", alarm = false) => box("div", "health-tile" + (tone ? " h-" + tone : ""),
+  box("span", "health-ic", icon(iconName)), box("div", "health-txt", el("span", label, "health-label"), healthValue(value, alarm),
+    sub ? el("span", sub, "health-sub") : null));
+/** Tiles of the reported values (missing ones are left out); readAt: time of the read in ms. */
+function healthTiles(v, readAt) {
+  const tiles = [];
+  if (typeof v.rssi === "number") {
+    tiles.push(healthTile("wifi", t("Wi-Fi signal"), dbm(v.rssi), signalClass(v.rssi), signalTone(v.rssi), signalTone(v.rssi) === "warn"));
+  }
+  if (typeof v.uptime === "number") {
+    tiles.push(healthTile("clock", t("Uptime"), uptimeText(v.uptime), t("since {time}", {time: fmt(readAt / 1000 - v.uptime)})));
+  }
+  if (typeof v.temperature === "number") {
+    tiles.push(healthTile("thermometer", t("Temperature"), `${v.temperature.toFixed(1)} °C`, null, v.overtemp ? "err" : "", !!v.overtemp));
+  }
+  if (typeof v.battery === "number") tiles.push(healthTile("battery", t("Battery"), `${v.battery} %`, null));
+  return box("div", "health-tiles", ...tiles);
+}
+/** Note line of the section; warn: yellow with a triangle before it. */
+function healthNote(text, warn = false) {
+  const line = box("p", "hint health-note" + (warn ? " warnc" : ""));
+  if (warn) line.append(icon("warn"));
+  line.append(el("span", text));
+  return line;
+}
+/** Section "Device health" of the device details. No request for a battery device asleep
+ *  (a note instead) or while edit_blocker names a reason ("Not available – reason": an
+ *  installation, check, reload, restore or restart runs, or the device cannot be read; also
+ *  for a device not reachable at its last check, found by a check while the dialog is open);
+ *  a failed read shows "Not readable – reason". "Read again" uses the current state of the device. */
+function healthSection(d) {
+  const read = el("span", "", "health-read"), again = iconButton("refresh", t("Read again"), null, "health-again");
+  const body = box("div", "health-body"), head = box("div", "health-head", el("h3", t("Device health")), read, again);
+  const load = () => {
+    const dev = ui.state.devices.find(x => x.id === d.id) || d;
+    read.textContent = "";
+    if (asleep(dev)) return body.replaceChildren(healthNote(t("The device is asleep. Its values can be read only while it is awake.")));
+    // Not reachable since the dialog opened (a check meanwhile): no request, the server would refuse it
+    const reason = dev.edit_blocker ? blockerText(dev.edit_blocker, dev)
+      : dev.unreachable ? t("The device was not reachable at the last check – check it first") : "";
+    if (reason) return body.replaceChildren(healthNote(t("Not available – {reason}", {reason})));
+    again.disabled = true;
+    body.replaceChildren(box("p", "hint health-note health-wait", el("span", null, "spinner"), el("span", t("Reading …"))));
+    // POST with the CSRF token: reading contacts the Shelly
+    api(`${devUrl(dev)}/health`, {}).then(r => {
+      const at = new Date();
+      read.textContent = t("Read {time}", {time: `${pad(at.getHours())}:${pad(at.getMinutes())}:${pad(at.getSeconds())}`});
+      body.replaceChildren(healthTiles(r.health || {}, at.getTime()));
+    }, e => body.replaceChildren(healthNote(t("Not readable – {reason}", {reason: e.message}), true)))
+      .finally(() => { again.disabled = false; });
+  };
+  again.onclick = load;
+  load();
+  return box("section", "dsec health", head, body);
+}
 /** "Device details" popup: message left, status right on one line (a device that did not
- *  answer: "Not reachable", the causes and "Try again" below), then the sections Firmware,
+ *  answer: "Not reachable", the causes and "Try again" below), then the sections Device health
+ *  (not for a device not reachable at the last check), Firmware,
  *  Device (model, generation, firmware ID, NTP), History and Backups; "Details for a bug
  *  ticket" bottom left. */
 function showStatus(d) {
@@ -204,7 +278,7 @@ function showStatus(d) {
     box("div", "dstatus", el("p", unreachable ? t("Not reachable") : d.message || "", "dmsg" + (bad ? " bad" : "")),
       needsReview(d) ? certPill(d) : el("span", STATUS_LABELS[key] || d.status, "pill p-" + (key || "").replace(/[^a-z]/g, "")));
   const provided = d.has_update || d.retry;
-  modal(d.name, [head, unreachable ? unreachableBlock(d) : null,
+  modal(d.name, [head, unreachable ? unreachableBlock(d) : healthSection(d),
     section(t("Firmware"), valueList([[t("Installed"), d.version],
       [t("Available"), held(d) ? t("{version} · on hold until {until}", {version: d.hold.version, until: d.hold.until}) :
         d.offer_version && d.beta ? t("{version} (beta)", {version: d.offer_version}) : d.offer_version],
@@ -265,7 +339,9 @@ function aopButton(d, labeled) {
 // "unsupported" (device/firmware lacks it) or null/missing (not known yet or
 // the last read failed) – unknown is shown distinctly ("?"), never as "off".
 // Bluetooth may also be "auto": firmware 2.0+ has no switch, the Shelly turns it on by
-// itself (blue icon, the popup only explains it).
+// itself. "auto" has no colour of its own: the icon shows "on" while Home Assistant runs its
+// Bluetooth proxy script on the Shelly or the Shelly reported Bluetooth in use at the last
+// read (ble_active), else "off"; the tooltip names the automatic and the popup only explains it.
 const UNSUPPORTED = "unsupported", AUTO = "auto";
 const BLE_AUTO_NOTE = t("Firmware 2.0 and later has no Bluetooth switch: the Shelly turns Bluetooth on by itself when it is needed (Shelly BLU devices, BTHome, scripts) and for a few minutes after a restart for setup in the Shelly app.");
 const BLE_PROXY_NOTE = t("Home Assistant uses this Shelly as a Bluetooth proxy (its script “aioshelly_ble_integration” is running).");
@@ -287,6 +363,9 @@ const ACTION_ITEMS = [
  *  sleeping battery device shows its last known value); "" before the first read. */
 const readLine = d => !d.settings_at ? "" : "\n" + (asleep(d) ? t("Last known value · read: {time}", {time: fmt(d.settings_at)}) :
   t("Read: {time}", {time: fmt(d.settings_at)}));
+/** Bluetooth switched by the Shelly itself (AUTO) is in use: Home Assistant's proxy script runs or
+ *  the Shelly reported Bluetooth activity at the last read. */
+const bleInUse = d => d.ble_proxy === true || d.ble_active === true;
 /** State of one feature: "on" | "off" | "unknown" | "unsupported" | "auto" (Bluetooth only). */
 function featureState(d, key) {
   const v = d[key];
@@ -299,7 +378,9 @@ function featureState(d, key) {
  *  labeled = mobile, the text is shown next to the icon. */
 function actionButton(d, item, labeled) {
   const state = featureState(d, item.key), gen1Ap = item.key === "ap" && d.gen === 1;
-  let text = `${item.label}: ${state === "on" ? item.on : state === "off" ? item.off : state === "unsupported" ? t("not supported by this device") : state === "auto" ? t("automatic (no switch)") : t("unknown")}`;
+  const autoText = bleInUse(d) ? t("on (automatic)") : t("off (automatic)");
+  let text = `${item.label}: ${state === "on" ? item.on : state === "off" ? item.off
+    : state === "unsupported" ? t("not supported by this device") : state === "auto" ? autoText : t("unknown")}`;
   if (state === "unknown" && d.settings_error) text += ` – ${d.settings_error.message}`;
   if (gen1Ap) text += ` – ${GEN1_AP_NOTE}`;
   if (item.key === "debug_ws" && d.gen === 1) text += ` – ${GEN1_DEBUG_NOTE}`;
@@ -313,7 +394,8 @@ function actionButton(d, item, labeled) {
   if (!item.link && state !== "unsupported" && state !== "auto" && !gen1Ap) text += blockedLine(d);
   const url = item.link ? webUrl(d) : null;
   const node = item.link && url && state !== "unsupported" ? el("a") : el("button");
-  node.className = `act s-${state}${item.alert ? " alert" : ""}${unstored || (item.warn && state === "on") ? " c-warn" : ""}`;
+  const shown = state === "auto" ? (bleInUse(d) ? "on" : "off") : state;
+  node.className = `act s-${shown}${item.alert ? " alert" : ""}${unstored || (item.warn && state === "on") ? " c-warn" : ""}`;
   node.setAttribute("aria-label", text); attachTip(node, () => text);
   node.append(icon(item.icon)); if (labeled) node.append(el("span", item.label));
   if (node.tagName === "A") {   // opens the device web UI (root, no route probing)
@@ -557,7 +639,10 @@ const COLUMNS = {
     setTip(b, label + blockedLine(d)); b.setAttribute("aria-label", label); b.disabled = !editable(d); b.onclick = () => editValue(d, "ntp");
     return [b];
   }},
-  menu: {label: "", fixed: true, cell: d => [iconButton("dots", t("Actions for {name}", {name: d.name}), e => openRowMenu(d, e.currentTarget))]},
+  menu: {label: "", fixed: true, cell: d => {
+    const b = iconButton("dots", t("Actions for {name}", {name: d.name}), e => openRowMenu(d, e.currentTarget));
+    b.dataset.device = d.id; return [b];   // an open row menu finds its button again after a new drawing
+  }},
   // Mobile card only (hidden on wide screens by CSS, not offered in the column chooser)
   details: {label: "", fixed: true, cell: d => [detailsCell(d)]},
 };
@@ -789,6 +874,7 @@ export function renderDevices() {
     scroll.scrollLeft = left;
     if (scroll.scrollLeft) scroll.dataset.restored = "1";   // its scroll event leaves an open row menu open
   }
+  refreshRowMenu();
 }
 // ---- CSV export
 // Toolbar icon (wide screens, before "Columns"): saves the list as shown – search, filter
@@ -878,6 +964,7 @@ searchTool($("dev-search"));
 // ---------------------------------------------------------------- Row menu ⋮
 const rowmenu = $("rowmenu");
 let menuOwner = null;   // label of the ⋮ button the open menu belongs to
+let menuDevice = null;   // ID of the device the open menu belongs to
 /** What the row menu entries of a device depend on: the state, whether its settings can be
  *  changed (edit_blocker) and the reason of menu_blocker (the full check or work on this
  *  device itself; "" while nothing blocks). */
@@ -932,10 +1019,12 @@ const MENU_ACTIONS = [
 const menuAction = key => MENU_ACTIONS.find(a => a.key === key);
 /** Open the action menu of a device next to its ⋮ button. Choosing an entry and the
  *  Escape key return the keyboard focus to that button. The permanent entries come from
- *  MENU_ACTIONS (same availability as their action icons). */
-function openRowMenu(d, anchor) {
+ *  MENU_ACTIONS (same availability as their action icons). refresh: the open menu is
+ *  drawn again with the current state of the device (see refreshRowMenu); the keyboard
+ *  focus stays on the entry it was on. */
+function openRowMenu(d, anchor, refresh = false) {
   const c = menuContext(d), can = c.can, items = [];
-  menuOwner = anchor.getAttribute("aria-label");
+  menuOwner = anchor.getAttribute("aria-label"); menuDevice = d.id;
   const add = (text, fn, enabled = can, cls = "") => {
     const b = el("button", text, cls); b.role = "menuitem"; b.disabled = !enabled;
     b.onclick = () => { closeRowMenu(true); fn(); }; items.push(b);
@@ -987,11 +1076,37 @@ function openRowMenu(d, anchor) {
   // Group 5: restart
   items.push(el("hr"));
   add(t("Restart"), () => restartDevice(d), can, "red");
-  rowmenu.replaceChildren(...items); rowmenu.hidden = false;
   const r = anchor.getBoundingClientRect();
+  if (refresh) {
+    // Drawn again only when an entry changed (a click in progress is not lost), placed again at its
+    // ⋮ button in any case (a new sort order may move the row); the keyboard
+    // focus stays on the entry with the same text, else on the first available one
+    const look = nodes => nodes.map(n => `${n.tagName}|${n.textContent}|${n.disabled ? 1 : 0}`).join("\n");
+    if (r.bottom < 0 || r.top > innerHeight) { closeRowMenu(); return; }   // its row left the window
+    if (look(items) !== look([...rowmenu.children])) {
+      const focused = rowmenu.contains(document.activeElement) ? document.activeElement.textContent : null;
+      rowmenu.replaceChildren(...items);
+      if (focused !== null) {
+        const live = [...rowmenu.querySelectorAll("a,button:not(:disabled)")];
+        (live.find(n => n.textContent === focused) || live[0])?.focus({preventScroll: true});
+      }
+    }
+  } else {
+    rowmenu.replaceChildren(...items);
+  }
+  rowmenu.hidden = false;
   rowmenu.style.top = Math.min(r.bottom + 4, innerHeight - rowmenu.offsetHeight - 8) + "px";
   rowmenu.style.left = Math.max(8, r.right - rowmenu.offsetWidth) + "px";
-  const first = rowmenu.querySelector("a,button:not(:disabled)"); if (first) first.focus();
+  if (!refresh) rowmenu.querySelector("a,button:not(:disabled)")?.focus();
+}
+/** An open row menu follows the state after each new drawing of the list: its entries are
+ *  enabled or greyed out as the device allows now (e.g. once a running action has ended).
+ *  It closes when its device or its ⋮ button is no longer in the list. */
+function refreshRowMenu() {
+  if (rowmenu.hidden) return;
+  const d = (ui.state?.devices || []).find(x => x.id === menuDevice);
+  const anchor = d && [...document.querySelectorAll("#dev-cards td.c-menu button")].find(b => b.dataset.device === d.id);
+  if (anchor) openRowMenu(d, anchor, true); else closeRowMenu();
 }
 /** Check only this device (no installation); the server refuses a second check (409). */
 function checkDevice(d) {

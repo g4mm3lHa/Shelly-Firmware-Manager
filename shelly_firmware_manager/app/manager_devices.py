@@ -21,6 +21,7 @@ from manager_core import (
     BLOCKER_TEXTS,
     CERT_TRUSTING,
     CERTIFICATE_ERRORS,
+    STATUS_ASLEEP,
     STATUS_AVAILABLE,
     STATUS_CURRENT,
     STATUS_INSTALLING,
@@ -68,10 +69,15 @@ GEN1_TOO_LONG = "Gen1 devices accept 1–50 characters – choose a shorter pass
 PASSWORD_REJECTED = "The Shelly rejected the password"  # noqa: S105
 GEN1_LOGIN_REJECTED = "The Shelly rejected the user name or password"
 
+# Refusals of the device health read before any request: a battery device asleep at the last
+# check, and a device that was not reachable at the last check
+HEALTH_ASLEEP = "The battery device is asleep – wake it up and check it first"
+HEALTH_UNREACHABLE = "The device was not reachable at the last check – check it first"
+
 # Settings returned after a change (the device dialogs show what the device stored)
 SETTINGS_ANSWER = (
-    "shelly_name", "ntp", "eco", "ap", "ap_config", "ble", "ble_proxy", "cloud", "cloud_connected", "debug_ws",
-    "outputs",
+    "shelly_name", "ntp", "eco", "ap", "ap_config", "ble", "ble_proxy", "ble_active", "cloud", "cloud_connected",
+    "debug_ws", "outputs",
 )
 
 
@@ -500,6 +506,26 @@ class DeviceSettings(Transfers):
         except (TimeoutError, aiohttp.ClientError, KeyError, ValueError, OSError) as err:
             raise ShellyError(f"Device not reachable: {error_text(err, 200) or type(err).__name__}") from None
         return {"rssi": rssi}
+
+    async def device_health(self, device_id: str) -> dict[str, dict[str, Any]]:
+        """Health of the device, read now in one request (status dialog; same restrictions as
+        reading the settings; not stored, not logged): {"health": {...}} with only the values
+        the device reports (shelly.device_health: rssi, uptime, temperature, overtemp,
+        battery). A battery device asleep at the last check (status STATUS_ASLEEP) and a
+        device that was not reachable at the last check (unreachable) are refused before any
+        request (HEALTH_ASLEEP, HEALTH_UNREACHABLE). Another Shelly at the address of the
+        device is refused first (_known_device)."""
+        dev = self._settings_device(device_id)
+        if dev.get("status") == STATUS_ASLEEP:
+            raise ShellyError(HEALTH_ASLEEP)
+        if dev.get("unreachable") is True:
+            raise ShellyError(HEALTH_UNREACHABLE)
+        try:
+            await self._known_device(device_id, dev)
+            health = await shelly.device_health(self.session, dev["gen"], dev["origin"], self._auth(device_id, dev))
+        except (TimeoutError, aiohttp.ClientError, KeyError, ValueError, OSError) as err:
+            raise ShellyError(f"Device not reachable: {error_text(err, 200) or type(err).__name__}") from None
+        return {"health": health}
 
     async def restart_device(self, device_id: str, identified: bool = False) -> None:
         """Restart the Shelly (same restrictions as changing settings). Not logged. Another

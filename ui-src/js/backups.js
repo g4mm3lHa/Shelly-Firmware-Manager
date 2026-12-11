@@ -47,6 +47,15 @@ function reasonTag(b) {
 }
 /** Cell of a row; on phones a labelled line of the tile (data-label). */
 const bkCell = (label, cls, ...nodes) => cell("bk-c " + cls, label, ...nodes);
+/** Firmware of a backup. A Gen1 string ("20230913-114008/v1.14.0-gcb84623") is two parts that
+ *  break right after its "/" (build date, then version) and shows the whole string as its tooltip. */
+function fwText(fw) {
+  const cut = fw ? fw.indexOf("/") + 1 : 0;
+  if (!cut) return el("span", fw || "–", "nowrap");
+  const node = box("span", "bk-ver", el("span", fw.slice(0, cut)), el("span", fw.slice(cut)));
+  setTip(node, fw);
+  return node;
+}
 /** Head of a dialog about one device: name and model left, an optional pill right. */
 const deviceHead = (d, pill) => box("div", "bk-dhead", box("div", null, el("div", d.name, "name"), el("div", modelGen(d), "sub")),
   pill ? el("span", pill, "pill") : null);
@@ -102,7 +111,7 @@ function backupRow(d, b, back) {
   const row = box("div", "bk-item",
     bkCell("", "bk-date", el("span", when, "nowrap"), b.kept ? box("span", "bk-pin", icon("pin"), el("span", t("Kept"))) : null),
     bkCell(t("Reason"), "bk-reason", reasonTag(b)),
-    bkCell(t("Firmware"), "bk-fw", el("span", b.fw || "–", "nowrap")),
+    bkCell(t("Firmware"), "bk-fw", fwText(b.fw)),
     bkCell(t("Contents"), "bk-parts", el("span", contentsText(b)), b.parts && b.parts.partial ? el("span", t("Actions not readable"), "tag warn") : null),
     bkCell(t("Size"), "bk-size", el("span", fmtSize(b.size), "nowrap")),
     bkCell("", "bk-btns", restore,
@@ -155,7 +164,7 @@ function deviceRow(d, keep) {
     bkCell("", "bk-chev", toggle),
     bkCell("", "bk-name", box("div", "name", d.name, d.removed ? el("span", t("Removed"), "tag warn") : null), el("div", sub, "sub")),
     bkCell(t("Latest backup"), "bk-last", el("span", fmt(last.at), "nowrap"), reasonTag(last)),
-    bkCell(t("Firmware"), "bk-fw", el("span", last.fw || "–", "nowrap")),
+    bkCell(t("Firmware"), "bk-fw", fwText(last.fw)),
     bkCell(t("Stored"), "bk-count", el("span", storedText(list, keep))),
     bkCell(t("Size"), "bk-size", el("span", fmtSize(total), "nowrap")),
     bkCell("", "bk-btns", now));

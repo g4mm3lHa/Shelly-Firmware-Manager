@@ -26,7 +26,7 @@ from shelly import plain
 from tls import CertificatePins
 from web_ui import build_ui_app
 
-VERSION = "3.15.1"  # must match config.yaml
+VERSION = "3.15.2"  # must match config.yaml
 
 OPTIONS_FILE = Path("/data/options.json")
 UI_PORT = 8099  # Ingress (internal)

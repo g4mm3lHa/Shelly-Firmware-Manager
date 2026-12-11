@@ -33,7 +33,9 @@ Suites, in this order (the last three change the demo state in their last case):
                       "Test now" of the line "Download server" preselects the one device
                       (_test_now_device); Gen2+ build suffix cut in the Firmware column of
                       table and tile, tooltip with the full strings, pre-release kept, Gen1
-                      unchanged (_short_versions).
+                      unchanged (_short_versions); section "Device health" of the device
+                      details (_device_health: tiles, weak signal, overtemperature, asleep,
+                      not readable, not available, reading).
                       Demo "features" on 8805 (and "idle" 8801, "missing" 8804).
 - store_transfer      Settings block "Firmware store" and card "Device Passwords",
                       export (password once, download), import (check, counts,

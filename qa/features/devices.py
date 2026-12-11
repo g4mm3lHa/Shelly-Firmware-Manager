@@ -818,7 +818,7 @@ def _layout(c):
       right: r(p).left >= r(m).right, title: document.getElementById('dlg-title').textContent,
       sections: [...document.querySelectorAll('#dlg .dsec h3')].map(h => h.textContent)}; }""")
     check(f"{case}: status dialog – message left, status right, sections", pos["right"] and pos["title"] == "Fridge"
-          and pos["sections"] == ["Firmware", "Device", "History", "Backups"], str(pos))
+          and pos["sections"] == ["Device health", "Firmware", "Device", "History", "Backups"], str(pos))
     page.screenshot(path=out / f"{case}-status-failed.png")
     f.locator("#dlg-x").click()
     tip_after_tap = None
@@ -1228,3 +1228,103 @@ def _certificates(c):
           and "Certificate\n" not in notes["Kitchen light"][2], notes["Kitchen light"][1])
     page.unroute("**/api/state")
     refresh_state(page, f)
+
+
+HEALTH_JS = """() => { const s = document.querySelector('#dlg .health'); if (!s) return null;
+  const tiles = [...s.querySelectorAll('.health-tile')], r = t => t.getBoundingClientRect();
+  return {first: s.previousElementSibling?.classList.contains('dstatus') && s.nextElementSibling?.querySelector('h3')?.textContent === 'Firmware',
+    title: s.querySelector('h3').textContent, read: s.querySelector('.health-read').textContent,
+    again: s.querySelector('.health-again')?.getAttribute('aria-label') || '', note: s.querySelector('.health-note')?.textContent || '',
+    noteWarn: !!s.querySelector('.health-note.warnc > svg'), height: Math.round(r(s.querySelector('.health-body')).height),
+    tiles: tiles.map(t => ({label: t.querySelector('.health-label').textContent, value: t.querySelector('strong').textContent,
+      sub: t.querySelector('.health-sub')?.textContent || '', tone: t.className.replace('health-tile', '').trim(),
+      alarm: !!t.querySelector('strong.health-alarm > svg'), top: Math.round(r(t).top), left: Math.round(r(t).left),
+      width: Math.round(r(t).width)}))}; }"""
+
+
+def _device_health(c):
+    """Section "Device health" of the device details (demo values of qa/demo.py HEALTH): first
+    section before Firmware, read time and "Read again"; tiles of a normal device (one row on
+    the desktop, two columns with a full-width last tile on phones), a weak signal, a reported
+    overtemperature, a battery device asleep (no request), a device that does not answer
+    ("Not readable", yellow), a running check (state faked: "Not available", no request), the
+    reading state of a slow device; not in the phone tile."""
+    case, f, page, width = c.case, c.f, c.page, c.width
+    asked = []
+    page.on("request", lambda r: asked.append(r.url) if r.url.endswith("/health") else None)
+
+    def details(name, ready="#dlg .health-tiles, #dlg .health-note:not(.health-wait)"):
+        menu_items(f, name)
+        f.locator("#rowmenu button", has_text="Device details").click()
+        f.locator("#dlg .dstatus").wait_for()
+        if ready:
+            f.locator(ready).first.wait_for()
+        return f.evaluate(HEALTH_JS)
+
+    def close():
+        f.locator("#dlg-btns button", has_text="Close").click()
+
+    h = details("Kitchen light")
+    tiles = h["tiles"]
+    check(f"{case}: health – first section before Firmware, read time and Read again",
+          h["first"] and h["title"] == "Device health" and re.fullmatch(r"Read \d\d:\d\d:\d\d", h["read"]) and h["again"] == "Read again", str(h)[:300])
+    check(f"{case}: health – normal device tiles", [(t["label"], t["value"], t["tone"]) for t in tiles]
+          == [("Wi-Fi signal", "−58 dBm", "h-ok"), ("Uptime", "12 days 4 h", ""), ("Temperature", "47.2 °C", "")]
+          and tiles[0]["sub"] == "good" and re.fullmatch(r"since \d{4}-\d\d-\d\d \d\d:\d\d", tiles[1]["sub"])
+          and not any(t["alarm"] for t in tiles), str(tiles))
+    if width > 700:
+        check(f"{case}: health – one row of equal width", len({t["top"] for t in tiles}) == 1
+              and max(t["width"] for t in tiles) - min(t["width"] for t in tiles) <= 1, str(tiles))
+    else:
+        check(f"{case}: health – two columns, the single last tile spans both", tiles[0]["top"] == tiles[1]["top"] < tiles[2]["top"]
+              and tiles[2]["left"] == tiles[0]["left"] and tiles[2]["width"] > tiles[0]["width"] * 1.8, str(tiles))
+    page.screenshot(path=c.out / f"{case}-health.png")
+    before = len(asked)
+    f.locator("#dlg .health-again").click()
+    f.locator("#dlg .health-tiles").wait_for()
+    check(f"{case}: health – Read again reads once more", len(asked) == before + 1, str(asked[-3:]))
+    close()
+    tiles = details("Heat pump")["tiles"]
+    check(f"{case}: health – weak signal: yellow tile, triangle, sub weak", tiles[0]["value"] == "−84 dBm" and tiles[0]["tone"] == "h-warn"
+          and tiles[0]["alarm"] and tiles[0]["sub"] == "weak", str(tiles[:1]))
+    close()
+    tiles = details("Sauna")["tiles"]
+    hot = [t for t in tiles if t["label"] == "Temperature"]
+    check(f"{case}: health – overtemperature: red tile, triangle, no text after it", hot and hot[0]["tone"] == "h-err" and hot[0]["alarm"]
+          and hot[0]["value"] == "96.8 °C" and hot[0]["sub"] == "", str(hot))
+    if c.index == 0:
+        page.screenshot(path=c.out / f"{case}-health-overtemp.png")
+    close()
+    before = len(asked)
+    h = details("Doorbell")
+    check(f"{case}: health – asleep: note, Read again stays, no request", h["note"] == "The device is asleep. Its values can be read only while it is awake."
+          and h["again"] == "Read again" and not h["tiles"] and len(asked) == before, str(h)[:300])
+    close()
+    h = details("Office desk", "#dlg .health-note.warnc")
+    check(f"{case}: health – not readable: yellow line with triangle", h["note"] == "Not readable – Device not reachable: timeout"
+          and h["noteWarn"] and h["read"] == "", str(h)[:300])
+    close()
+    h = details("Hall", "#dlg .health-wait")
+    check(f"{case}: health – reading: spinner, one tile row reserved", h["note"] == "Reading …" and h["height"] >= 60, str(h)[:200])
+    close()
+
+    def state(route):
+        headers = {k: v for k, v in route.request.headers.items() if k.lower() != "if-none-match"}
+        s = route.fetch(headers=headers).json()
+        for dev in s["devices"]:
+            if dev["name"] == "Terrace":
+                dev["edit_blocker"] = "checking"
+        route.fulfill(json=s)
+
+    page.route("**/api/state", state)
+    refresh_state(page, f)
+    before = len(asked)
+    h = details("Terrace")
+    check(f"{case}: health – during a check: Not available, no request", h["note"] == "Not available – Device is being checked"
+          and len(asked) == before, str(h)[:200])
+    with page.expect_response("**/api/state"):   # closing reloads the state: answered before the route goes
+        close()
+    page.unroute("**/api/state")
+    refresh_state(page, f)
+    if width <= 700:
+        check(f"{case}: health – not in the phone tile", f.locator("#dev-cards .health").count() == 0)

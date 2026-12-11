@@ -323,6 +323,8 @@ def _sent_texts() -> list[str]:
               and node.func.id == "ValueError" for text in _texts_of(node.args[0])]
     # The refusals while other work runs (block_text names a running schedule)
     texts += [*manager_core.BLOCKER_TEXTS.values(), manager_devices.GEN1_TOO_LONG]
+    # Refusals of the device health read before any request (status dialog)
+    texts += [manager_devices.HEALTH_ASLEEP, manager_devices.HEALTH_UNREACHABLE]
     # Refusal of an invalid Gen1 user name (password dialogs)
     texts.append(credentials.USERNAME_INVALID)
     texts.append(manager_core.ManagerCore.block_text(SimpleNamespace(schedule_running="X"), manager_core.BLOCK_SCHEDULE))

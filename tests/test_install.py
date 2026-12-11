@@ -1792,10 +1792,12 @@ RESTART_DEV = {"name": "Kitchen", "gen": 2, "origin": "http://192.168.1.10", "ma
                "version": "1.4.0", "pending_version": "1.5.0", "pending_build": "b-old"}
 
 
-def restart_fakes(monkeypatch, answers):
+def restart_fakes(monkeypatch, answers, uptimes=(10**6,)):
     """Fake device for "Restart the device first": answers[i] is the i-th /shelly
-    answer (an exception is raised, a dict returned; the last one repeats). Returns
-    the list of calls ("restart", "info", "trigger") in order."""
+    answer (an exception is raised, a dict returned; the last one repeats); uptimes[i]
+    the i-th running time of shelly.link_status (same rules; default: running long
+    before the restart). Returns the list of calls ("restart", "info", "uptime",
+    "trigger") in order."""
     monkeypatch.setattr(manager_installs, "RESTART_SETTLE_S", 0)
     monkeypatch.setattr(manager_installs, "RESTART_POLL_S", 0)
     monkeypatch.setattr(manager_installs, "RESTART_DOWN_POLL_S", 0)
@@ -1814,6 +1816,14 @@ def restart_fakes(monkeypatch, answers):
     async def trigger(*_args):
         calls.append("trigger")
 
+    async def link_status(*_args):
+        answer = uptimes[min(calls.count("uptime"), len(uptimes) - 1)]
+        calls.append("uptime")
+        if isinstance(answer, BaseException):
+            raise answer
+        return {"uptime": answer, "rssi": None}
+
+    monkeypatch.setattr(shelly, "link_status", link_status)
     monkeypatch.setattr(shelly_cloud, "file_sha256", lambda *_a: "s")
     monkeypatch.setattr(shelly, "restart", restart)
     monkeypatch.setattr(shelly, "device_info", info)
@@ -1837,8 +1847,9 @@ async def test_restart_first_waits_for_a_slow_shutdown(mgr, monkeypatch):
     monkeypatch.setattr(mgr, "_await_target_version", lambda *_a: asyncio.sleep(0, (True, None)))
     monkeypatch.setattr(mgr, "_update_over_websocket", lambda *_a: asyncio.sleep(0, None))
     await mgr._install(A, dict(RESTART_DEV), "s", restart_first=True)
-    # check, restart, two answers while going down, no answer, back, check again, update
-    assert calls == ["info", "restart", "info", "info", "info", "info", "info", "trigger"]
+    # check, restart, two answers while going down (each with a running time from before the
+    # restart), no answer, back, check again, Wi-Fi signal before the command, update
+    assert calls == ["info", "restart", "info", "uptime", "info", "uptime", "info", "info", "info", "uptime", "trigger"]
 
 
 async def test_restart_first_without_answer_installs_nothing(mgr, monkeypatch):
@@ -1870,6 +1881,27 @@ async def test_restart_from_the_row_shows_restarting(mgr, monkeypatch):
     dev = mgr.devices[A]
     assert A not in mgr.restarting and dev["status"] == "error" and dev["unreachable"] is True
     assert "after the restart" in dev["message"]
+
+
+async def test_restart_without_a_pause_ends_at_the_running_time(mgr, monkeypatch):
+    """A Shelly that restarts between two queries (no pause seen) is back as soon as its
+    running time is shorter than the time since the command – not only after
+    RESTART_DOWN_S. A refused sign-in at that read ends the reads of the running time
+    (no further signed request); the wait then ends after RESTART_DOWN_S as before."""
+    me = {"version": "1.4.0"}
+    monkeypatch.setattr(manager_installs, "RESTART_DOWN_S", 60)
+    monkeypatch.setattr(manager_installs, "RESTART_UPTIME_MARGIN_S", -1)  # the test runs within a second
+    calls = restart_fakes(monkeypatch, [me], uptimes=[10**6, 0])
+    mgr.devices[A] = dict(RESTART_DEV, status="ready", message="Provided, not installed")
+    await mgr.restart_watched(A)
+    await asyncio.wait_for(mgr.watch_restart(A), 5)
+    assert calls == ["info", "restart", "info", "uptime", "info", "uptime"] and A not in mgr.restarting
+    assert mgr.devices[A]["status"] == "ready"
+    monkeypatch.setattr(manager_installs, "RESTART_DOWN_S", 0.05)
+    calls = restart_fakes(monkeypatch, [me], uptimes=[shelly.AuthError("refused")])
+    await mgr.restart_watched(A)
+    await asyncio.wait_for(mgr.watch_restart(A), 5)
+    assert calls.count("uptime") == 1 and A not in mgr.restarting
 
 
 async def test_failed_restart_command_leaves_no_restart(mgr, monkeypatch):

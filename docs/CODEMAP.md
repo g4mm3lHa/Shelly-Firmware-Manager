@@ -30,7 +30,7 @@ both servers in parallel (cancels checks/installations, saves the state), exit 0
 - `manager_core.py` (1): state, persistence, options, check slots → `test_check.py`, `test_options.py`, `test_state.py`, `test_ha_api.py`
 - `manager_store.py` (2): firmware store, downgrade → `test_firmware_store.py`
 - `manager_transfer.py` (3): upload, store export/import (firmware), backup export/import, transfers in parts → `test_firmware_store.py`, `test_store_transfer.py`, `test_backups.py`
-- `manager_devices.py` (4): device settings, passwords → `test_device_settings.py`
+- `manager_devices.py` (4): device settings, passwords, device health → `test_device_settings.py`, `test_health.py`
 - `manager_backups.py` (5): backups of device settings and device backups (native): store, keys, restore, download, import; default configurations → `test_backups.py`, `test_native_backups.py`, `test_default_config.py`
 - `manager_checks.py` (6): full and single checks, offers, device certificates (trust, Back to HTTP) → `test_check.py`, `test_offers.py`, `test_https_off.py`
 - `manager_installs.py` (7): installation, OTA, verification → `test_install.py`

@@ -1137,6 +1137,96 @@ def _rssi(status: object) -> int | None:
     return int(rssi)
 
 
+# Gen2+ components whose status carries the device's own temperature (temperature.tC) and
+# reports "overtemp" in errors: outputs of switches, covers and lights. Sensor components
+# (temperature:n of an add-on or a sensor device) measure the surroundings and are left out
+INTERNAL_TEMPERATURE_COMPONENTS = ("switch", "cover", "light", "rgb", "rgbw", "cct", "rgbcct")
+TEMPERATURE_RANGE_C = (-40.0, 150.0)  # a plausible device temperature in °C (else the value is left out)
+
+
+def _number(value: object, low: float, high: float) -> float | None:
+    """value if it is a finite number from low to high (a bool, a text, NaN or infinity
+    is refused), else None."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not low <= value <= high:
+        return None
+    return float(value)
+
+
+def _gen2_health(status: dict[str, Any]) -> dict[str, Any]:
+    """Temperature, overtemperature and battery from a Gen2+ Shelly.GetStatus (see device_health)."""
+    health: dict[str, Any] = {}
+    temperatures: list[float] = []
+    for key, component in status.items():
+        if not isinstance(component, dict):
+            continue
+        kind = key.partition(":")[0]
+        if kind in INTERNAL_TEMPERATURE_COMPONENTS:
+            temperature = component.get("temperature")
+            value = _number(temperature.get("tC"), *TEMPERATURE_RANGE_C) if isinstance(temperature, dict) else None
+            if value is not None:
+                temperatures.append(value)
+            errors = component.get("errors")
+            if isinstance(errors, list) and "overtemp" in errors:
+                health["overtemp"] = True
+        elif kind == "devicepower" and "battery" not in health:
+            battery = component.get("battery")
+            percent = _number(battery.get("percent"), 0, 100) if isinstance(battery, dict) else None
+            if percent is not None:
+                health["battery"] = int(percent)
+    if temperatures:
+        health["temperature"] = round(max(temperatures), 1)
+    return health
+
+
+def _gen1_health(status: dict[str, Any]) -> dict[str, Any]:
+    """Temperature, overtemperature and battery from a Gen1 /status (see device_health)."""
+    health: dict[str, Any] = {}
+    temperature = _number(status.get("temperature"), *TEMPERATURE_RANGE_C)
+    if temperature is not None:
+        health["temperature"] = round(temperature, 1)
+    if status.get("overtemperature") is True:
+        health["overtemp"] = True
+    battery = status.get("bat")
+    percent = _number(battery.get("value"), 0, 100) if isinstance(battery, dict) else None
+    if percent is not None:
+        health["battery"] = int(percent)
+    return health
+
+
+async def device_health(
+    session: aiohttp.ClientSession, gen: int, origin: str, auth: DeviceAuth | None = None
+) -> dict[str, Any]:
+    """Health of the device, read now in one request (Gen2+ Shelly.GetStatus, Gen1 /status).
+
+    Returns only the values the device reports in a plausible range:
+    "rssi" (int dBm, only while connected over Wi-Fi: a device on the cable has none),
+    "uptime" (int seconds since the device started), "temperature" (float °C, one decimal:
+    the device's own temperature, the highest of its channels), "overtemp" (True, only
+    when the device reports an overtemperature) and "battery" (int percent).
+    Gen2+: sys.uptime, wifi.rssi, temperature.tC and errors "overtemp" of the components
+    in INTERNAL_TEMPERATURE_COMPONENTS, devicepower battery.percent. Gen1: uptime,
+    wifi_sta.rssi, temperature and overtemperature (the device's own; tmp of a sensor
+    device measures the surroundings and is left out), bat.value. Errors are raised as
+    usual; the answer is neither kept nor logged."""
+    if gen >= 2:
+        status = await _rpc(session, origin, "Shelly.GetStatus", auth=auth)
+        sys_status = status.get("sys")
+        uptime = sys_status.get("uptime") if isinstance(sys_status, dict) else None
+        wifi = status.get("wifi")
+        health = _gen2_health(status)
+    else:
+        status = await _device_json(session, origin, "/status", auth)
+        uptime, wifi = status.get("uptime"), status.get("wifi_sta")
+        health = _gen1_health(status)
+    seconds = _number(uptime, 0, 2**40 - 1)
+    if seconds is not None:
+        health["uptime"] = int(seconds)
+    rssi = _rssi(wifi)
+    if rssi is not None:
+        health["rssi"] = rssi
+    return health
+
+
 async def link_status(
     session: aiohttp.ClientSession, gen: int, origin: str, auth: DeviceAuth | None = None
 ) -> dict[str, int | None]:
@@ -1224,31 +1314,48 @@ async def _battery_status(session: aiohttp.ClientSession, origin: str, auth: Dev
     return {"battery": _positive(status.get("wakeup_period"))}
 
 
+# Flags of the Gen2+ Bluetooth status (BLE.GetStatus "flags", firmware 2.0.0 and later)
+# that mean Bluetooth is in use now; the list is absent while Bluetooth is idle
+BLE_ACTIVE_FLAGS = frozenset({"scanning", "advertising", "connected"})
+
+
+def _ble_active(ble: object) -> bool | None:
+    """Whether Bluetooth of a Gen2+ device is in use now, from its "ble" status: True if
+    its "flags" list holds one of BLE_ACTIVE_FLAGS, False if the status has no such flag
+    (idle), None if the answer has no "ble" status object."""
+    if not isinstance(ble, dict):
+        return None
+    flags = ble.get("flags")
+    return isinstance(flags, list) and any(flag in BLE_ACTIVE_FLAGS for flag in flags if isinstance(flag, str))
+
+
 async def _sys_and_cloud(
     session: aiohttp.ClientSession, origin: str, auth: DeviceAuth | None
-) -> tuple[dict[str, bool], bool | None]:
-    """Gen2+ battery flag and cloud connection from one Shelly.GetStatus, whose result
-    holds the status of every component under its key ("sys", "cloud"); used by an
-    extended read while the cloud is on and the sys config reports no wakeup_period.
+) -> tuple[dict[str, bool], bool | None, bool | None]:
+    """Gen2+ battery flag, cloud connection and Bluetooth activity from one
+    Shelly.GetStatus, whose result holds the status of every component under its key
+    ("sys", "cloud", "ble"); used by a read that wants two of them, or the Bluetooth
+    activity of a Shelly that switches Bluetooth itself (AUTO).
 
-    Returns ({"battery": bool}, connected): battery from sys.wakeup_period as in
-    _battery_status, connected from cloud.connected as in _cloud_connected. battery is
-    left out (stored value kept) when the request fails in any way, unsupported
-    included, or the answer has no "sys" object; connected is None when it fails or
-    reports no boolean; a sign-in block (AuthBlockedError) is raised. Only these two
-    values are taken: the rest of the answer (for example sys.available_updates, Wi-Fi
+    Returns ({"battery": bool}, connected, ble_active): battery from sys.wakeup_period
+    as in _battery_status, connected from cloud.connected as in _cloud_connected,
+    ble_active as in _ble_active. battery is left out (stored value kept) when the
+    request fails in any way, unsupported included, or the answer has no "sys" object;
+    connected and ble_active are None when it fails or reports no value of that kind; a
+    sign-in block (AuthBlockedError) is raised. Only these values are taken: the rest of
+    the answer (for example sys.available_updates, Wi-Fi addresses, Bluetooth
     addresses, other component states) is neither kept nor logged."""
     try:
         status = await _rpc(session, origin, "Shelly.GetStatus", auth=auth)
     except AuthBlockedError:  # a blocked device gets no further request in this read
         raise
     except (TimeoutError, ShellyError, aiohttp.ClientError):
-        return {}, None
+        return {}, None, None
     sys_status = status.get("sys")
     battery = {"battery": _positive(sys_status.get("wakeup_period"))} if isinstance(sys_status, dict) else {}
     cloud = status.get("cloud")
     connected = cloud.get("connected") if isinstance(cloud, dict) else None
-    return battery, connected if isinstance(connected, bool) else None
+    return battery, connected if isinstance(connected, bool) else None, _ble_active(status.get("ble"))
 
 
 async def _list_active(
@@ -1291,6 +1398,9 @@ async def read_settings(
     status is read too, both come from one Shelly.GetStatus; None if unknown or off).
     ble_proxy: Gen2+ with Bluetooth on or AUTO – whether Home Assistant's Bluetooth
     proxy script runs (one more request, Script.List; None if unknown).
+    ble_active: Gen2+ with Bluetooth AUTO – whether Bluetooth was in use at the read
+    (status flags, see _ble_active); read with Shelly.GetStatus when extended or while
+    the cloud is on, else left out (stored value kept); None when Bluetooth is not AUTO.
 
     battery is True for a battery device that sleeps between wake-ups (Gen2+
     wakeup_period > 0 in the sys status – read only when extended, with Sys.GetStatus
@@ -1323,10 +1433,20 @@ async def read_settings(
         extra["cloud"] = _flag((config.get("cloud") or {}).get("enable"))
         # The sys status is read only when extended and the sys config gives no wakeup_period.
         sys_wanted = extended and not _positive(system.get("wakeup_period"))
-        if extra["cloud"] is True and sys_wanted:
-            # Both values wanted: one Shelly.GetStatus instead of Cloud.GetStatus and Sys.GetStatus;
-            # after a failure no second request (battery then stays as stored).
-            battery, extra["cloud_connected"] = await _sys_and_cloud(session, origin, auth)
+        # Bluetooth switched by the Shelly itself: whether it is in use now comes from the
+        # status of all components, read only together with the sys or the cloud status
+        ble_auto = extra["ble"] == AUTO and (sys_wanted or extra["cloud"] is True)
+        if extra["ble"] != AUTO:
+            extra["ble_active"] = None
+        if (extra["cloud"] is True and sys_wanted) or ble_auto:
+            # One Shelly.GetStatus instead of Cloud.GetStatus and Sys.GetStatus; after a
+            # failure no second request (battery and Bluetooth activity then stay as stored).
+            battery, connected, active = await _sys_and_cloud(session, origin, auth)
+            extra["cloud_connected"] = connected if extra["cloud"] is True else None
+            if not sys_wanted:
+                battery = {}
+            if ble_auto and active is not None:
+                extra["ble_active"] = active
             sys_wanted = False
         else:
             battery = {}

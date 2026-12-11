@@ -18,6 +18,10 @@ as the UI change). Read when you change the Backups tab, a backup dialog or the 
 - **Reasons:** tags Manual, Before update / Before downgrade (with "a → b"), Schedule (with
   its name), Before restore; "Imported" as a second tag. Gen 1 without readable actions:
   yellow tag "Actions not readable".
+- **Firmware column:** a Gen1 string ("20230913-114008/v1.14.0-gcb84623") wraps right after
+  its "/" (build date, then version; a part breaks inside only when it alone is too wide) in
+  device rows, backup rows and the device's "Backups" dialog; its tooltip shows the full
+  string. The firmware column is wide enough for two lines at 1024 px; phones unchanged.
 - **Kept (F8):** pin icon button per backup: grey = "Keep – never remove this backup
   automatically", primary colour = kept (pin + "Kept" after the date); a kept backup is
   never removed automatically and does not count ("n of N + k kept"). The pin replaced

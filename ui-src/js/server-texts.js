@@ -214,6 +214,9 @@ const SERVER_TEXTS = [
   "The Shelly was checked meanwhile – nothing was changed, look at its status again",
   "Unknown device",
   "The device reported no usable Wi-Fi signal",
+  // Refusals of the device health read (status dialog)
+  "The battery device is asleep – wake it up and check it first",
+  "The device was not reachable at the last check – check it first",
   "Unknown version format: {value}",
   "Invalid value for {key} in the answer",
   "Device reports: {error}",
