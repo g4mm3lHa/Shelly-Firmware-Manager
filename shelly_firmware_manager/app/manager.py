@@ -101,6 +101,7 @@ class Manager(Schedules):
             "cloud",
             "cloud_connected",
             "ble_proxy",
+            "ble_active",
             "hold",
             "offer_date",
             "beta",

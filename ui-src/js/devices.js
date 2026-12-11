@@ -340,8 +340,8 @@ function aopButton(d, labeled) {
 // the last read failed) – unknown is shown distinctly ("?"), never as "off".
 // Bluetooth may also be "auto": firmware 2.0+ has no switch, the Shelly turns it on by
 // itself. "auto" has no colour of its own: the icon shows "on" while Home Assistant runs its
-// Bluetooth proxy script on the Shelly, else "off"; the tooltip names the automatic and the
-// popup only explains it.
+// Bluetooth proxy script on the Shelly or the Shelly reported Bluetooth in use at the last
+// read (ble_active), else "off"; the tooltip names the automatic and the popup only explains it.
 const UNSUPPORTED = "unsupported", AUTO = "auto";
 const BLE_AUTO_NOTE = t("Firmware 2.0 and later has no Bluetooth switch: the Shelly turns Bluetooth on by itself when it is needed (Shelly BLU devices, BTHome, scripts) and for a few minutes after a restart for setup in the Shelly app.");
 const BLE_PROXY_NOTE = t("Home Assistant uses this Shelly as a Bluetooth proxy (its script “aioshelly_ble_integration” is running).");
@@ -363,6 +363,9 @@ const ACTION_ITEMS = [
  *  sleeping battery device shows its last known value); "" before the first read. */
 const readLine = d => !d.settings_at ? "" : "\n" + (asleep(d) ? t("Last known value · read: {time}", {time: fmt(d.settings_at)}) :
   t("Read: {time}", {time: fmt(d.settings_at)}));
+/** Bluetooth switched by the Shelly itself (AUTO) is in use: Home Assistant's proxy script runs or
+ *  the Shelly reported Bluetooth activity at the last read. */
+const bleInUse = d => d.ble_proxy === true || d.ble_active === true;
 /** State of one feature: "on" | "off" | "unknown" | "unsupported" | "auto" (Bluetooth only). */
 function featureState(d, key) {
   const v = d[key];
@@ -375,7 +378,9 @@ function featureState(d, key) {
  *  labeled = mobile, the text is shown next to the icon. */
 function actionButton(d, item, labeled) {
   const state = featureState(d, item.key), gen1Ap = item.key === "ap" && d.gen === 1;
-  let text = `${item.label}: ${state === "on" ? item.on : state === "off" ? item.off : state === "unsupported" ? t("not supported by this device") : state === "auto" ? (d.ble_proxy ? t("on (automatic)") : t("off (automatic)")) : t("unknown")}`;
+  const autoText = bleInUse(d) ? t("on (automatic)") : t("off (automatic)");
+  let text = `${item.label}: ${state === "on" ? item.on : state === "off" ? item.off
+    : state === "unsupported" ? t("not supported by this device") : state === "auto" ? autoText : t("unknown")}`;
   if (state === "unknown" && d.settings_error) text += ` – ${d.settings_error.message}`;
   if (gen1Ap) text += ` – ${GEN1_AP_NOTE}`;
   if (item.key === "debug_ws" && d.gen === 1) text += ` – ${GEN1_DEBUG_NOTE}`;
@@ -389,7 +394,8 @@ function actionButton(d, item, labeled) {
   if (!item.link && state !== "unsupported" && state !== "auto" && !gen1Ap) text += blockedLine(d);
   const url = item.link ? webUrl(d) : null;
   const node = item.link && url && state !== "unsupported" ? el("a") : el("button");
-  node.className = `act s-${state === "auto" ? (d.ble_proxy ? "on" : "off") : state}${item.alert ? " alert" : ""}${unstored || (item.warn && state === "on") ? " c-warn" : ""}`;
+  const shown = state === "auto" ? (bleInUse(d) ? "on" : "off") : state;
+  node.className = `act s-${shown}${item.alert ? " alert" : ""}${unstored || (item.warn && state === "on") ? " c-warn" : ""}`;
   node.setAttribute("aria-label", text); attachTip(node, () => text);
   node.append(icon(item.icon)); if (labeled) node.append(el("span", item.label));
   if (node.tagName === "A") {   // opens the device web UI (root, no route probing)

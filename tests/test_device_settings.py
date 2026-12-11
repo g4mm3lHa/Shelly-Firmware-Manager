@@ -1286,6 +1286,40 @@ async def test_gen2_cloud_and_bluetooth_proxy(device_api):
     assert [c[0] for c in calls] == ["Shelly.GetConfig", "Script.List"]
 
 
+async def test_gen2_bluetooth_auto_activity_from_the_status(device_api):
+    """Bluetooth switched by the Shelly itself (firmware 2.0+): whether it is in use comes
+    from the "flags" of the ble status in Shelly.GetStatus, which then replaces Sys.GetStatus
+    or Cloud.GetStatus (no extra request); without a status read it is left out (stored value
+    kept); a switch below 2.0 clears it."""
+    calls, answers = device_api
+    answers["Shelly.GetConfig"] = {"cloud": {"enable": False}, "ble": {"rpc": {"enable": True}}}
+    answers["Shelly.GetStatus"] = {"sys": {"wakeup_period": 0}, "ble": {"addr": "aa", "flags": ["advertising"]}}
+    result = await shelly.read_settings(None, 2, "http://192.168.1.10", "Plus1", extended=True)
+    assert result["ble_active"] is True and result["battery"] is False and result["cloud_connected"] is None
+    assert "Sys.GetStatus" not in [c[0] for c in calls] and "Cloud.GetStatus" not in [c[0] for c in calls]
+    # Idle: no flags list; unknown flags count as idle
+    for ble in ({"addr": "aa"}, {"addr": "aa", "flags": ["pairing", 3]}):
+        answers["Shelly.GetStatus"] = {"sys": {}, "ble": ble}
+        assert (await shelly.read_settings(None, 2, "http://192.168.1.10", "Plus1", extended=True))["ble_active"] is False
+    # While the cloud is on, a plain read takes it with the cloud connection (one request)
+    answers["Shelly.GetConfig"] = {"cloud": {"enable": True}, "ble": {}}
+    answers["Shelly.GetStatus"] = {"cloud": {"connected": True}, "ble": {"flags": ["scanning"]}}
+    calls.clear()
+    result = await shelly.read_settings(None, 2, "http://192.168.1.10", "Plus1")
+    assert (result["ble_active"], result["cloud_connected"]) == (True, True) and "battery" not in result
+    assert [c[0] for c in calls] == ["Shelly.GetConfig", "Shelly.GetStatus", "Script.List"]
+    # Cloud off and a plain read: no status request, the stored value stays
+    answers["Shelly.GetConfig"] = {"cloud": {"enable": False}, "ble": {}}
+    calls.clear()
+    result = await shelly.read_settings(None, 2, "http://192.168.1.10", "Plus1")
+    assert "ble_active" not in result and [c[0] for c in calls] == ["Shelly.GetConfig", "Script.List"]
+    # Failed status read: left out; a Bluetooth switch (below 2.0) clears it
+    answers["Shelly.GetStatus"] = shelly.ShellyError("boom")
+    assert "ble_active" not in await shelly.read_settings(None, 2, "http://192.168.1.10", "Plus1", extended=True)
+    answers["Shelly.GetConfig"] = {"ble": {"enable": True}}
+    assert (await shelly.read_settings(None, 2, "http://192.168.1.10", "Plus1"))["ble_active"] is None
+
+
 async def test_gen1_cloud_from_the_settings(device_api):
     """Gen1: cloud and its connection come with /settings; the switch is
     /settings/cloud?enabled=1|0."""
