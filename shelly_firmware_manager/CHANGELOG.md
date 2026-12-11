@@ -5,6 +5,12 @@
 Release candidate. Device details show the health of a device, read live, and two
 layout faults in the Logs and Backups tabs are fixed.
 
+Changes in rc2
+
+Changed
+- Devices tab: Bluetooth of firmware 2.0+ (no switch) is no longer blue; the icon shows
+  off, or on while Home Assistant uses the Shelly as Bluetooth proxy; tooltip "automatic".
+
 Changes in rc1
 
 Added

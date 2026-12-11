@@ -339,7 +339,9 @@ function aopButton(d, labeled) {
 // "unsupported" (device/firmware lacks it) or null/missing (not known yet or
 // the last read failed) – unknown is shown distinctly ("?"), never as "off".
 // Bluetooth may also be "auto": firmware 2.0+ has no switch, the Shelly turns it on by
-// itself (blue icon, the popup only explains it).
+// itself. "auto" has no colour of its own: the icon shows "on" while Home Assistant runs its
+// Bluetooth proxy script on the Shelly, else "off"; the tooltip names the automatic and the
+// popup only explains it.
 const UNSUPPORTED = "unsupported", AUTO = "auto";
 const BLE_AUTO_NOTE = t("Firmware 2.0 and later has no Bluetooth switch: the Shelly turns Bluetooth on by itself when it is needed (Shelly BLU devices, BTHome, scripts) and for a few minutes after a restart for setup in the Shelly app.");
 const BLE_PROXY_NOTE = t("Home Assistant uses this Shelly as a Bluetooth proxy (its script “aioshelly_ble_integration” is running).");
@@ -373,7 +375,7 @@ function featureState(d, key) {
  *  labeled = mobile, the text is shown next to the icon. */
 function actionButton(d, item, labeled) {
   const state = featureState(d, item.key), gen1Ap = item.key === "ap" && d.gen === 1;
-  let text = `${item.label}: ${state === "on" ? item.on : state === "off" ? item.off : state === "unsupported" ? t("not supported by this device") : state === "auto" ? t("automatic (no switch)") : t("unknown")}`;
+  let text = `${item.label}: ${state === "on" ? item.on : state === "off" ? item.off : state === "unsupported" ? t("not supported by this device") : state === "auto" ? (d.ble_proxy ? t("on (automatic)") : t("off (automatic)")) : t("unknown")}`;
   if (state === "unknown" && d.settings_error) text += ` – ${d.settings_error.message}`;
   if (gen1Ap) text += ` – ${GEN1_AP_NOTE}`;
   if (item.key === "debug_ws" && d.gen === 1) text += ` – ${GEN1_DEBUG_NOTE}`;
@@ -387,7 +389,7 @@ function actionButton(d, item, labeled) {
   if (!item.link && state !== "unsupported" && state !== "auto" && !gen1Ap) text += blockedLine(d);
   const url = item.link ? webUrl(d) : null;
   const node = item.link && url && state !== "unsupported" ? el("a") : el("button");
-  node.className = `act s-${state}${item.alert ? " alert" : ""}${unstored || (item.warn && state === "on") ? " c-warn" : ""}`;
+  node.className = `act s-${state === "auto" ? (d.ble_proxy ? "on" : "off") : state}${item.alert ? " alert" : ""}${unstored || (item.warn && state === "on") ? " c-warn" : ""}`;
   node.setAttribute("aria-label", text); attachTip(node, () => text);
   node.append(icon(item.icon)); if (labeled) node.append(el("span", item.label));
   if (node.tagName === "A") {   // opens the device web UI (root, no route probing)
