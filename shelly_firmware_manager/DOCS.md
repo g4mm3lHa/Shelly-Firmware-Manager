@@ -771,7 +771,8 @@ the device restarts if a setting needs it.
 
 The download icon saves one backup as a file (`.sfmb`). The app generates a password,
 shows it once and seals the file with it – without the password the file cannot be
-imported. **Import backup** in the **Backups** dialog of a device takes such a file and
+imported. The dialog shows whether the file was sent or why not (see
+[Troubleshooting](#troubleshooting)). **Import backup** in the **Backups** dialog of a device takes such a file and
 its password; the file must come from this device. An imported backup is marked
 **Imported** and **Kept**; restoring it is a separate step. All backups together move to
 another instance with **Export backups** (see [Moving the backups](#moving-the-backups)).
@@ -1133,7 +1134,9 @@ backups of your device settings into one ZIP file: app backups and device backup
 their marks. It works like the export of the firmware store, with its own password:
 
 - The app generates an **export password** for this export and shows it once. **Export**
-  is enabled after "I have saved the password"; the browser downloads one ZIP file.
+  is enabled after "I have saved the password"; the browser downloads one ZIP file. The
+  dialog shows whether the file was sent or why not (see [Troubleshooting](#troubleshooting));
+  whether the browser saves it is up to the browser.
 - The password seals the file like a store export, and each backup in it
   (`Backups/<id>.sfmb`) is encrypted with it. Without the password the file cannot
   be imported. Backups that cannot be read are left out (warning in the log).

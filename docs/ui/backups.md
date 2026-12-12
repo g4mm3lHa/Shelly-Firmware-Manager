@@ -45,7 +45,7 @@ as the UI change). Read when you change the Backups tab, a backup dialog or the 
   2026-12-12), a download the browser does not
   request within 15 s ("The browser did not start the download.") or 30 s without an answer
   of the status route (as the export in `settings.md`) as an error; "Close" (also X, Escape) leads back to the device's "Backups" dialog in every step
-  and ends the asking (as the export in `settings.md`, 3.15.3, approved 2026-12-11).
+  and ends the asking (as the export in `settings.md`, approved 2026-12-11).
 - **Import:** button "Import backup" in the device's "Backups" dialog. Step 1: file +
   password, blue "Check file" (enabled with both). Step 2: success icon, value list, check
   list (Seal intact, Same device, Not stored yet – all three green), blue "Import
