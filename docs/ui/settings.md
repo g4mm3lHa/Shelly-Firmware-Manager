@@ -130,7 +130,7 @@ as the UI change). Read when you change the Settings tab, the firmware store or 
   15 s: "The browser did not start the download."; a status request that fails (network,
   Ingress) is asked again, after 30 s without an answer: "The app did not answer – check the
   downloads of your browser." Closing the dialog ends the asking. The outcome is kept in memory for
-  a short time only, never stored and no entry of the Logs tab (3.15.3, approved 2026-12-11). The firmware store export holds firmware only; its hint names the own
+  a short time only, never stored and no entry of the Logs tab (approved 2026-12-11). The firmware store export holds firmware only; its hint names the own
   export of the backups in the card "Backups" (BEFUNDE-rc2 A1).
 - **Backup export (BEFUNDE-rc2 A1, no mockup – the dialog of the firmware store export one to
   one):** "Export backups": value list (backups of device settings, with the device backups
