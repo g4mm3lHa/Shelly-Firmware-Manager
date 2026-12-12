@@ -857,7 +857,6 @@ export default {
   "Not known yet whether this device can make a device backup – check it first.":
     "Nog niet bekend of dit apparaat een apparaatback-up kan maken – controleer het eerst.",
   "Not listed": "Niet vermeld",
-  "Not needed for a device backup.": "Niet nodig voor een apparaatback-up.",
   "Not possible now – {error}": "Nu niet mogelijk – {error}",
   "Not protected": "Niet beveiligd",
   "not protected": "niet beveiligd",
@@ -1448,6 +1447,7 @@ export default {
   "This backup is in the list already – there is nothing to import.": "Deze back-up staat al in de lijst – er valt niets te importeren.",
   "This backup is no longer in the app – it is added to the list with its original date.": "Deze back-up staat niet meer in de app – hij wordt met zijn oorspronkelijke datum aan de lijst toegevoegd.",
   "This backup was made on another device (MAC {mac}, model {model}); the device now has MAC {own}. A backup can only be restored to the device it was made on.": "Deze back-up is op een ander apparaat gemaakt (MAC {mac}, model {model}); het apparaat heeft nu MAC {own}. Een back-up kan alleen worden teruggezet op het apparaat waarop hij is gemaakt.",
+  "This device backup is not in the list yet – it is added to it.": "Deze apparaatback-up staat nog niet in de lijst – hij wordt toegevoegd.",
   "This device backup was made on a {model}; the device now is a {own}. A device backup can only be restored to a device of the same model.": "Deze apparaatback-up is gemaakt op een {model}; het apparaat is nu een {own}. Een apparaatback-up kan alleen worden teruggezet op een apparaat van hetzelfde model.",
   "This device backup was made on a {model}; this device is a {own}. A device backup can only be imported for a device of the same model.":
     "Deze apparaatback-up is gemaakt op een {model}; dit apparaat is een {own}. Een apparaatback-up kan alleen worden geïmporteerd voor een apparaat van hetzelfde model.",

@@ -858,7 +858,6 @@ export default {
   "Not known yet whether this device can make a device backup – check it first.":
     "Noch nicht bekannt, ob dieses Gerät ein Geräte-Backup erstellen kann – prüfe es zuerst.",
   "Not listed": "Nicht aufgeführt",
-  "Not needed for a device backup.": "Für ein Geräte-Backup nicht nötig.",
   "Not possible now – {error}": "Jetzt nicht möglich – {error}",
   "Not protected": "Nicht geschützt",
   "not protected": "nicht geschützt",
@@ -1450,6 +1449,7 @@ export default {
   "This backup is in the list already – there is nothing to import.": "Dieses Backup steht schon in der Liste – es gibt nichts zu importieren.",
   "This backup is no longer in the app – it is added to the list with its original date.": "Dieses Backup ist nicht mehr in der App – es kommt mit seinem ursprünglichen Datum in die Liste.",
   "This backup was made on another device (MAC {mac}, model {model}); the device now has MAC {own}. A backup can only be restored to the device it was made on.": "Dieses Backup stammt von einem anderen Gerät (MAC {mac}, Modell {model}); das Gerät hat jetzt die MAC {own}. Ein Backup lässt sich nur auf dem Gerät wiederherstellen, von dem es stammt.",
+  "This device backup is not in the list yet – it is added to it.": "Dieses Geräte-Backup ist noch nicht in der Liste – es wird hinzugefügt.",
   "This device backup was made on a {model}; the device now is a {own}. A device backup can only be restored to a device of the same model.": "Dieses Geräte-Backup stammt von einem {model}; das Gerät ist jetzt ein {own}. Ein Geräte-Backup lässt sich nur auf ein Gerät desselben Modells wiederherstellen.",
   "This device backup was made on a {model}; this device is a {own}. A device backup can only be imported for a device of the same model.":
     "Dieses Geräte-Backup wurde auf einem {model} erstellt; dieses Gerät ist ein {own}. Ein Geräte-Backup kann nur für ein Gerät desselben Modells importiert werden.",

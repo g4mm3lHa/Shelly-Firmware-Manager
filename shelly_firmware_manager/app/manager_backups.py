@@ -2245,7 +2245,7 @@ class Backups(DeviceSettings):
         known, checked = False, None
         if model is None:
             data = backup_store.native_data(archive)
-            meta = backup_store.clean_imported(meta, data)
+            meta = await asyncio.to_thread(backup_store.clean_imported, meta, data)
             known = self.backups.known(meta) or any(
                 (e["mac"], e["digest"]) == (meta["mac"], meta["digest"]) for e in self.backups.entries
             )

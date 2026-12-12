@@ -391,9 +391,8 @@ def _import_zip(c):
 
     choose(other)
     hidden = f.locator("#dlg .bk-form input[type=text]").is_hidden()
-    hint = f.locator("#dlg .bk-form p.hint", has_text="Not needed for a device backup.").is_visible()
-    check(f"{case}: import ZIP – password field hidden, hint shown, Check file with the file only",
-          hidden and hint and dialog(f)["buttons"] == [["Cancel", False], ["Check file", False]], str(dialog(f)["buttons"]))
+    check(f"{case}: import ZIP – password field hidden, Check file with the file only",
+          hidden and dialog(f)["buttons"] == [["Cancel", False], ["Check file", False]], str(dialog(f)["buttons"]))
     page.screenshot(path=c.out / f"{case}-backup-import-zip-chosen.png")
     f.locator("#dlg-btns button", has_text="Check file").click()
     wait_until(lambda: f.locator("#dlg .prechk").count() > 0, timeout=15)

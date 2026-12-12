@@ -854,7 +854,6 @@ export default {
   "Not known yet whether this device can make a device backup – check it first.":
     "Nie wiadomo jeszcze, czy to urządzenie może wykonać kopię urządzenia – najpierw je sprawdź.",
   "Not listed": "Niewyświetlane",
-  "Not needed for a device backup.": "Niepotrzebne dla kopii urządzenia.",
   "Not possible now – {error}": "Teraz niemożliwe – {error}",
   "Not protected": "Niezabezpieczone",
   "not protected": "niezabezpieczone",
@@ -1445,6 +1444,7 @@ export default {
   "This backup is in the list already – there is nothing to import.": "Ta kopia zapasowa jest już na liście – nie ma czego importować.",
   "This backup is no longer in the app – it is added to the list with its original date.": "Ta kopia zapasowa nie jest już w aplikacji – zostanie dodana do listy z oryginalną datą.",
   "This backup was made on another device (MAC {mac}, model {model}); the device now has MAC {own}. A backup can only be restored to the device it was made on.": "Ta kopia zapasowa została wykonana na innym urządzeniu (MAC {mac}, model {model}); urządzenie ma teraz MAC {own}. Kopię zapasową można przywrócić tylko na urządzeniu, na którym została wykonana.",
+  "This device backup is not in the list yet – it is added to it.": "Tej kopii urządzenia nie ma jeszcze na liście – zostanie dodana.",
   "This device backup was made on a {model}; the device now is a {own}. A device backup can only be restored to a device of the same model.": "Ta kopia urządzenia została utworzona na {model}; urządzenie to teraz {own}. Kopię urządzenia można przywrócić tylko na urządzeniu tego samego modelu.",
   "This device backup was made on a {model}; this device is a {own}. A device backup can only be imported for a device of the same model.":
     "Ta kopia urządzenia została utworzona na {model}; to urządzenie to {own}. Kopię urządzenia można zaimportować tylko dla urządzenia tego samego modelu.",

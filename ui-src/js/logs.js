@@ -56,7 +56,8 @@ const SCHEDULE_EVENTS = {created: "created", changed: "changed", deleted: "delet
 const RUN_RESULTS = {ok: "okc", unreachable: "bad", refused: "bad"};
 // Backups of the device settings: one entry per stored, failed, removed, restored,
 // downloaded or imported backup, and one per run of "Back up now" over several devices
-const BACKUP_REASONS = {manual: "manual", update: "before update", downgrade: "before downgrade", schedule: "schedule", restore: "before restore"};
+const BACKUP_REASONS = {manual: "manual", update: "before update", downgrade: "before downgrade", schedule: "schedule", restore: "before restore",
+  uploaded: "uploaded"};
 const BACKUP_EVENTS = {stored: "stored", failed: "failed", pruned: "removed", deleted: "deleted", restored: "restored",
   restore_failed: "restore failed", downloaded: "downloaded", imported: "imported", run: "run",
   compared: "compared after the update", key_shown: "key shown", keys_shown: "keys shown", keys_deleted: "keys deleted",
