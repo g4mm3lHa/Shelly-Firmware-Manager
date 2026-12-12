@@ -234,6 +234,9 @@ def _download_import(c):
     download.value.save_as(path)
     blob = path.read_bytes()
     check(f"{case}: download – sealed file", len(blob) > 200 and b"ssid" not in blob and b"Hall" not in blob, str(len(blob)))
+    sent = wait_until(lambda: "downloads" in dialog(f)["body"])
+    check(f"{case}: download – success once the server sends the file", sent and f.locator("#dlg-body .msg-success").count() == 1
+          and dialog(f)["buttons"] == [["Close", False]], dialog(f)["body"][:160])
     f.locator("#dlg-btns button", has_text="Close").click()
 
     def import_file(secret):

@@ -3,7 +3,7 @@
 // the backups (card "Backups") and the card "Device Passwords" (several devices).
 import {
   $, ackGate, api, attachTip, box, card, checkbox, closeModal, el, field, filePassword, fmt, fmtSize, formError, guarded, icon, iconButton, input,
-  labelTip, mb, message, messageBody, modal, passwordCopy, section, selectList, startDownload, t, tn, toast, ui, uploadFile, valueList, warnBox,
+  labelTip, mb, message, messageBody, modal, passwordCopy, section, selectList, awaitDownload, t, tn, toast, ui, uploadFile, valueList, warnBox,
 } from "./core.js";
 import {autoLanguage, setLanguage, storeLanguage} from "./i18n.js";
 import {languageChoice, LANGUAGES} from "./lang.js";
@@ -587,12 +587,13 @@ async function exportDialog(kind) {
     el("div", t("The password seals the file: the import checks that no file and no entry was changed. It is not stored anywhere – the file cannot be imported without it."), "warnbox"),
     x.native_backups ? storedKeys() : null,
     ackLabel].filter(Boolean),
-  [{text: t("Cancel")}, {text: t("Export"), kind: "primary", action: () => {
-    // The server refuses the download of an expired export; a download through a link
-    // cannot show that answer, so the dialog checks the time itself
+  [{text: t("Cancel")}, {text: t("Export"), kind: "primary", action: async () => {
+    // A download through a link cannot show the answer of the server: an export known to be
+    // expired is refused here at once, every other refusal comes from its status route
     if (Date.now() - prepared > x.expires_in * 1000) { message(title, t("Export expired – please start it again."), "error", "exportIcon"); return; }
-    startDownload(`${k.api}/export/${encodeURIComponent(x.token)}`, x.filename);
-    modal(title, [messageBody(k.exported, "success")], undefined, "exportIcon");
+    const sent = await awaitDownload(`${k.api}/export/${encodeURIComponent(x.token)}`, x.filename,
+      {title, titleIcon: "exportIcon", waiting: t("Preparing the export …")});
+    if (sent) modal(title, [messageBody(k.exported, "success")], undefined, "exportIcon");
   }}], "exportIcon");
   ackGate(ack);
 }

@@ -7,6 +7,8 @@ import asyncio
 import hashlib
 import io
 import json
+import os
+import re
 import zipfile
 
 import backup_store
@@ -16,6 +18,10 @@ import manager_store
 import manager_transfer
 import pytest
 import store_transfer
+import web_base
+import web_ui
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
 from conftest import OPTIONS, A
 from helpers import chunks, stage_import, store
 from shelly import ShellyError
@@ -612,3 +618,190 @@ async def test_first_start_notification_is_retried_until_accepted(mgr, net):
     assert mgr.first_start_notified is True
     await mgr.announce_first_start()
     assert len(accepted) == 2
+
+
+# ---------------------------------------------------------------- Status of the export download
+
+
+async def export_status(client, token):
+    """Answer of the status route of the store export of token (its dialog polls it)."""
+    r = await client.get(f"/api/firmware/export/{token}/status")
+    assert r.status == 200 and r.headers["Cache-Control"] == "no-store" and r.content_type == "application/json"
+    return await r.json()
+
+
+async def settled_status(client, token):
+    """Status of the store export of token once its state is no longer "building"/"sending" (the end is
+    written just after the last byte is read): polled in steps of 20 ms for at most 2 s."""
+    answer = await export_status(client, token)
+    for _ in range(100):
+        if answer["state"] not in ("building", "sending"):
+            break
+        await asyncio.sleep(0.02)
+        answer = await export_status(client, token)
+    return answer
+
+
+async def prepare_http(client):
+    """Step 1 of a store export through the API; returns the answer (token, password, …)."""
+    r = await client.post("/api/firmware/export", json={}, headers={"X-CSRF-Token": client.csrf})
+    assert r.status == 200, await r.text()
+    return await r.json()
+
+
+EXPIRED = {"state": "failed", "message": manager_transfer.EXPORT_EXPIRED}
+
+
+async def test_export_status_follows_the_download(client, mgr, net, monkeypatch):
+    """Export dialog, status route: waiting after the preparation, done after the download (a
+    second request with the used token is refused and leaves it); a replaced, unknown or ended
+    token answers the expired text; GET only, the form of the token as the download route."""
+    store(mgr, "Plus1", "1.3.0")
+    prepared = await prepare_http(client)
+    token = prepared["token"]
+    assert await export_status(client, token) == {"state": "waiting", "message": ""}
+    assert await export_status(client, "0" * 32) == EXPIRED  # never prepared
+    assert (await client.get("/api/firmware/export/zz/status")).status == 404
+    assert (await client.head(f"/api/firmware/export/{token}/status")).status == 405
+    r = await client.get(f"/api/firmware/export/{token}")
+    assert r.status == 200 and len(await r.read()) > 0
+    assert await settled_status(client, token) == {"state": "done", "message": ""}
+    assert (await client.get(f"/api/firmware/export/{token}")).status == 409  # single use
+    assert await export_status(client, token) == {"state": "done", "message": ""}  # the refusal is not its end
+    first, second = (await prepare_http(client))["token"], (await prepare_http(client))["token"]
+    assert await export_status(client, first) == EXPIRED  # replaced by the export of another tab
+    assert (await client.get(f"/api/firmware/export/{first}")).status == 409
+    assert await export_status(client, second) == {"state": "waiting", "message": ""}  # the refusal left it
+    assert web_base.STATUS_TTL_S == 120
+    monkeypatch.setattr(web_base, "STATUS_TTL_S", 0)
+    assert (await client.get(f"/api/firmware/export/{second}")).status == 200
+    assert await settled_status(client, second) == EXPIRED  # its end is kept STATUS_TTL_S only
+
+
+async def test_export_status_names_why_the_export_failed(client, mgr, net, monkeypatch):
+    """Export dialog: a refused export answers its reason, an unexpected error of the build
+    (here a real one: the target folder is missing) the hint to the app log, never a path."""
+    store(mgr, "Plus1", "1.3.0")
+    token = (await prepare_http(client))["token"]
+    free_space = type(mgr)._free_space
+    monkeypatch.setattr(type(mgr), "_free_space", lambda _self: 0)
+    assert (await client.get(f"/api/firmware/export/{token}")).status == 409
+    assert await export_status(client, token) == {"state": "failed", "message": manager_transfer.EXPORT_NO_SPACE}
+    monkeypatch.setattr(type(mgr), "_free_space", free_space)
+    monkeypatch.setattr(manager_transfer, "EXPORT_PREFIX", "missing-folder/export-")
+    token = (await prepare_http(client))["token"]
+    r = await client.get(f"/api/firmware/export/{token}")
+    assert r.status == 500 and "missing-folder" not in await r.text()
+    assert await export_status(client, token) == {"state": "failed", "message": web_base.EXPORT_FAILED}
+
+
+async def test_export_status_belongs_to_the_started_download(client, mgr, net):
+    """Export dialog: while an export is built, a second request with its token (a browser or
+    download manager that fetches the link again) is refused without changing its status, and
+    an export prepared in another tab replaces only a download that has not started: the
+    started one goes building -> done, the old dialog of a replaced one answers expired."""
+    store(mgr, "Plus1", "1.3.0")
+    built, release = asyncio.Event(), asyncio.Event()
+    build = mgr.build_export
+
+    async def held(token, app_version):
+        result = await build(token, app_version)  # the token is taken, the file written
+        built.set()
+        await release.wait()
+        return result
+
+    mgr.build_export = held
+    token = (await prepare_http(client))["token"]
+    download = asyncio.create_task(client.get(f"/api/firmware/export/{token}"))
+    async with asyncio.timeout(10):
+        await built.wait()
+    building = {"state": "building", "message": ""}
+    assert await export_status(client, token) == building
+    assert (await client.get(f"/api/firmware/export/{token}")).status == 409
+    assert await export_status(client, token) == building  # the refused second request left it
+    pending = (await prepare_http(client))["token"]
+    other = (await prepare_http(client))["token"]  # another tab: replaces the export that waits
+    assert await export_status(client, token) == building
+    assert await export_status(client, pending) == EXPIRED
+    release.set()
+    r = await download
+    assert r.status == 200 and len(await r.read()) > 0
+    async with asyncio.timeout(10):  # the handler ends just after the last byte reached the client
+        while (answer := await export_status(client, token))["state"] == "sending":
+            await asyncio.sleep(0.05)
+    assert answer == {"state": "done", "message": ""}
+    assert await export_status(client, other) == {"state": "waiting", "message": ""}
+
+
+async def test_export_cancelled_while_built(client, mgr, net):
+    """Export dialog: a browser that closes the connection while the export is built (a server
+    that cancels the handler then) ends the status as "Transfer interrupted", not with the hint
+    to the app log, which logs no cancellation."""
+    store(mgr, "Plus1", "1.3.0")
+    built = asyncio.Event()
+    build = mgr.build_export
+
+    async def held(token, app_version):
+        path, filename = await build(token, app_version)
+        built.set()
+        try:
+            await asyncio.Event().wait()  # held until the handler is cancelled
+        finally:
+            path.unlink(missing_ok=True)
+        return path, filename
+
+    mgr.build_export = held
+    token = (await prepare_http(client))["token"]
+    download = asyncio.create_task(client.get(f"/api/firmware/export/{token}"))
+    async with asyncio.timeout(10):
+        await built.wait()
+        download.cancel()  # the client closes the connection
+        while (answer := await export_status(client, token))["state"] == "building":
+            await asyncio.sleep(0.05)
+    assert answer == {"state": "failed", "message": web_base.TRANSFER_INTERRUPTED}
+
+
+def test_download_status_keeps_a_few_ends():
+    """Status of downloads through a link: memory stays small – the ends of downloads are kept
+    STATUS_ENDED at most (the oldest dropped first), and only one prepared download waits."""
+    status = web_base.DownloadStatus("expired")
+    tokens = [f"{n:032x}" for n in range(web_base.STATUS_ENDED + 2)]
+    for token in tokens:
+        status.prepared(token, 600)
+        assert status.claim(token, web_base.DOWNLOAD_SENDING) and not status.claim(token, web_base.DOWNLOAD_SENDING)
+        status.update(token, web_base.DOWNLOAD_DONE)
+    assert [status.answer(t)["state"] for t in tokens] == ["failed"] * 2 + ["done"] * web_base.STATUS_ENDED
+    status.prepared("a" * 32, 600)
+    status.prepared("b" * 32, 600)
+    assert status.answer("a" * 32) == {"state": "failed", "message": "expired"}
+    assert not status.claim("a" * 32, web_base.DOWNLOAD_BUILDING)
+
+
+class AppServer(TestServer):
+    """Test server whose handlers run on when the client goes away, as in main.start_site
+    (the default test server cancels them instead)."""
+
+    async def _make_runner(self, **kwargs):
+        return web.AppRunner(self.app, **{**kwargs, "handler_cancellation": False})
+
+
+@pytest.mark.parametrize("server", [AppServer, TestServer], ids=["write-fails", "handler-cancelled"])
+async def test_export_broken_off_while_sending(mgr, net, server):
+    """Export dialog: a browser that breaks the transfer off (connection closed in the middle
+    of a file far larger than the socket buffers) ends the status as "Transfer interrupted",
+    whether the next write fails (as in the app) or the server cancels the handler; the
+    temporary file is deleted."""
+    store(mgr, "Plus1", "1.3.0", content=os.urandom(32 * 1024 * 1024))
+    async with TestClient(server(web_ui.build_ui_app(mgr, ingress_ip="127.0.0.1"))) as client:
+        page = await (await client.get("/")).text()
+        client.csrf = re.search(r'name="csrf" content="([0-9a-f]{64})"', page).group(1)
+        token = (await prepare_http(client))["token"]
+        r = await client.get(f"/api/firmware/export/{token}")
+        assert r.status == 200 and len(await r.content.readexactly(4096)) == 4096
+        assert (await export_status(client, token))["state"] == "sending"
+        r.close()  # the connection is closed with most of the file unread
+        async with asyncio.timeout(10):
+            while (answer := await export_status(client, token))["state"] == "sending":
+                await asyncio.sleep(0.05)
+        assert answer == {"state": "failed", "message": web_base.TRANSFER_INTERRUPTED}
+        assert not any(n.startswith(manager_transfer.EXPORT_PREFIX) for n in os_listdir())

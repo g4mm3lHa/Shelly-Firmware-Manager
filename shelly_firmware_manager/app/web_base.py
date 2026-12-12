@@ -8,11 +8,17 @@ handler never answers with the text of an unexpected error (that one goes to the
 middleware: 500 without details, see web_ui.security). part_headers reads one part of
 a file sent in parts (upload, store and backup import), send_export sends the file of
 a prepared export (store and backup export).
+
+A download through a link cannot show the answer of the server, so its dialog asks the
+status route of its token instead (DownloadStatus, status_answer): preparing, sending,
+sent or the reason it failed. That status is memory only, never stored and never part of
+the log; it holds a state and a short reason text (no secret, no path, no stack trace).
 """
 
 import asyncio
 import logging
 import re
+import time
 from collections.abc import Awaitable, Callable, Coroutine
 from pathlib import Path
 from typing import Any
@@ -21,7 +27,7 @@ import aiohttp
 from aiohttp import web
 from manager import Manager
 from manager_transfer import PART_MAX, TRANSFER_ID_RE
-from shelly import ShellyError, parse_json
+from shelly import ShellyError, parse_json, same_secret
 
 log = logging.getLogger("sfm.ui")
 
@@ -30,6 +36,19 @@ DEVICE_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 STORAGE_FAILED = "Could not be stored: {error} – details in the app log"
 UPLOAD_CHUNK = 128 * 1024  # bytes read from a request body or a file per step
 EXPORT_TOKEN_RE = re.compile(r"^[0-9a-f]{32}$")  # single-use token of a download
+
+# States of a download as its status route answers them (DownloadStatus)
+DOWNLOAD_WAITING = "waiting"  # prepared; the browser has not asked for the file yet
+DOWNLOAD_BUILDING = "building"  # the file of an export is being written
+DOWNLOAD_SENDING = "sending"  # the answer with the file has started
+DOWNLOAD_DONE = "done"  # the last byte of the file is sent
+DOWNLOAD_FAILED = "failed"  # refused or broken off; the message says why
+STATUS_TTL_S = 120  # seconds the end of a download (done or failed) stays answerable
+STATUS_ENDED = 4  # ends of downloads of one kind kept at most (the oldest is dropped first)
+# Reasons of a failed download (status route): an error no code path expects (details in the
+# app log, see web_ui.security), and a transfer the browser broke off while it was sent
+EXPORT_FAILED = "Export failed – see the app log"
+TRANSFER_INTERRUPTED = "Transfer interrupted"
 
 SECURITY_HEADERS = {
     "Content-Security-Policy": (
@@ -132,34 +151,157 @@ def part_headers(request: web.Request, limit: int, too_large: str) -> tuple[int,
     return length, total, offset, transfer
 
 
-async def send_export(request: web.Request, build: Callable[[str], Awaitable[tuple[Path, str]]]) -> web.StreamResponse:
+class DownloadStatus:
+    """State of the prepared downloads of one kind (store export, backup export, download of a
+    backup) for the dialog that started each through a link (see the module text).
+
+    An entry per token, compared with same_secret: the prepared download that waits for the
+    browser (one at a time: as manager_core.Pending, preparing a new one drops the waiting one),
+    the downloads that have started (building or sending; a new prepare leaves them) and the
+    ends (done or failed), each kept STATUS_TTL_S seconds and at most STATUS_ENDED of them. Only
+    the request that claims the waiting entry writes its states, so a refused second request
+    with the same token never changes the state of the download that runs under it. A token
+    without an entry – one of a replaced download, one never prepared, one whose entry has
+    ended – answers "failed" with the expired text of its kind: the same reason its download is
+    refused with, so the status route needs no state of its own for "unknown"."""
+
+    def __init__(self, expired: str) -> None:
+        """expired: the refusal of an expired download of this kind (the manager's text)."""
+        self.expired = expired
+        # token -> [state, message, time.monotonic() of its end or None while it is built or sent]
+        self._entries: dict[str, list[Any]] = {}
+
+    def prepared(self, token: str, ttl: float) -> None:
+        """A new download was prepared under token (valid for ttl seconds): it waits for the
+        browser; a download prepared before that has not started is dropped."""
+        for key in [k for k, e in self._entries.items() if e[0] == DOWNLOAD_WAITING]:
+            del self._entries[key]
+        self._entries[token] = [DOWNLOAD_WAITING, "", time.monotonic() + ttl]
+
+    def claim(self, token: str, state: str) -> bool:
+        """The request for the download of token starts it: its waiting entry moves to state
+        (building or sending). False for any other token or state (a second request with a used
+        token): that request then writes no state."""
+        entry = self._entry(token)
+        if entry is None or entry[0] != DOWNLOAD_WAITING:
+            return False
+        entry[0], entry[1], entry[2] = state, "", None
+        return True
+
+    def update(self, token: str, state: str, message: str = "") -> None:
+        """New state of the download of token, with the reason of a failure; only the request
+        that claimed it calls this."""
+        entry = self._entry(token)
+        if entry is not None:
+            ends = state not in (DOWNLOAD_BUILDING, DOWNLOAD_SENDING)
+            entry[0], entry[1], entry[2] = state, message, time.monotonic() + STATUS_TTL_S if ends else None
+            self._prune()
+
+    def answer(self, token: str) -> dict[str, str]:
+        """{"state", "message"} of the download of token (see the class text for other tokens)."""
+        entry = self._entry(token)
+        if entry is None:
+            return {"state": DOWNLOAD_FAILED, "message": self.expired}
+        return {"state": entry[0], "message": entry[1]}
+
+    def _entry(self, token: str) -> list[Any] | None:
+        """The entry of token, or None; entries whose time is up are dropped first."""
+        self._prune()
+        return next((e for k, e in self._entries.items() if same_secret(token, k)), None)
+
+    def _prune(self) -> None:
+        """Drop the entries whose time is up and the oldest ends beyond STATUS_ENDED."""
+        now = time.monotonic()
+        for key in [k for k, e in self._entries.items() if e[2] is not None and now >= e[2]]:
+            del self._entries[key]
+        ended = sorted((e[2], k) for k, e in self._entries.items() if e[0] in (DOWNLOAD_DONE, DOWNLOAD_FAILED))
+        for _, key in ended[: max(0, len(ended) - STATUS_ENDED)]:
+            del self._entries[key]
+
+
+def status_answer(request: web.Request, status: DownloadStatus, unknown: str) -> web.Response:
+    """Answer of a status route: {"state", "message"} of the download of the token of the URL
+    (a token that does not have the form of one -> 404 with unknown, as its download route)."""
+    token = request.match_info["token"]
+    if not EXPORT_TOKEN_RE.fullmatch(token):
+        raise web.HTTPNotFound(text=unknown)
+    return web.json_response(status.answer(token))
+
+
+async def send_export(
+    request: web.Request, build: Callable[[str], Awaitable[tuple[Path, str]]], status: DownloadStatus
+) -> web.StreamResponse:
     """Download of a prepared export: build(token) writes the file of the single-use token
     of the URL and returns (path, download file name); an unknown token -> 404, a refused
-    one -> 409. The temporary file is deleted after sending, also when the transfer breaks."""
+    one -> 409. The temporary file is deleted after sending, also when the transfer breaks.
+    status follows the download the request claims (DownloadStatus.claim): building, sending,
+    then done or failed with the reason (the refusal, TRANSFER_INTERRUPTED when the browser
+    breaks the transfer off, else EXPORT_FAILED – that error itself goes to the middleware,
+    which logs it)."""
     token = request.match_info["token"]
     if not EXPORT_TOKEN_RE.fullmatch(token):
         raise web.HTTPNotFound(text="Unknown export")
+    claimed = status.claim(token, DOWNLOAD_BUILDING)
+    end, reason = DOWNLOAD_FAILED, EXPORT_FAILED
     try:
-        path, filename = await build(token)
-    except ShellyError as err:
-        raise web.HTTPConflict(text=str(err)) from None
-    try:
-        response = web.StreamResponse(
-            headers={
-                "Content-Type": "application/zip",
-                "Content-Disposition": f'attachment; filename="{filename}"',
-                "Content-Length": str(path.stat().st_size),
-                **SECURITY_HEADERS,
-            }
-        )
-        await response.prepare(request)
-        with path.open("rb") as handle:
-            while chunk := await asyncio.to_thread(handle.read, UPLOAD_CHUNK * 8):
-                await response.write(chunk)
-        await response.write_eof()
+        try:
+            path, filename = await build(token)
+        except ShellyError as err:
+            reason = str(err)
+            raise web.HTTPConflict(text=reason) from None
+        try:
+            response = web.StreamResponse(
+                headers={
+                    "Content-Type": "application/zip",
+                    "Content-Disposition": f'attachment; filename="{filename}"',
+                    "Content-Length": str(path.stat().st_size),
+                    **SECURITY_HEADERS,
+                }
+            )
+            await response.prepare(request)
+            if claimed:
+                status.update(token, DOWNLOAD_SENDING)
+            with path.open("rb") as handle:
+                while chunk := await asyncio.to_thread(handle.read, UPLOAD_CHUNK * 8):
+                    await response.write(chunk)
+            await response.write_eof()
+            end, reason = DOWNLOAD_DONE, ""
+        except ConnectionResetError:  # also aiohttp's ClientConnectionResetError: the browser broke it off
+            log.warning("Export download broken off by the browser")
+            reason = TRANSFER_INTERRUPTED
+        finally:
+            path.unlink(missing_ok=True)
         return response
+    except asyncio.CancelledError:
+        # While the file is built or sent: a server that cancels the handler of a closed connection (the
+        # browser went away) or the app's stop. Neither is an error of the export, and the middleware logs
+        # no cancellation, so the reason is the broken transfer, not EXPORT_FAILED with its "see the app log".
+        reason = TRANSFER_INTERRUPTED
+        raise
     finally:
-        path.unlink(missing_ok=True)
+        if claimed:
+            status.update(token, end, reason)
+
+
+async def send_download(
+    request: web.Request, response: web.Response, token: str, status: DownloadStatus | None
+) -> web.Response:
+    """Send response (a file held in memory) at once, so status can follow it (the status of
+    the download the request claimed, None if it claimed none): done, or failed with
+    TRANSFER_INTERRUPTED when the browser breaks it off. The response carries the security
+    headers itself (it is sent before the middleware sees it)."""
+    response.headers.update(SECURITY_HEADERS)
+    end, reason = DOWNLOAD_FAILED, TRANSFER_INTERRUPTED  # also the end of a cancelled request
+    try:
+        await response.prepare(request)
+        await response.write_eof()
+        end, reason = DOWNLOAD_DONE, ""
+    except ConnectionResetError:  # also aiohttp's ClientConnectionResetError (a cancellation ends the same way)
+        log.warning("Download broken off by the browser")
+    finally:
+        if status is not None:
+            status.update(token, end, reason)
+    return response
 
 
 class Handlers:

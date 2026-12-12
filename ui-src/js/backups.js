@@ -8,6 +8,7 @@ import {
   empty, emptyCard,
   filePassword, filterControl, fmt, fmtSize, formError, gateButton, guarded, icon, iconButton, input, matches, message,
   field, messageBody, modal, modalOpen, modelGen, passwordCopy, radio, searchText, searchTool, section, setTip, startDownload, t, tn,
+  awaitDownload,
   selectList, toast, ui, uploadFile, valueList, warnBox,
 } from "./core.js";
 import {blockerText} from "./devices.js";
@@ -336,16 +337,20 @@ async function openDownload(d, b, back) {
       warnBox([t("The file is sealed with this password. It is shown only here and stored nowhere – without it the file cannot be imported again."),
         t("Scripts and webhook addresses in a backup can contain secrets (tokens, keys). Keep the file and the password apart.")])),
     savedLabel],
-  [{text: t("Cancel"), cancel: true, action: back}, {text: t("Download"), kind: "primary", action: () => fetchFile(title, x, prepared, back)}], "download");
+  [{text: t("Cancel"), cancel: true, action: back},
+    {text: t("Download"), kind: "primary", action: () => fetchFile(title, x, prepared, back, true)}], "download");
   ackGate(saved);
 }
 /** The Download button of a prepared download x: the server refuses an expired download; a
- *  download through a link cannot show that answer, so the dialog checks the time itself. */
-function fetchFile(title, x, prepared, back) {
+ *  download through a link cannot show that answer, so the dialog checks the time itself. follow
+ *  (the file of an app backup): "Preparing the download …" until the server sends the file, a
+ *  refusal from its status route as an error (awaitDownload); a device backup starts it only. */
+async function fetchFile(title, x, prepared, back, follow = false) {
   if (Date.now() - prepared > x.expires_in * 1000) { message(title, t("Download expired – please start it again."), "error", "download"); return; }
-  startDownload(`api/backups/download/${encodeURIComponent(x.token)}`, x.filename);
-  modal(title, [messageBody(t("Your browser downloads {file} in a moment.", {file: x.filename}), "success")],
-    [{text: t("Close"), cancel: true, action: back}], "download");
+  const href = `api/backups/download/${encodeURIComponent(x.token)}`, buttons = [{text: t("Close"), cancel: true, action: back}];
+  if (!follow) startDownload(href, x.filename);
+  else if (!await awaitDownload(href, x.filename, {title, titleIcon: "download", waiting: t("Preparing the download …"), buttons})) return;
+  modal(title, [messageBody(t("Your browser downloads {file} in a moment.", {file: x.filename}), "success")], buttons, "download");
 }
 /** Download of a device backup (see openDownload). */
 function nativeDownload(d, b, x, back) {

@@ -173,6 +173,12 @@ const SERVER_TEXTS = [
   "This file holds backups only – import it with “Import backups” (Settings → Backups)",
   // Uploads and imports: a file system error while storing (the reason without a path)
   "Could not be stored: {error} – details in the app log",
+  // Downloads through a link: reasons of the status their dialog asks (refused, broken off)
+  "Export expired – please start it again",
+  "Download expired – please start it again",
+  "Export failed – see the app log",
+  "Transfer interrupted",
+  "Not enough free disk space for the export",
   // Answers of a Shelly and its address
   "Device not reachable ({error})",
   "The Shelly rejected the password",

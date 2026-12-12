@@ -61,6 +61,68 @@ def _export_import(c, page, f, out):
     return path, password
 
 
+def _export_failures(browser, out):
+    """Export dialog, the download refused or never started (1440 px): an export replaced by the
+    export of another tab is refused by the server (409, its status names the reason); a
+    download the browser does not start (here: its link click does nothing) shows "Preparing
+    the export …" with a spinner, then after 15 s that it was not started; status requests that
+    fail on the way (network error, 502, a page that is not JSON) are asked again."""
+    c = "export-failure-1440-light"
+    # The refused download of the replaced export is the error under test (HTTP 409)
+    ctx, page, f, errors = open_page(browser, IDLE, 1440, "light", False, ignore=("/api/firmware/export/",))
+    f.click("#tab-settings")
+    f.wait_for_selector("#store-export")
+
+    def open_export():
+        f.click("#store-export")
+        f.wait_for_selector("#dlg-body .pw-row input")
+        f.locator("#dlg-body label.check input").check()
+
+    open_export()
+    # Another tab prepares its own export: this dialog's token is replaced (no download yet)
+    status = f.evaluate("""() => fetch('api/firmware/export', {method: 'POST', body: '{}', headers: {'Content-Type': 'application/json',
+      'X-CSRF-Token': document.querySelector('meta[name=csrf]').content}}).then(r => r.status)""")
+    check(f"{c}: second export prepared", status == 200, str(status))
+    f.locator("#dlg-btns button", has_text="Export").click()
+    shown = wait_until(lambda: "Export expired – please start it again" in dialog(f)["body"], 10)
+    d = dialog(f)
+    check(f"{c}: replaced export – reason in the dialog", shown and d["title"] == "Export firmware"
+          and f.locator("#dlg-body .msg-error").count() == 1 and "downloads it" not in d["body"], d["body"][:160])
+    page.screenshot(path=out / f"store-export-{c}-refused.png")
+    f.click("#dlg-x")
+    # The browser never asks for the file (as a webview that ignores download links): the click
+    # on the download link does nothing, the status stays "waiting". A route of Playwright cannot
+    # stand in here: Chromium fetches a download past it
+    f.evaluate("""() => { const click = HTMLAnchorElement.prototype.click;
+      HTMLAnchorElement.prototype.click = function () { if (!this.download) click.call(this); }; }""")
+    failures = []
+
+    def flaky(route):
+        """The first three status requests fail as a proxy or network can let them fail."""
+        failures.append(route.request.url)
+        if len(failures) == 1:
+            route.abort()
+        elif len(failures) <= 3:
+            route.fulfill(status=502 if len(failures) == 2 else 200, content_type="text/html", body="<html>proxy</html>")
+        else:
+            route.continue_()
+
+    page.route("**/api/firmware/export/*/status", flaky)
+    open_export()
+    f.locator("#dlg-btns button", has_text="Export").click()
+    preparing = wait_until(lambda: "Preparing the export …" in dialog(f)["body"])
+    check(f"{c}: preparing with a spinner", preparing and f.locator("#dlg-body .progress .spinner").count() == 1,
+          dialog(f)["body"][:120])
+    page.screenshot(path=out / f"store-export-{c}-preparing.png")
+    shown = wait_until(lambda: "The browser did not start the download." in dialog(f)["body"], 25)
+    check(f"{c}: download not started – after 15 s", shown and f.locator("#dlg-body .msg-error").count() == 1, dialog(f)["body"][:160])
+    check(f"{c}: failed status requests asked again", len(failures) > 3, str(len(failures)))
+    page.screenshot(path=out / f"store-export-{c}-not-started.png")
+    f.click("#dlg-x")
+    check(f"{c}: no console errors", not errors, "; ".join(errors[:3]))
+    ctx.close()
+
+
 def _import_file(f, button, path, password):
     """Import step 1 of the button (#store-import, #backup-store-import) with file and
     password; waits for the summary or the refusal. Returns the dialog."""
@@ -256,6 +318,7 @@ def store_transfer(browser, out):
         check(f"{c}: no console errors", not errors, "; ".join(errors[:3]))
         ctx.close()
     _backup_store(browser, out, store_file)
+    _export_failures(browser, out)
     welcome = "Welcome – import a firmware store or backups?"
     for index, (width, scheme, embedded) in enumerate(cases):
         c = f"first-{width}-{scheme}{'-embedded' if embedded else ''}"
