@@ -36,6 +36,8 @@ export default {
   "1–30 days": "1–30 Tage",
   "1–365": "1–365",
   "; in the worst case the device is permanently broken and cannot be repaired. Jumping back to a very old version will almost certainly brick the Shelly. Settings may be lost or behave differently. Only install an older version if you knowingly accept this risk.": ", im schlimmsten Fall ist das Gerät danach dauerhaft defekt und lässt sich nicht mehr reparieren. Sprünge auf sehr alte Versionen bricken den Shelly mit an Sicherheit grenzender Wahrscheinlichkeit. Einstellungen können verloren gehen oder sich anders verhalten. Installiere eine ältere Version nur, wenn du das Risiko bewusst trägst.",
+  "A backup file (.sfmb) from this app must come from this device and needs the password shown at the download. A device backup (.zip) that a Shelly of the same model made itself needs no password: its key is asked for at the restore.":
+    "Eine Backup-Datei (.sfmb) dieser App muss von diesem Gerät stammen und braucht das beim Download angezeigte Passwort. Ein Geräte-Backup (.zip), das ein Shelly desselben Modells selbst erstellt hat, braucht kein Passwort: Sein Schlüssel wird bei der Wiederherstellung abgefragt.",
   "A backup is being restored": "Ein Backup wird wiederhergestellt",
   "A backup is being restored – please try again afterwards": "Ein Backup wird wiederhergestellt – bitte versuche es danach erneut",
   "A backup is stored automatically before every installation.": "Vor jeder Installation wird automatisch ein Backup gespeichert.",
@@ -52,6 +54,8 @@ export default {
   "A factory reset restores that setup instead of emptying the device.": "Ein Werksreset stellt diese Einrichtung wieder her, statt das Gerät zu leeren.",
   "A firewall or a separate network (VLAN, guest Wi-Fi) lies between the Shelly and Home Assistant.": "Eine Firewall oder ein getrenntes Netz (VLAN, Gast-WLAN) liegt zwischen Shelly und Home Assistant.",
   "A password action is running on this Shelly – please try again afterwards": "Auf diesem Shelly läuft eine Passwort-Aktion – bitte versuche es danach erneut",
+  "A restore always shows “Another device of the same model”: cloud, Bluetooth pairings and Matter are set up again.":
+    "Eine Wiederherstellung zeigt immer „Ein anderes Gerät desselben Modells“: Cloud, Bluetooth-Kopplungen und Matter werden neu eingerichtet.",
   "A script on the device is larger than a backup holds ({size} KB)": "Ein Skript auf dem Gerät ist größer, als ein Backup aufnimmt ({size} KB)",
   "A Shelly fetches a test address from the download server of this app. This shows before the first installation whether the address, the port and the firewall are right. Nothing is changed or installed on the device.": "Ein Shelly ruft eine Testadresse auf dem Download-Server dieser App ab. So zeigt sich vor der ersten Installation, ob Adresse, Port und Firewall stimmen. Am Gerät wird nichts geändert und nichts installiert.",
   "A Shelly fetches a test address. This shows before the first installation whether the address, the port and the firewall are right.": "Ein Shelly ruft eine Testadresse ab. So zeigt sich vor der ersten Installation, ob Adresse, Port und Firewall stimmen.",
@@ -347,6 +351,7 @@ export default {
     "Geräteadresse {address} gehört zu Home Assistant selbst oder seinem internen Netz – prüfe die IP-Adresse des Geräts in der Shelly-Integration",
   "Device address {address} is not in a private network": "Geräteadresse {address} liegt in keinem privaten Netz",
   "device backup": "Geräte-Backup",
+  "Device backup (encrypted)": "Geräte-Backup (verschlüsselt)",
   "Device backup (native)": "Geräte-Backup (nativ)",
   "Device backup of {name} stored ({size}, complete).": "Geräte-Backup von {name} gespeichert ({size}, vollständig).",
   "Device backup possible": "Geräte-Backup möglich",
@@ -612,7 +617,6 @@ export default {
   "Imported": "Importiert",
   "Imported (not confirmed by the Shelly update server)": "Importiert (nicht vom Shelly-Update-Server bestätigt)",
   "Imported with a firmware store – not confirmed by the Shelly update server yet": "Mit einer Firmware-Ablage importiert – noch nicht vom Shelly-Update-Server bestätigt",
-  "Imports a backup file that was downloaded from this app. It must come from this device (MAC address and model are checked) and needs the password shown at the download.": "Importiert eine Backup-Datei, die aus dieser App heruntergeladen wurde. Sie muss von diesem Gerät stammen (MAC-Adresse und Modell werden geprüft) und braucht das Passwort, das beim Download angezeigt wurde.",
   "In the backup": "Im Backup",
   "In the firmware folder, not part of the store – delete them when they are not needed": "Im Firmware-Ordner, aber nicht Teil der Ablage – lösche sie, wenn du sie nicht brauchst",
   "Incomplete authentication request from the Shelly": "Unvollständige Anmeldeanforderung vom Shelly",
@@ -731,6 +735,7 @@ export default {
   "missing": "fehlt",
   "Mixed": "Gemischt",
   "Model": "Modell",
+  "Model not known": "Modell nicht bekannt",
   "Model-specific": "Modellabhängig",
   "Mon": "Mo",
   "More options": "Weitere Optionen",
@@ -851,6 +856,7 @@ export default {
   "Not known yet whether this device can make a device backup – check it first.":
     "Noch nicht bekannt, ob dieses Gerät ein Geräte-Backup erstellen kann – prüfe es zuerst.",
   "Not listed": "Nicht aufgeführt",
+  "Not needed for a device backup.": "Für ein Geräte-Backup nicht nötig.",
   "Not possible now – {error}": "Jetzt nicht möglich – {error}",
   "Not protected": "Nicht geschützt",
   "not protected": "nicht geschützt",
@@ -913,6 +919,7 @@ export default {
   "optional – compared with the file": "optional – wird mit der Datei verglichen",
   "Orange": "Orange",
   "other devices reach your network through this Shelly": "andere Geräte erreichen dein Netz über diesen Shelly",
+  "Other model": "Anderes Modell",
   "Other Shellys": "Andere Shellys",
   "Output": "Ausgang",
   "Password": "Passwort",
@@ -1052,6 +1059,7 @@ export default {
   "runs at start": "läuft beim Start",
   "Same as Home Assistant ({language})": "Wie Home Assistant ({language})",
   "Same device": "Dasselbe Gerät",
+  "Same model": "Dasselbe Modell",
   "Sat": "Sa",
   "Save": "Speichern",
   "Save & restart": "Speichern & neu starten",
@@ -1309,6 +1317,8 @@ export default {
   "The file also holds {n} firmware files (export of an earlier version). They are not imported here – use “Import firmware” in the card “Firmware & Storage”.":
     "Die Datei enthält auch {n} Firmware-Dateien (Export einer früheren Version). Sie werden hier nicht importiert – nutze „Firmware importieren“ in der Karte „Firmware & Speicher“.",
   "The file contains no readable firmware ID or version – please enter them.": "Die Datei enthält keine lesbare Firmware-ID oder Version – bitte gib sie ein.",
+  "The file is a device backup; its content stays sealed with the key of the device.":
+    "Die Datei ist ein Geräte-Backup; ihr Inhalt bleibt mit dem Schlüssel des Geräts versiegelt.",
   "The file is larger than the maximum import size ({max} MB). Raise “Max. import size” in the settings first.": "Die Datei ist größer als die maximale Importgröße ({max} MB). Erhöhe zuerst „Max. Importgröße“ in den Einstellungen.",
   "The file is not part of the firmware store; it is deleted for good.": "Die Datei gehört nicht zur Firmware-Ablage; sie wird endgültig gelöscht.",
   "The file is sealed with this password. It is shown only here and stored nowhere – without it the file cannot be imported again.": "Die Datei ist mit diesem Passwort versiegelt. Es wird nur hier angezeigt und nirgends gespeichert – ohne es lässt sich die Datei nicht wieder importieren.",
@@ -1334,14 +1344,19 @@ export default {
   "The last backup ({time}) stays.": "Das letzte Backup ({time}) bleibt.",
   "The last connection test failed. If the connection fails, the installation stops.": "Der letzte Verbindungstest ist fehlgeschlagen. Schlägt die Verbindung fehl, bricht die Installation ab.",
   "The log entry is deleted for good – regardless of the filter. One entry stays that names who cleared the log.": "Der Log-Eintrag wird endgültig gelöscht – unabhängig vom Filter. Ein Eintrag bleibt, der nennt, wer das Log geleert hat.",
+  "The model matches this device.": "Das Modell passt zu diesem Gerät.",
   "The model of the device backup or of the device is not known – nothing was restored":
     "Das Modell des Geräte-Backups oder des Geräts ist nicht bekannt – nichts wurde wiederhergestellt",
+  "The model of the device backup or of this device is not known. A device backup can only be imported for a device of the same model.":
+    "Das Modell des Geräte-Backups oder dieses Geräts ist nicht bekannt. Ein Geräte-Backup kann nur für ein Gerät desselben Modells importiert werden.",
   "The new password could not be confirmed – the previously stored password was kept": "Das neue Passwort konnte nicht bestätigt werden – das bisher gespeicherte Passwort wurde behalten",
   "The new password could not be confirmed – the previously stored password was kept ({error})": "Das neue Passwort konnte nicht bestätigt werden – das bisher gespeicherte Passwort wurde behalten ({error})",
   "The newest backups of each device are kept, older ones are removed automatically; a backup marked “Kept” stays. 1–50, default 10": "Die neuesten Backups jedes Geräts bleiben erhalten, ältere werden automatisch entfernt; ein als „Behalten“ markiertes Backup bleibt. 1–50, Standard 10",
   "The newest {n} backups are kept; a backup marked “Kept” is never removed automatically.": "Die neuesten {n} Backups bleiben erhalten; ein als „Behalten“ markiertes Backup wird nie automatisch entfernt.",
   "The newest {n} per device are kept": "Die neuesten {n} je Gerät bleiben erhalten",
   "The next scheduled run stays as it is. The result is written to the log and shown under “Last run”.": "Der nächste geplante Lauf bleibt, wie er ist. Das Ergebnis steht im Log und unter „Letzter Lauf“.",
+  "The origin of this file cannot be checked. It is stored for this device. Its key is not asked for now but at the restore – keep the key of the device backup.":
+    "Die Herkunft dieser Datei lässt sich nicht prüfen. Sie wird für dieses Gerät gespeichert. Ihr Schlüssel wird nicht jetzt, sondern bei der Wiederherstellung abgefragt – bewahre den Schlüssel des Geräte-Backups auf.",
   "The password chosen when the default configuration was set.": "Das Passwort, das beim Setzen der Standardkonfiguration gewählt wurde.",
   "The password contains a character the Shelly cannot use: {char}": "Das Passwort enthält ein Zeichen, das der Shelly nicht verwenden kann: {char}",
   "The password could not be stored in this app – keep it in a safe place.":
@@ -1430,6 +1445,8 @@ export default {
   "This backup is no longer in the app – it is added to the list with its original date.": "Dieses Backup ist nicht mehr in der App – es kommt mit seinem ursprünglichen Datum in die Liste.",
   "This backup was made on another device (MAC {mac}, model {model}); the device now has MAC {own}. A backup can only be restored to the device it was made on.": "Dieses Backup stammt von einem anderen Gerät (MAC {mac}, Modell {model}); das Gerät hat jetzt die MAC {own}. Ein Backup lässt sich nur auf dem Gerät wiederherstellen, von dem es stammt.",
   "This device backup was made on a {model}; the device now is a {own}. A device backup can only be restored to a device of the same model.": "Dieses Geräte-Backup stammt von einem {model}; das Gerät ist jetzt ein {own}. Ein Geräte-Backup lässt sich nur auf ein Gerät desselben Modells wiederherstellen.",
+  "This device backup was made on a {model}; this device is a {own}. A device backup can only be imported for a device of the same model.":
+    "Dieses Geräte-Backup wurde auf einem {model} erstellt; dieses Gerät ist ein {own}. Ein Geräte-Backup kann nur für ein Gerät desselben Modells importiert werden.",
   "This device cannot restore a device backup": "Dieses Gerät kann kein Geräte-Backup wiederherstellen",
   "This device cannot run the test now (Gen 2 or newer, checked, not busy)": "Dieses Gerät kann den Test jetzt nicht ausführen (Gen 2 oder neuer, geprüft, nicht beschäftigt)",
   "This device does not offer a Bluetooth switch.": "Dieses Gerät bietet keinen Bluetooth-Schalter.",

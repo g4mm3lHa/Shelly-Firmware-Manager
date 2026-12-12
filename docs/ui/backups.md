@@ -16,7 +16,8 @@ as the UI change). Read when you change the Backups tab, a backup dialog or the 
   protected one whose password is not stored). Phones: tiles. No backup at all: one card
   with the explanation.
 - **Reasons:** tags Manual, Before update / Before downgrade (with "a → b"), Schedule (with
-  its name), Before restore; "Imported" as a second tag. Gen 1 without readable actions:
+  its name), Before restore, Uploaded (a device backup imported as ZIP file: no reason of its
+  own, approved 2026-12-12); "Imported" as a second tag. Gen 1 without readable actions:
   yellow tag "Actions not readable".
 - **Firmware column:** a Gen1 string ("20230913-114008/v1.14.0-gcb84623") wraps right after
   its "/" (build date, then version; a part breaks inside only when it alone is too wide) in
@@ -52,7 +53,16 @@ as the UI change). Read when you change the Backups tab, a backup dialog or the 
   backup". A file the check refuses (wrong password, no backup file) brings back step 1
   with the file, the password and the reason (`common.md`, input errors); a file of
   another device or one stored already shows the reason in step 2 ("Close"). Imported backups are marked "Imported" and "Kept"; nothing is changed on the
-  device.
+  device. Device backup (ZIP file, approved 2026-12-12, one button for both; the server tells
+  them apart by the content): while a `.zip` file is chosen the password field is hidden and
+  the hint "Not needed for a device backup." stands in its place; "Check file" needs the file
+  only (a `.zip` the server takes for an app backup file brings the field back). Step 2: row
+  "Backup" = "date · Uploaded", contents "Complete device backup"; check list "Device backup
+  (encrypted)", "Same model", "Not stored yet" (green), then a yellow box (origin cannot be
+  checked, key asked at the restore – keep it; a restore always shows "Another device of the
+  same model"). Another model: red line "Other model" ("made on a MODEL (APP); this device is
+  a MODEL (APP)"), unknown model: red "Model not known", only "Close". Not encrypted, no
+  manifest: back to step 1 with the reason.
 - **Back up now (F14):** tab button opens the dialog "Back up now" (All Shellys / Selected
   devices, hint text, blue "Back up n devices"). While it runs: progress line with bar and
   the devices done so far; then the result per device as check list (green stored, yellow
@@ -148,7 +158,8 @@ as the UI change). Read when you change the Backups tab, a backup dialog or the 
 - **Download:** the device's own ZIP; dialog with value list (type Device backup
   (native)), yellow box (device key, not an app password; without the key no restore),
   with stored keys a section "Key of the backup" (hidden, "Show key"); "Download" only after
-  the tick "I understand"; it starts the download only (no "Preparing" step). No import of such a file.
+  the tick "I understand"; it starts the download only (no "Preparing" step). Such a file can be
+  imported again with "Import backup" (see Import).
 - **Restore:** title "Restore device backup?"; section "Restore to" (select): the backup's
   own device preselected while it is listed (marked "(device of the backup)"), else
   "Choose a device"; offered are only listed devices of the same model with sure device
@@ -159,7 +170,8 @@ as the UI change). Read when you change the Backups tab, a backup dialog or the 
   refused (preview and restore). The check list and the key refer to the chosen device; a
   change reads it again. Own device no longer listed: Restore stays enabled for device
   backups (app backups: own device only). Check list: same device (green) or "Another
-  device of the same model" (yellow: cloud, Bluetooth pairings and Matter set up again),
+  device of the same model" (yellow: cloud, Bluetooth pairings and Matter set up again;
+  always for an uploaded device backup, also in the result),
   another model (red, only "Close"), firmware supports the restore, reachable, key stored
   in this app (then section "Key" with the hint "The stored key is used.", BEFUNDE-rc1 A3;
   else a required key field). Red box (file system erased, ALL replaced,

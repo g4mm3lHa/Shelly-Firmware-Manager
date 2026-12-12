@@ -36,6 +36,8 @@ export default {
   "1–30 days": "1–30 dagen",
   "1–365": "1–365",
   "; in the worst case the device is permanently broken and cannot be repaired. Jumping back to a very old version will almost certainly brick the Shelly. Settings may be lost or behave differently. Only install an older version if you knowingly accept this risk.": "; in het slechtste geval is het apparaat daarna blijvend defect en niet meer te repareren. Een sprong terug naar een zeer oude versie maakt de Shelly vrijwel zeker onbruikbaar. Instellingen kunnen verloren gaan of zich anders gedragen. Installeer alleen een oudere versie als je dit risico bewust accepteert.",
+  "A backup file (.sfmb) from this app must come from this device and needs the password shown at the download. A device backup (.zip) that a Shelly of the same model made itself needs no password: its key is asked for at the restore.":
+    "Een back-upbestand (.sfmb) van deze app moet van dit apparaat komen en heeft het wachtwoord nodig dat bij de download werd getoond. Een apparaatback-up (.zip) die een Shelly van hetzelfde model zelf heeft gemaakt, heeft geen wachtwoord nodig: de sleutel wordt bij het herstellen gevraagd.",
   "A backup is being restored": "Er wordt een back-up teruggezet",
   "A backup is being restored – please try again afterwards": "Er wordt een back-up teruggezet – probeer het daarna opnieuw",
   "A backup is stored automatically before every installation.": "Voor elke installatie wordt automatisch een back-up opgeslagen.",
@@ -52,6 +54,8 @@ export default {
   "A factory reset restores that setup instead of emptying the device.": "Een fabrieksreset herstelt die inrichting in plaats van het apparaat leeg te maken.",
   "A firewall or a separate network (VLAN, guest Wi-Fi) lies between the Shelly and Home Assistant.": "Een firewall of een apart netwerk (VLAN, gastwifi) ligt tussen de Shelly en Home Assistant.",
   "A password action is running on this Shelly – please try again afterwards": "Er loopt een wachtwoordactie op deze Shelly – probeer het daarna opnieuw",
+  "A restore always shows “Another device of the same model”: cloud, Bluetooth pairings and Matter are set up again.":
+    "Een herstel toont altijd „Een ander apparaat van hetzelfde model”: cloud, Bluetooth-koppelingen en Matter worden opnieuw ingesteld.",
   "A script on the device is larger than a backup holds ({size} KB)": "Een script op het apparaat is groter dan een back-up bevat ({size} KB)",
   "A Shelly fetches a test address from the download server of this app. This shows before the first installation whether the address, the port and the firewall are right. Nothing is changed or installed on the device.": "Een Shelly haalt een testadres op van de downloadserver van deze app. Zo blijkt vóór de eerste installatie of adres, poort en firewall kloppen. Op het apparaat wordt niets gewijzigd of geïnstalleerd.",
   "A Shelly fetches a test address. This shows before the first installation whether the address, the port and the firewall are right.": "Een Shelly haalt een testadres op. Zo blijkt vóór de eerste installatie of adres, poort en firewall kloppen.",
@@ -347,6 +351,7 @@ export default {
     "Apparaatadres {address} hoort bij Home Assistant zelf of zijn interne netwerk – controleer het IP-adres van het apparaat in de Shelly-integratie",
   "Device address {address} is not in a private network": "Apparaatadres {address} ligt niet in een privénetwerk",
   "device backup": "apparaatback-up",
+  "Device backup (encrypted)": "Apparaatback-up (versleuteld)",
   "Device backup (native)": "Apparaatback-up (native)",
   "Device backup of {name} stored ({size}, complete).": "Apparaatback-up van {name} opgeslagen ({size}, volledig).",
   "Device backup possible": "Apparaatback-up mogelijk",
@@ -611,7 +616,6 @@ export default {
   "Imported": "Geïmporteerd",
   "Imported (not confirmed by the Shelly update server)": "Geïmporteerd (niet bevestigd door de Shelly-updateserver)",
   "Imported with a firmware store – not confirmed by the Shelly update server yet": "Geïmporteerd met een firmwareopslag – nog niet bevestigd door de Shelly-updateserver",
-  "Imports a backup file that was downloaded from this app. It must come from this device (MAC address and model are checked) and needs the password shown at the download.": "Importeert een back-upbestand dat van deze app is gedownload. Het moet van dit apparaat komen (MAC-adres en model worden gecontroleerd) en het bij het downloaden getoonde wachtwoord is nodig.",
   "In the backup": "In de back-up",
   "In the firmware folder, not part of the store – delete them when they are not needed": "In de firmwaremap, maar geen onderdeel van de opslag – verwijder ze als ze niet nodig zijn",
   "Incomplete authentication request from the Shelly": "Onvolledig aanmeldverzoek van de Shelly",
@@ -730,6 +734,7 @@ export default {
   "missing": "ontbreekt",
   "Mixed": "Gemengd",
   "Model": "Model",
+  "Model not known": "Model niet bekend",
   "Model-specific": "Modelspecifiek",
   "Mon": "ma",
   "More options": "Meer opties",
@@ -850,6 +855,7 @@ export default {
   "Not known yet whether this device can make a device backup – check it first.":
     "Nog niet bekend of dit apparaat een apparaatback-up kan maken – controleer het eerst.",
   "Not listed": "Niet vermeld",
+  "Not needed for a device backup.": "Niet nodig voor een apparaatback-up.",
   "Not possible now – {error}": "Nu niet mogelijk – {error}",
   "Not protected": "Niet beveiligd",
   "not protected": "niet beveiligd",
@@ -912,6 +918,7 @@ export default {
   "optional – compared with the file": "optioneel – wordt met het bestand vergeleken",
   "Orange": "Oranje",
   "other devices reach your network through this Shelly": "andere apparaten bereiken je netwerk via deze Shelly",
+  "Other model": "Ander model",
   "Other Shellys": "Overige Shelly’s",
   "Output": "Uitgang",
   "Password": "Wachtwoord",
@@ -1051,6 +1058,7 @@ export default {
   "runs at start": "draait bij het starten",
   "Same as Home Assistant ({language})": "Zoals Home Assistant ({language})",
   "Same device": "Hetzelfde apparaat",
+  "Same model": "Hetzelfde model",
   "Sat": "za",
   "Save": "Opslaan",
   "Save & restart": "Opslaan en herstarten",
@@ -1308,6 +1316,8 @@ export default {
   "The file also holds {n} firmware files (export of an earlier version). They are not imported here – use “Import firmware” in the card “Firmware & Storage”.":
     "Het bestand bevat ook {n} firmwarebestanden (export van een eerdere versie). Die worden hier niet geïmporteerd – gebruik “Firmware importeren” in de kaart “Firmware en opslag”.",
   "The file contains no readable firmware ID or version – please enter them.": "Het bestand bevat geen leesbaar firmware-ID of leesbare versie – voer ze in.",
+  "The file is a device backup; its content stays sealed with the key of the device.":
+    "Het bestand is een apparaatback-up; de inhoud blijft verzegeld met de sleutel van het apparaat.",
   "The file is larger than the maximum import size ({max} MB). Raise “Max. import size” in the settings first.": "Het bestand is groter dan de maximale importgrootte ({max} MB). Verhoog eerst “Max. importgrootte” in de instellingen.",
   "The file is not part of the firmware store; it is deleted for good.": "Het bestand maakt geen deel uit van de firmwareopslag; het wordt definitief verwijderd.",
   "The file is sealed with this password. It is shown only here and stored nowhere – without it the file cannot be imported again.": "Het bestand is met dit wachtwoord verzegeld. Het wordt alleen hier getoond en nergens opgeslagen – zonder dit wachtwoord kan het bestand niet opnieuw worden geïmporteerd.",
@@ -1333,14 +1343,19 @@ export default {
   "The last backup ({time}) stays.": "De laatste back-up ({time}) blijft behouden.",
   "The last connection test failed. If the connection fails, the installation stops.": "De laatste verbindingstest is mislukt. Als de verbinding mislukt, stopt de installatie.",
   "The log entry is deleted for good – regardless of the filter. One entry stays that names who cleared the log.": "De logregel wordt definitief verwijderd – ongeacht het filter. Eén regel blijft staan waarin staat wie het log heeft gewist.",
+  "The model matches this device.": "Het model past bij dit apparaat.",
   "The model of the device backup or of the device is not known – nothing was restored":
     "Het model van de apparaatback-up of van het apparaat is niet bekend – er is niets teruggezet",
+  "The model of the device backup or of this device is not known. A device backup can only be imported for a device of the same model.":
+    "Het model van de apparaatback-up of van dit apparaat is niet bekend. Een apparaatback-up kan alleen worden geïmporteerd voor een apparaat van hetzelfde model.",
   "The new password could not be confirmed – the previously stored password was kept": "Het nieuwe wachtwoord kon niet worden bevestigd – het eerder opgeslagen wachtwoord is behouden",
   "The new password could not be confirmed – the previously stored password was kept ({error})": "Het nieuwe wachtwoord kon niet worden bevestigd – het eerder opgeslagen wachtwoord is behouden ({error})",
   "The newest backups of each device are kept, older ones are removed automatically; a backup marked “Kept” stays. 1–50, default 10": "De nieuwste back-ups van elk apparaat blijven bewaard, oudere worden automatisch verwijderd; een back-up gemarkeerd als “Bewaard” blijft staan. 1–50, standaard 10",
   "The newest {n} backups are kept; a backup marked “Kept” is never removed automatically.": "De nieuwste {n} back-ups blijven bewaard; een back-up gemarkeerd als “Bewaard” wordt nooit automatisch verwijderd.",
   "The newest {n} per device are kept": "De nieuwste {n} per apparaat blijven bewaard",
   "The next scheduled run stays as it is. The result is written to the log and shown under “Last run”.": "De volgende geplande run blijft ongewijzigd. Het resultaat wordt in het log geschreven en getoond onder “Laatste run”.",
+  "The origin of this file cannot be checked. It is stored for this device. Its key is not asked for now but at the restore – keep the key of the device backup.":
+    "De herkomst van dit bestand kan niet worden gecontroleerd. Het wordt voor dit apparaat opgeslagen. De sleutel wordt niet nu maar bij het herstellen gevraagd – bewaar de sleutel van de apparaatback-up.",
   "The password chosen when the default configuration was set.": "Het wachtwoord dat bij het instellen van de standaardconfiguratie is gekozen.",
   "The password contains a character the Shelly cannot use: {char}": "Het wachtwoord bevat een teken dat de Shelly niet kan gebruiken: {char}",
   "The password could not be stored in this app – keep it in a safe place.":
@@ -1428,6 +1443,8 @@ export default {
   "This backup is no longer in the app – it is added to the list with its original date.": "Deze back-up staat niet meer in de app – hij wordt met zijn oorspronkelijke datum aan de lijst toegevoegd.",
   "This backup was made on another device (MAC {mac}, model {model}); the device now has MAC {own}. A backup can only be restored to the device it was made on.": "Deze back-up is op een ander apparaat gemaakt (MAC {mac}, model {model}); het apparaat heeft nu MAC {own}. Een back-up kan alleen worden teruggezet op het apparaat waarop hij is gemaakt.",
   "This device backup was made on a {model}; the device now is a {own}. A device backup can only be restored to a device of the same model.": "Deze apparaatback-up is gemaakt op een {model}; het apparaat is nu een {own}. Een apparaatback-up kan alleen worden teruggezet op een apparaat van hetzelfde model.",
+  "This device backup was made on a {model}; this device is a {own}. A device backup can only be imported for a device of the same model.":
+    "Deze apparaatback-up is gemaakt op een {model}; dit apparaat is een {own}. Een apparaatback-up kan alleen worden geïmporteerd voor een apparaat van hetzelfde model.",
   "This device cannot restore a device backup": "Dit apparaat kan geen apparaatback-up terugzetten",
   "This device cannot run the test now (Gen 2 or newer, checked, not busy)": "Dit apparaat kan de test nu niet uitvoeren (Gen 2 of nieuwer, gecontroleerd, niet bezig)",
   "This device does not offer a Bluetooth switch.": "Dit apparaat biedt geen Bluetooth-schakelaar.",

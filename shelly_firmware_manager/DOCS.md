@@ -773,7 +773,8 @@ The download icon saves one backup as a file (`.sfmb`). The app generates a pass
 shows it once and seals the file with it – without the password the file cannot be
 imported. The dialog shows whether the file was sent or why not (see
 [Troubleshooting](#troubleshooting)). **Import backup** in the **Backups** dialog of a device takes such a file and
-its password; the file must come from this device. An imported backup is marked
+its password; the file must come from this device. It also takes a device backup (`.zip`,
+see [Device backups (native)](#device-backups-native)). An imported backup is marked
 **Imported** and **Kept**; restoring it is a separate step. All backups together move to
 another instance with **Export backups** (see [Moving the backups](#moving-the-backups)).
 
@@ -827,6 +828,17 @@ backups](#moving-the-backups)).
 **Download** of a device backup saves the device's own file (`device-backup-…zip`), still
 encrypted with the device key – no password of this app. The dialog asks you to tick **I
 understand** and, while keys are stored, shows the key of the backup on request.
+
+**Import backup** in the **Backups** dialog of a device also takes a device backup
+(`.zip`) that a Shelly of the same model made itself, for example in its own web interface
+or with this app on another system. It needs no password: the file stays encrypted with the
+key of the device that made it. The check reads only the list of files and the manifest:
+the backup must be encrypted, and the manifest must name the model and app of the device.
+The backup is stored for this device with the date and firmware of its manifest, listed as
+**Uploaded**, **Imported** and **Kept**. The app cannot check where the file comes from or
+whether you have its key, so keep the key; a wrong one shows only at the restore (the device
+refuses it and nothing is changed). Its restore always shows **Another device of the same
+model**: set up cloud, Bluetooth pairings and Matter again afterwards.
 
 **Restore** of a device backup first asks where to restore it (**Restore to**): the device
 of the backup is preselected while it is listed; you can also choose another listed device
@@ -1201,7 +1213,7 @@ Gen2+ firmware is downloaded over HTTPS only.
 | Not reachable (device details) | The device did not answer its last check. **Try again** shows whether Home Assistant still knows its address, whether the port is open and whether the device answers; check the device, its network and its address in the Shelly integration |
 | Back up now: "App backup stored (the device cannot do a device backup)" | The device does not list device backups (firmware older than 2.2.0, or a model without them); it got an app backup instead. Update the firmware and try again |
 | The device did not come back within 2 minutes (device backup) | The device restarted for its device backup and did not answer again in time; nothing was stored. Check that it is powered and in the Wi-Fi, then try again |
-| The device backup is not encrypted – it was discarded | The device delivered a backup without encryption, which would hold the Wi-Fi password in clear; the app never keeps one. A backup counts as encrypted when its manifest says so and every other file in it is encrypted. Try again; if it repeats, report the firmware version and the warning in the app log (it names the files of the backup and whether each one was encrypted, never their content) |
+| The device backup is not encrypted – it was discarded | The device delivered a backup without encryption, which would hold the Wi-Fi password in clear; the app never keeps one. **Import backup** says the same for a `.zip` file that is no encrypted device backup (no manifest, not encrypted, no ZIP file); nothing is stored. A backup counts as encrypted when its manifest says so and every other file in it is encrypted. Try again; if it repeats, report the firmware version and the warning in the app log (it names the files of the backup and whether each one was encrypted, never their content) |
 | No device backup without stored keys (schedule) | **Store keys of device backups** was switched off, so schedules of device backups were paused. Switch it on again, or change the schedule to **App backup**, and save the schedule |
 | No device backup without stored keys (schedule run) | **Store keys of device backups** was switched off while the schedule ran: the devices still waiting were not restarted, and a device backup made just then was not stored. Switch it on again and run the schedule again, or change it to **App backup** |
 | The device could not create the backup (…) | The Shelly refused or failed to write its device backup; nothing was stored. Check that the device has enough free space and runs current firmware, then try again |
@@ -1310,6 +1322,7 @@ Gen2+ firmware is downloaded over HTTPS only.
 | Schedule run: … not reachable / refused (notification) | Some devices did not answer or refused the change. The log entry of the run names them; check those devices |
 | Backup before the installation failed – nothing was installed: … | The device could not be backed up (not reachable, password missing). Solve the reason named after the colon and install again, or switch **Back up before every installation** off in the Settings tab |
 | No Backup: Protected, and its password is not stored in this app | Store the device password in the row menu → **Device password**; then **Back up now** |
+| Other model / Model not known (Import backup) | The manifest of the device backup names another model or app than the device, or one of them is not known (e.g. the device was not checked yet). A device backup can only be imported for a device of the same model: open **Import backup** in the dialog of such a device, or check the device first |
 | Another device (Restore backup? / Import backup) | The backup was made on another device (MAC address or model differ). A backup can only be restored or imported for the device it was made on |
 | Device not reachable (Restore backup?) | The comparison needs the device. Check that it is on and reachable, then open **Restore** again |
 | … not applied (result of a restore) | The device refused a value or does not know the setting (other firmware). The result names each one; set it in the Shelly's own web interface if needed. The state before is stored as backup **Before restore** |
@@ -1457,6 +1470,8 @@ in the firmware store and **Allow downgrades** is switched on (see
   documentation are English only.
 - The connection test of the download server needs a Shelly of Gen 2 or newer; Gen1
   devices cannot fetch a test address.
+- An imported device backup (`.zip`): where it was made and whether its key fits cannot be
+  checked before the restore; it is assigned to the device it was imported for.
 - Exports and backup downloads: the dialog follows a download until the app has sent the
   file; whether the browser saved it is not shown – check the downloads of the browser.
 - Scheduled installations: at most 7 days ahead, once, and not for devices removed from
