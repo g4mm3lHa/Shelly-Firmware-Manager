@@ -69,6 +69,10 @@ BACKUP_IMPORT_PREFIX = PART_PREFIX + "backup-store-import-"  # staged backup imp
 BACKUP_STORE_IMPORT = "backup-store-import"  # kind of the transfer in parts of a backup import
 
 EXPORT_TTL_S = 600  # a prepared export must be downloaded within 10 min
+# Refusal of the download of an unknown, used or expired export (also its status, see web_base.DownloadStatus)
+EXPORT_EXPIRED = "Export expired – please start it again"
+# Refusal of an export without the free disk space for it (step 1, and step 2 again: also its status)
+EXPORT_NO_SPACE = "Not enough free disk space for the export"
 
 IMPORT_TTL_S = 900  # a staged import that is not confirmed within 15 min is dropped
 
@@ -320,7 +324,7 @@ class Transfers(FirmwareStore):
         if not self.firmware:
             raise ShellyError("The firmware store is empty – nothing to export")
         if self._free_space() < self.store_size() + SPACE_MARGIN:
-            raise ShellyError("Not enough free disk space for the export")
+            raise ShellyError(EXPORT_NO_SPACE)
         token, password = await self._prepare_sealing(self._export, user)
         sources = [self._source(m) for m in self.firmware.values()]
         return {
@@ -340,9 +344,9 @@ class Transfers(FirmwareStore):
         use). Returns (path, download file name); the caller sends and deletes it."""
         pending = self._export.take(token)
         if pending is None:
-            raise ShellyError("Export expired – please start it again")
+            raise ShellyError(EXPORT_EXPIRED)
         if self._free_space() < self.store_size() + SPACE_MARGIN:
-            raise ShellyError("Not enough free disk space for the export")
+            raise ShellyError(EXPORT_NO_SPACE)
         target = data_paths.FW_DIR / f"{EXPORT_PREFIX}{secrets.token_hex(8)}"
         snapshot = {n: dict(m) for n, m in self.firmware.items()}
         try:
@@ -378,7 +382,7 @@ class Transfers(FirmwareStore):
         if not entries:
             raise ShellyError("No backups stored – nothing to export")
         if self._free_space() < self._backups_size() + SPACE_MARGIN:
-            raise ShellyError("Not enough free disk space for the export")
+            raise ShellyError(EXPORT_NO_SPACE)
         token, password = await self._prepare_sealing(self._backup_store_export, user)
         return {
             "token": token,
@@ -396,9 +400,9 @@ class Transfers(FirmwareStore):
         Returns (path, download file name); the caller sends and deletes it."""
         pending = self._backup_store_export.take(token)
         if pending is None:
-            raise ShellyError("Export expired – please start it again")
+            raise ShellyError(EXPORT_EXPIRED)
         if self._free_space() < self._backups_size() + SPACE_MARGIN:
-            raise ShellyError("Not enough free disk space for the export")
+            raise ShellyError(EXPORT_NO_SPACE)
         target = data_paths.FW_DIR / f"{EXPORT_PREFIX}{secrets.token_hex(8)}"
         listed = [dict(e) for e in self.backups.entries]
         backups, left_out = await asyncio.to_thread(self._export_backups, listed, pending["key"], pending["salt"])

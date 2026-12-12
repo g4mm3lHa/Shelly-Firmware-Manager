@@ -768,7 +768,9 @@ function deviceCard(title, rows, head, headExtra, section) {
     }
     tbody.append(tr);
   }
-  const node = card(null, null, h, box("div", "dev-scroll", box("table", "dev-table", tableHead(), tbody)));
+  const scroll = box("div", "dev-scroll", box("table", "dev-table", tableHead(), tbody));
+  scroll.addEventListener("scroll", () => syncFades([scroll]), {passive: true});
+  const node = card(null, null, h, scroll);
   node.dataset.section = section;
   return node;
 }
@@ -783,7 +785,20 @@ function fitTables() {
     if (name) table.style.setProperty("--dev-min", `${table.offsetWidth - name.offsetWidth + DEVICE_MIN}px`);
   }
 }
-WIDE.addEventListener("change", fitTables);
+WIDE.addEventListener("change", () => { fitTables(); syncFades(); });
+// Soft edges of a sideways scrolling table (style.css, touch screens only): the frame .dev-scroll
+// gets "fade-start" while more of the table lies left of the visible part and "fade-end" while
+// more lies right of it; neither while the table fits. EDGE_SLACK: 1 px tolerance for rounded widths.
+const EDGE_SLACK = 1;
+/** Set the fade classes of the given frames (default: all device tables) – all read first, then all written. */
+function syncFades(frames = document.querySelectorAll("#dev-cards .dev-scroll")) {
+  const edges = [...frames].map(s => {
+    const rest = s.scrollWidth - s.clientWidth;
+    return [s, rest > EDGE_SLACK && s.scrollLeft > EDGE_SLACK, rest > EDGE_SLACK && s.scrollLeft < rest - EDGE_SLACK];
+  });
+  for (const [s, start, end] of edges) { s.classList.toggle("fade-start", start); s.classList.toggle("fade-end", end); }
+}
+addEventListener("resize", () => syncFades(), {passive: true});
 // Kinds of the Shellys of other integrations and where they are updated
 const OTHER_KINDS = {blu_gateway: "BLU TRV", bluetooth: "BLU (Bluetooth)", zha: "Zigbee (ZHA)", zigbee2mqtt: "Zigbee2MQTT",
   mqtt: "MQTT", matter: "Matter"};
@@ -874,6 +889,7 @@ export function renderDevices() {
     scroll.scrollLeft = left;
     if (scroll.scrollLeft) scroll.dataset.restored = "1";   // its scroll event leaves an open row menu open
   }
+  syncFades();
   refreshRowMenu();
 }
 // ---- CSV export

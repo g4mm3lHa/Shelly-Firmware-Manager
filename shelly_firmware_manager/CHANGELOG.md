@@ -1,5 +1,24 @@
 # Changelog
 
+## 3.15.3
+
+Release candidate. Exports and backup downloads show in their dialog whether the file is
+sent or why not; on touch screens the devices table fades out at its edges.
+
+Changes in rc1
+
+Changed
+- Devices tab (touch screens, table from 701 px): the table fades out over 24 px at an
+  edge with more columns beyond it; the scroll bar strip stays unfaded.
+- Export firmware, Export backups and the download of an app backup: the dialog shows
+  "Preparing …" until the app sends the file, then the success text.
+
+Fixed
+- A refused or failed export or backup download (expired, no free space, connection
+  lost) shows its reason in the dialog instead of a success message.
+- A download the browser or the Home Assistant app never started is reported after 15 s
+  ("The browser did not start the download.").
+
 ## 3.15.2
 
 Released 2026-12-11. Device details show the health of a device, read live; Bluetooth

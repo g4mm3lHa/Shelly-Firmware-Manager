@@ -108,13 +108,25 @@ as the UI change). Read when you change the Settings tab, the firmware store or 
   "Export" is enabled only after it and starts the browser download. A prepared export
   that is older than its download period is refused in the dialog ("Export expired –
   please start it again.", 2026-11-21); too little free disk space is reported when the
-  dialog opens. The firmware store export holds firmware only; its hint names the own
+  dialog opens. After "Export" the dialog shows "Preparing the export …" with a spinner and
+  asks the server every second how the download goes (status route of the token); once the
+  server sends the file it shows the success text and stops asking (whether the browser saves
+  it, the page cannot see; a transfer broken off after that is not shown: the asking ends
+  at "sending", approved 2026-12-11); a refusal or a failure while the file is built replaces it with the reason as
+  an error (e.g. "Export expired – please start it again" after an export of another tab that
+  was not started yet – an export already started keeps its own outcome, "Not enough free disk
+  space for the export", "Export failed – see the app log", "Transfer interrupted" when the
+  connection closes while the file is built); a download the browser does not request within
+  15 s: "The browser did not start the download."; a status request that fails (network,
+  Ingress) is asked again, after 30 s without an answer: "The app did not answer – check the
+  downloads of your browser." Closing the dialog ends the asking. The outcome is kept in memory for
+  a short time only, never stored and no entry of the Logs tab (3.15.3, approved 2026-12-11). The firmware store export holds firmware only; its hint names the own
   export of the backups in the card "Backups" (BEFUNDE-rc2 A1).
 - **Backup export (BEFUNDE-rc2 A1, no mockup – the dialog of the firmware store export one to
   one):** "Export backups": value list (backups of device settings, with the device backups
   among them, size, file name), its own generated password (copy icon, shown only here), the
-  same yellow seal box, "I have saved the password", "Export" only after it; the expiry check
-  and the free-space refusal as above; "No backups stored – nothing to export" when the dialog
+  same yellow seal box, "I have saved the password", "Export" only after it; the expiry check,
+  the free-space refusal and "Preparing the export …" with its outcome as above; "No backups stored – nothing to export" when the dialog
   opens. While the export holds device backups, a section "Keys of the device backups" with
   "Show stored keys" lists the keys stored in this app (see `backups.md`, keys in the backup
   export; BEFUNDE-rc1 A4).

@@ -35,6 +35,13 @@ as the UI change). Read when you change the Backups tab, a backup dialog or the 
   (device, backup, contents, file), generated password in a read-only field with copy
   icon, yellow box (sealed with it, shown only here, stored nowhere; as in the store
   export), yellow box about secrets in scripts and webhooks, checkbox "I have saved the password"; blue "Download" enabled only after it.
+  After it "Preparing the download …" with a spinner until the server sends the file, then
+  the success text ("Your browser downloads <file> in a moment.") and no further asking (a
+  transfer broken off after that is not shown); a refusal (e.g. "Download expired – please
+  start it again" after another download was prepared), a download the browser does not
+  request within 15 s ("The browser did not start the download.") or 30 s without an answer
+  of the status route (as the export in `settings.md`) as an error; "Close" (also X, Escape) leads back to the device's "Backups" dialog in every step
+  and ends the asking (as the export in `settings.md`, 3.15.3, approved 2026-12-11).
 - **Import:** button "Import backup" in the device's "Backups" dialog. Step 1: file +
   password, blue "Check file" (enabled with both). Step 2: success icon, value list, check
   list (Seal intact, Same device, Not stored yet – all three green), blue "Import
@@ -137,7 +144,7 @@ as the UI change). Read when you change the Backups tab, a backup dialog or the 
 - **Download:** the device's own ZIP; dialog with value list (type Device backup
   (native)), yellow box (device key, not an app password; without the key no restore),
   with stored keys a section "Key of the backup" (hidden, "Show key"); "Download" only after
-  the tick "I understand". No import of such a file.
+  the tick "I understand"; it starts the download only (no "Preparing" step). No import of such a file.
 - **Restore:** title "Restore device backup?"; section "Restore to" (select): the backup's
   own device preselected while it is listed (marked "(device of the backup)"), else
   "Choose a device"; offered are only listed devices of the same model with sure device

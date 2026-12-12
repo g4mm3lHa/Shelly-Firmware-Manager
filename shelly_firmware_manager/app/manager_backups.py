@@ -89,6 +89,8 @@ DEVICE_RUN_SLOW = "The device did not finish within 10 minutes – nothing was s
 UPLOAD_SLOW = "The device did not take the device backup within 10 minutes – nothing was restored"
 
 DOWNLOAD_TTL_S = 600  # a prepared download must be fetched within 10 min
+# Refusal of the download of an unknown, used or expired token (also its status, see web_base.DownloadStatus)
+DOWNLOAD_EXPIRED = "Download expired – please start it again"
 
 IMPORT_TTL_S = 900  # a staged backup file that is not imported within 15 min is dropped
 
@@ -2094,7 +2096,7 @@ class Backups(DeviceSettings):
         use; another token is refused and leaves it). Logged."""
         pending = self._backup_download.take(token)
         if pending is None:
-            raise ShellyError("Download expired – please start it again")
+            raise ShellyError(DOWNLOAD_EXPIRED)
         log.info("%s: backup downloaded by %s", pending["device"], pending["user"])
         self.events.add(
             "backup", event="downloaded", device=pending["device"], backup_at=pending["backup_at"],

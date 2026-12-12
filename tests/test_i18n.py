@@ -234,6 +234,7 @@ def _sent_texts() -> list[str]:
     import manager_devices
     import manager_installs
     import manager_store
+    import manager_transfer
     import shelly
     import shelly_backup
     import shelly_cloud
@@ -302,6 +303,12 @@ def _sent_texts() -> list[str]:
         shelly_net.home_assistant_text("X"),
         # A file system error while an upload or import is stored (the reason without a path)
         web_base.STORAGE_FAILED.format(error="X"),
+        # Downloads through a link: the reasons of the status their dialog asks (web_base.DownloadStatus)
+        manager_transfer.EXPORT_EXPIRED,
+        manager_transfer.EXPORT_NO_SPACE,
+        manager_backups.DOWNLOAD_EXPIRED,
+        web_base.EXPORT_FAILED,
+        web_base.TRANSFER_INTERRUPTED,
         # A Gen2+ firmware ID the offer request refuses (device message of a check)
         shelly_cloud.INVALID_FW_ID,
     ]

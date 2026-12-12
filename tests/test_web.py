@@ -492,9 +492,11 @@ async def test_state_shows_the_downgrade_marker(mgr, net):
 
 async def test_one_time_downloads_answer_get_only(client):
     """Web, downloads with a one-time token (firmware store export, backup export, backup
-    file): a HEAD is refused (405) and never reaches the handler that uses the token up."""
+    file): a HEAD is refused (405) and never reaches the handler that uses the token up; their
+    status routes answer GET only as well."""
     for path in ("/api/firmware/export/", "/api/backups/store/export/", "/api/backups/download/"):
         assert (await client.head(path + "0" * 32)).status == 405, path
+        assert (await client.head(path + "0" * 32 + "/status")).status == 405, path
 
 
 async def test_http_store_export_and_import(client, mgr, net):

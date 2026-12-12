@@ -10,6 +10,8 @@ import hashlib
 import hmac
 import io
 import json
+import os
+import re
 import secrets
 import time
 import zipfile
@@ -26,6 +28,10 @@ import pytest
 import shelly
 import shelly_backup
 import store_transfer
+import web_base
+import web_ui
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
 from backup_store import BackupError, BackupStore
 from conftest import A, B, C
 from fake_shelly import SCRIPT, FakeGen1, FakeShelly
@@ -2061,6 +2067,130 @@ async def test_http_backup_store_export_and_import(backed, net, shellys):
     finally:
         await c.close()
 
+
+async def test_http_download_status_of_backup_export_and_backup(backed, net, shellys):
+    """Backup export and download of one backup, status routes of their dialogs: waiting after
+    the preparation, done after the download (a second request with the used token is refused
+    and leaves it, so does a new preparation); a replaced token that was not started or an
+    unknown one answers the expired text of its kind
+    ("Cache-Control: no-store", GET only, the token form of the download)."""
+    mgr = backed
+    backup = await mgr.backup_now(A, "alice")
+    c = await web_client(mgr)
+    hdr = {"X-CSRF-Token": c.csrf}
+
+    async def status(path):
+        r = await c.get(f"{path}/status")
+        assert r.status == 200 and r.headers["Cache-Control"] == "no-store"
+        return await r.json()
+
+    async def settled(path):
+        """Status once it is no longer "sending" (the end is written just after the last byte): max 2 s."""
+        answer = await status(path)
+        for _ in range(100):
+            if answer["state"] != "sending":
+                break
+            await asyncio.sleep(0.02)
+            answer = await status(path)
+        return answer
+
+    try:
+        waiting, done = {"state": "waiting", "message": ""}, {"state": "done", "message": ""}
+        for prepare, base, expired in (
+            ("/api/backups/store/export", "/api/backups/store/export", manager_transfer.EXPORT_EXPIRED),
+            (f"/api/backups/{backup['id']}/download", "/api/backups/download", manager_backups.DOWNLOAD_EXPIRED),
+        ):
+            token = (await (await c.post(prepare, json={}, headers=hdr)).json())["token"]
+            assert await status(f"{base}/{token}") == waiting, base
+            assert await status(f"{base}/{'0' * 32}") == {"state": "failed", "message": expired}
+            assert (await c.get(f"{base}/zz/status")).status == 404
+            assert (await c.head(f"{base}/{token}/status")).status == 405
+            r = await c.get(f"{base}/{token}")
+            assert r.status == 200 and len(await r.read()) > 0
+            assert await settled(f"{base}/{token}") == done
+            assert (await c.get(f"{base}/{token}")).status == 409
+            assert await status(f"{base}/{token}") == done
+            newer = (await (await c.post(prepare, json={}, headers=hdr)).json())["token"]
+            assert await status(f"{base}/{token}") == done  # a new preparation leaves a started download
+            newest = (await (await c.post(prepare, json={}, headers=hdr)).json())["token"]
+            assert await status(f"{base}/{newer}") == {"state": "failed", "message": expired}  # replaced, not started
+            assert await status(f"{base}/{newest}") == waiting
+    finally:
+        await c.close()
+
+
+async def test_http_download_status_names_why_it_failed(backed, net, shellys, monkeypatch):
+    """Backup export and download of one backup, status routes: a refused backup export answers
+    its reason, an unexpected error of its build (a real one: the target folder is missing) the
+    hint to the app log, never a path; a download of one backup whose time ran out in the manager
+    answers the expired text as the end of that download."""
+    mgr = backed
+    backup = await mgr.backup_now(A, "alice")
+    c = await web_client(mgr)
+    hdr = {"X-CSRF-Token": c.csrf}
+
+    async def status(path):
+        return await (await c.get(f"{path}/status")).json()
+
+    try:
+        base = "/api/backups/store/export"
+        token = (await (await c.post(base, json={}, headers=hdr)).json())["token"]
+        free_space = type(mgr)._free_space
+        monkeypatch.setattr(type(mgr), "_free_space", lambda _self: 0)
+        assert (await c.get(f"{base}/{token}")).status == 409
+        assert await status(f"{base}/{token}") == {"state": "failed", "message": manager_transfer.EXPORT_NO_SPACE}
+        monkeypatch.setattr(type(mgr), "_free_space", free_space)
+        monkeypatch.setattr(manager_transfer, "EXPORT_PREFIX", "missing-folder/export-")
+        token = (await (await c.post(base, json={}, headers=hdr)).json())["token"]
+        r = await c.get(f"{base}/{token}")
+        assert r.status == 500 and "missing-folder" not in await r.text()
+        assert await status(f"{base}/{token}") == {"state": "failed", "message": web_base.EXPORT_FAILED}
+        token = (await (await c.post(f"/api/backups/{backup['id']}/download", json={}, headers=hdr)).json())["token"]
+        mgr._backup_download.drop()  # its time is up in the manager
+        assert (await c.get(f"/api/backups/download/{token}")).status == 409
+        assert await status(f"/api/backups/download/{token}") == {
+            "state": "failed", "message": manager_backups.DOWNLOAD_EXPIRED}
+    finally:
+        await c.close()
+
+
+class AppServer(TestServer):
+    """Test server whose handlers run on when the client goes away, as in main.start_site
+    (the default test server cancels them instead)."""
+
+    async def _make_runner(self, **kwargs):
+        return web.AppRunner(self.app, **{**kwargs, "handler_cancellation": False})
+
+
+@pytest.mark.parametrize("server", [AppServer, TestServer], ids=["write-fails", "handler-cancelled"])
+async def test_backup_export_broken_off_while_sending(backed, net, shellys, server):
+    """Backup export dialog: a browser that breaks the transfer off ends the status as "Transfer
+    interrupted" and the temporary file is deleted. The real export is padded to a size far
+    above the socket buffers (backups alone are small), so the connection closes mid-file."""
+    mgr = backed
+    await mgr.backup_now(A, "alice")
+    build = mgr.build_backup_store_export
+
+    async def padded(token, app_version):
+        path, filename = await build(token, app_version)
+        with path.open("ab") as handle:
+            handle.write(os.urandom(32 * 1024 * 1024))
+        return path, filename
+
+    mgr.build_backup_store_export = padded
+    base = "/api/backups/store/export"
+    async with TestClient(server(web_ui.build_ui_app(mgr, ingress_ip="127.0.0.1"))) as c:
+        c.csrf = re.search(r'name="csrf" content="([0-9a-f]{64})"', await (await c.get("/")).text()).group(1)
+        token = (await (await c.post(base, json={}, headers={"X-CSRF-Token": c.csrf})).json())["token"]
+        r = await c.get(f"{base}/{token}")
+        assert r.status == 200 and len(await r.content.readexactly(4096)) == 4096
+        assert (await (await c.get(f"{base}/{token}/status")).json())["state"] == "sending"
+        r.close()  # the connection is closed with most of the file unread
+        async with asyncio.timeout(10):
+            while (answer := await (await c.get(f"{base}/{token}/status")).json())["state"] == "sending":
+                await asyncio.sleep(0.05)
+        assert answer == {"state": "failed", "message": web_base.TRANSFER_INTERRUPTED}
+        assert not any(p.name.startswith(manager_transfer.EXPORT_PREFIX) for p in data_paths.FW_DIR.iterdir())
 
 
 async def test_http_backups(backed, net, shellys):
