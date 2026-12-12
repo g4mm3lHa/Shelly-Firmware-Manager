@@ -5,6 +5,12 @@
 Release candidate. Exports and backup downloads show in their dialog whether the file is
 sent or why not; on touch screens the devices table fades out at its edges.
 
+Changes in rc2
+
+Fixed
+- An export broken off on the way (e.g. by the Home Assistant app on Android) shows
+  "Transfer interrupted" instead of "Export failed", without an error in the app log.
+
 Changes in rc1
 
 Changed

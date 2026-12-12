@@ -9,6 +9,8 @@ import io
 import json
 import os
 import re
+import socket
+import struct
 import zipfile
 
 import backup_store
@@ -805,3 +807,39 @@ async def test_export_broken_off_while_sending(mgr, net, server):
                 await asyncio.sleep(0.05)
         assert answer == {"state": "failed", "message": web_base.TRANSFER_INTERRUPTED}
         assert not any(n.startswith(manager_transfer.EXPORT_PREFIX) for n in os_listdir())
+
+
+async def test_export_reset_while_the_writer_waits(mgr, net, caplog):
+    """Export dialog (store and backup export, both sent by web_base.send_export): a browser whose
+    connection is reset (RST) while the server waits for room in its full send buffer – aiohttp then
+    ends the wait with a plain ConnectionError("Connection lost") – ends the status as "Transfer
+    interrupted" with one warning and no unexpected error in the app log; the temporary file is
+    deleted. Real transport with a raw socket client, handlers not cancelled (as in main.start_site)."""
+    store(mgr, "Plus1", "1.3.0", content=os.urandom(16 * 1024 * 1024))
+    caplog.set_level("WARNING", logger="sfm.ui")
+    loop = asyncio.get_running_loop()
+    async with TestClient(AppServer(web_ui.build_ui_app(mgr, ingress_ip="127.0.0.1"))) as client:
+        page = await (await client.get("/")).text()
+        client.csrf = re.search(r'name="csrf" content="([0-9a-f]{64})"', page).group(1)
+        token = (await prepare_http(client))["token"]
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)  # the server's writer pauses soon
+            sock.setblocking(False)
+            async with asyncio.timeout(10):
+                await loop.sock_connect(sock, (client.host, client.port))
+                request = f"GET /api/firmware/export/{token} HTTP/1.1\r\nHost: {client.host}\r\n\r\n"
+                await loop.sock_sendall(sock, request.encode())
+                head = b""
+                while b"\r\n\r\n" not in head:  # the response head only, the file stays unread
+                    head += await loop.sock_recv(sock, 1024) or pytest.fail("connection closed")
+                assert head.startswith(b"HTTP/1.1 200 ")
+                while not any(c.writing_paused for c in client.server.runner.server.connections):
+                    await asyncio.sleep(0.02)  # the handler waits in drain()
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))  # close sends RST
+        async with asyncio.timeout(10):
+            while (answer := await export_status(client, token))["state"] == "sending":
+                await asyncio.sleep(0.05)
+    assert answer == {"state": "failed", "message": web_base.TRANSFER_INTERRUPTED}
+    assert not any(n.startswith(manager_transfer.EXPORT_PREFIX) for n in os_listdir())
+    records = [r for r in caplog.records if r.name == "sfm.ui"]
+    assert [r.getMessage() for r in records] == ["Export download broken off by the browser"], caplog.text

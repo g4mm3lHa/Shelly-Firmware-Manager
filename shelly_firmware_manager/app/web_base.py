@@ -266,7 +266,10 @@ async def send_export(
                     await response.write(chunk)
             await response.write_eof()
             end, reason = DOWNLOAD_DONE, ""
-        except ConnectionResetError:  # also aiohttp's ClientConnectionResetError: the browser broke it off
+        except ConnectionError:
+            # The browser broke it off: ConnectionResetError, aiohttp's ClientConnectionResetError (a write
+            # to the closed connection) or a plain ConnectionError("Connection lost") (the connection lost
+            # while the write waited for room in the full send buffer).
             log.warning("Export download broken off by the browser")
             reason = TRANSFER_INTERRUPTED
         finally:
@@ -296,7 +299,10 @@ async def send_download(
         await response.prepare(request)
         await response.write_eof()
         end, reason = DOWNLOAD_DONE, ""
-    except ConnectionResetError:  # also aiohttp's ClientConnectionResetError (a cancellation ends the same way)
+    except ConnectionError:
+        # The browser broke it off: ConnectionResetError, aiohttp's ClientConnectionResetError or a plain
+        # ConnectionError("Connection lost") while the write waited for room in the full send buffer (a
+        # cancellation ends the same way, without the warning).
         log.warning("Download broken off by the browser")
     finally:
         if status is not None:
