@@ -17,10 +17,12 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   from 701 px the table keeps the CSS widths of its shown columns plus 220 px for
   "Device" (measured after rendering, `--dev-min`) and scrolls sideways inside its card
   (cards, header and toolbar stay); thin bar in the line colour, visible while there is
-  more to scroll (Android, also the HA app, shows only its own bar while swiping;
-  kept so, decision 2026-11-29 – a fade at the edge is a backlog idea); a new
-  rendering keeps the scroll position. Phone tiles below 701 px
-  unchanged.
+  more to scroll (Android, also the HA app, shows only its own bar while swiping);
+  on touch screens (`pointer: coarse`) the edge with more table behind it fades out
+  over 24 px (`fade-start` / `fade-end` on `.dev-scroll`, set by `devices.js` on scroll,
+  resize and every rendering; both in the middle, none while the table fits), the lower
+  8 px with the bar stay unmasked (approved 2026-12-11); a new rendering keeps the
+  scroll position. Phone tiles below 701 px unchanged.
 - **Columns (2026-11-22):** round icon at the right end
   of the toolbar (desktop only); popover like sort and filter: title "Columns", one entry
   per data column with ✓ while shown (a click keeps the popover open), "Reset columns"

@@ -712,6 +712,47 @@ export function startDownload(href, filename) {
   const a = el("a"); a.href = href; a.download = filename;
   document.body.append(a); a.click(); a.remove();
 }
+// Download followed by its dialog (awaitDownload): the status route is asked every second; a
+// browser that has not asked for the file within the second time did not start the download;
+// no answer of the status route for the third time ends the following (the app did not answer);
+// a request broken off waits the fourth time for another request of the link (the Home Assistant
+// app on Android hands the link to the download manager of the system, which asks for it again)
+const DOWNLOAD_POLL_MS = 1000, DOWNLOAD_START_MS = 15000, DOWNLOAD_LOST_MS = 30000, DOWNLOAD_RETRY_MS = 10000;
+/** Start a download through a link and follow it in the open dialog to its end: while the server
+ *  prepares the file the dialog shows `waiting` with a spinner, while it sends the file "Your browser
+ *  downloads the file …", and it asks the status route of the link (`${href}/status`). Resolves true
+ *  once the server has sent the last byte (the caller shows its success text; whether the browser
+ *  saves the file the page does not see). A request broken off while the link serves another one
+ *  (interrupted) waits DOWNLOAD_RETRY_MS for that request before its message ("Transfer interrupted")
+ *  counts as the end. A refusal or a transfer broken off for good (failed, e.g. "Transfer interrupted"),
+ *  that end, a download the browser did not start within DOWNLOAD_START_MS or no answer of the
+ *  status route for DOWNLOAD_LOST_MS (a failed request – network, 401/5xx of Ingress, no JSON – is asked
+ *  again until then) replace it with the reason as an error; a transfer of any length is followed while
+ *  the server answers. Closing the dialog or another step ends the polling. buttons: those of the
+ *  dialog meanwhile. */
+export async function awaitDownload(href, filename, {title, titleIcon, waiting, buttons}) {
+  startDownload(href, filename);
+  const text = el("span", waiting), note = box("div", "progress", el("span", null, "spinner"), text);
+  note.setAttribute("role", "status");
+  modal(title, [note], buttons, titleIcon);
+  const started = Date.now(), sending = t("Your browser downloads the file …");
+  let answered = started, interrupted = 0;  // interrupted: since when the state "interrupted" is answered
+  for (;;) {
+    await new Promise(resolve => setTimeout(resolve, DOWNLOAD_POLL_MS));
+    if (!note.isConnected) return false;
+    let x = null;  // a failed request or an answer without a state is asked again (see DOWNLOAD_LOST_MS)
+    try { const a = await api(`${href}/status`); if (a?.state) { x = a; answered = Date.now(); } } catch { /* asked again */ }
+    if (!note.isConnected) return false;
+    if (x?.state === "done") return true;
+    if (x?.state === "sending" && text.textContent !== sending) text.textContent = sending;
+    if (x?.state === "interrupted") interrupted ||= Date.now(); else if (x) interrupted = 0;
+    const error = x?.state === "failed" ? serverText(x.message)
+      : interrupted && Date.now() - interrupted >= DOWNLOAD_RETRY_MS ? serverText(x?.message || "Transfer interrupted")
+      : x?.state === "waiting" && Date.now() - started >= DOWNLOAD_START_MS ? t("The browser did not start the download.")
+      : !x && Date.now() - answered >= DOWNLOAD_LOST_MS ? t("The app did not answer – check the downloads of your browser.") : "";
+    if (error) { modal(title, [messageBody(error, "error")], buttons, titleIcon); return false; }
+  }
+}
 /** The action button of the open dialog (the last one); enabled only while ready() is
  *  true, checked again on every change of the inputs. */
 export function gateButton(ready, ...inputs) {

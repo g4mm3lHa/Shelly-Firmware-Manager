@@ -624,6 +624,20 @@ button.cell-link:disabled{color:inherit;opacity:1}
   .dev-scroll::-webkit-scrollbar-thumb{background:var(--line);border-radius:3px}
   .dev-scroll::-webkit-scrollbar-track{background:transparent;margin:0 16px}
   @supports not selector(::-webkit-scrollbar){.dev-scroll{scrollbar-width:thin;scrollbar-color:var(--line) transparent}}
+  /* Touch screens (Android shows its bar only while swiping): the edge with more table behind it
+     fades out over 24 px (classes fade-start / fade-end of devices.js); two mask layers – the
+     horizontal fade above, the lower 8 px with the bar fully shown; the mask is alpha only, so
+     light and dark look alike */
+  @media (pointer:coarse){
+    .dev-scroll{--fade-s:0px;--fade-e:0px;
+      --fade-mask:linear-gradient(to right,transparent,#000 var(--fade-s),#000 calc(100% - var(--fade-e)),transparent),linear-gradient(#000,#000)}
+    .dev-scroll.fade-start{--fade-s:24px}
+    .dev-scroll.fade-end{--fade-e:24px}
+    .dev-scroll:is(.fade-start,.fade-end){
+      -webkit-mask-image:var(--fade-mask);-webkit-mask-size:100% calc(100% - 8px),100% 8px;
+      -webkit-mask-position:top,bottom;-webkit-mask-repeat:no-repeat;
+      mask-image:var(--fade-mask);mask-size:100% calc(100% - 8px),100% 8px;mask-position:top,bottom;mask-repeat:no-repeat}
+  }
 }
 /* Battery device marker after the name; IP of a sleeping battery device dimmed */
 .battery{display:inline-flex;flex:none;color:var(--secondary-text-color)}

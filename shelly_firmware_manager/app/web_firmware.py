@@ -13,17 +13,20 @@ import data_paths
 from aiohttp import web
 from events import user_from
 from manager import Manager
+from manager_transfer import EXPORT_EXPIRED
 from shelly import ShellyError
 from shelly_cloud import FW_NAME_RE, MAX_FW_SIZE
 from web_base import (
     UPLOAD_CHUNK,
     Background,
+    DownloadStatus,
     Handlers,
     guarded,
     json_body,
     not_stored,
     part_headers,
     send_export,
+    status_answer,
     translated,
 )
 
@@ -35,6 +38,7 @@ class FirmwareRoutes(Handlers):
         """app_version: written into store exports."""
         super().__init__(mgr, background)
         self.app_version = app_version
+        self.export_status = DownloadStatus(EXPORT_EXPIRED)  # the download of the prepared store export
 
     def firmware_name_from(self, request: web.Request, unknown: bool = False) -> str:
         """Validated firmware file name from the URL; names the store does not list
@@ -122,14 +126,25 @@ class FirmwareRoutes(Handlers):
 
     async def store_export(self, request: web.Request) -> web.StreamResponse:
         """Step 1 of a store export: generate the export password (returned once) and
-        a single-use token for the download."""
+        the token of the download (valid until manager_core.DOWNLOAD_GRACE_S after the file was
+        sent completely once)."""
         await json_body(request)
-        return web.json_response(await guarded(self.mgr.prepare_export(user_from(request.headers))))
+        prepared = await guarded(self.mgr.prepare_export(user_from(request.headers)))
+        self.export_status.prepared(prepared["token"], prepared["expires_in"])
+        return web.json_response(prepared)
 
     async def store_export_download(self, request: web.Request) -> web.StreamResponse:
-        """Step 2: the export ZIP as download (token from step 1, single use). The
-        temporary file is deleted after sending, also when the transfer breaks."""
-        return await send_export(request, lambda token: self.mgr.build_export(token, self.app_version))
+        """Step 2: the export ZIP as download (token from step 1; each request writes its own
+        file, see web_base.send_export). The temporary file is deleted after sending, also when
+        the transfer breaks."""
+        return await send_export(
+            request, lambda token: self.mgr.build_export(token, self.app_version), self.mgr.export_sent,
+            self.export_status,
+        )
+
+    async def store_export_status(self, request: web.Request) -> web.StreamResponse:
+        """State of the download of step 2 for the export dialog (web_base.DownloadStatus)."""
+        return status_answer(request, self.export_status, "Unknown export")
 
     async def store_import(self, request: web.Request) -> web.StreamResponse:
         """Step 1 of a store import: the export file (or one part of it, see

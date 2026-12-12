@@ -20,6 +20,7 @@ from features.devices import (
     _security_strip,
     _short_versions,
     _test_now_device,
+    _touch_fade,
 )
 from features.firmware_tab import _downgrade, _firmware_delete_and_upload, _firmware_tab, _sorting_and_downgrade
 from features.logs import _logs
@@ -31,6 +32,7 @@ def firmware_store(browser, out):
     --full adds 430 px dark and 1440 px light."""
     cases = (((360, "light", True), (430, "dark", False), (1440, "dark", False), (1440, "light", False)) if FULL
              else ((360, "light", True), (1440, "dark", False)))
+    _touch_fade(browser, out)
     for index, (width, scheme, embedded) in enumerate(cases):
         last = index == len(cases) - 1
         case = f"features-{width}-{scheme}{'-embedded' if embedded else ''}"

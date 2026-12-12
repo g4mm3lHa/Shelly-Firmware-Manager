@@ -6,6 +6,7 @@ import re
 from playwright.sync_api import Error as PlaywrightError
 
 from features.base import (
+    FEATURES,
     OVERFLOW_JS,
     check,
     dialog,
@@ -650,6 +651,65 @@ def _narrow_table(c):
               before > 0 and after["left"] == before and f.locator("#rowmenu").is_visible(), f"{before} {after}")
         page.keyboard.press("Escape")
     page.set_viewport_size(size)
+
+
+FADE_JS = """() => { const s = document.querySelector('#dev-cards .dev-scroll'), st = getComputedStyle(s);
+  return {start: s.classList.contains('fade-start'), end: s.classList.contains('fade-end'), left: s.scrollLeft,
+    rest: s.scrollWidth - s.clientWidth, mask: st.maskImage || st.webkitMaskImage, size: st.maskSize || st.webkitMaskSize,
+    coarse: matchMedia('(pointer:coarse)').matches}; }"""
+
+
+def _touch_fade(browser, out):
+    """Soft edges of the sideways scrolling table: at 800 px on a touch screen (pointer: coarse) the frame
+    carries fade-end at the start, both classes in the middle and fade-start at the end, with a two-layer
+    mask (horizontal fade above, the lower 8 px with the bar unmasked); the open row menu is no part of
+    the masked frame; with a mouse no mask; at 1440 px the table fits: no class. Own contexts on demo
+    "features" (8805), screenshot of the middle position."""
+    case, errors = "fade-800-touch", []
+
+    def fresh(touch):
+        """New light page at 800 px on the demo, page errors collected."""
+        ctx = browser.new_context(viewport={"width": 800, "height": 900}, color_scheme="light", has_touch=touch)
+        page = ctx.new_page()
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.goto(FEATURES + "/ui/")
+        page.wait_for_selector("#dev-cards .dev-scroll")
+        return ctx, page
+
+    ctx, page = fresh(True)
+    first = page.evaluate(FADE_JS)
+    check(f"{case}: touch emulation matches pointer: coarse, the table scrolls", first["coarse"] and first["rest"] > 1, str(first))
+    check(f"{case}: start – fade-end only, two-layer mask", not first["start"] and first["end"] and first["mask"].count("linear-gradient") == 2
+          and "24px" in first["mask"] and first["size"] == "100% calc(100% - 8px), 100% 8px", str(first))
+    page.evaluate("() => { const s = document.querySelector('#dev-cards .dev-scroll'); s.scrollLeft = (s.scrollWidth - s.clientWidth) / 2; }")
+    middle = wait_until(lambda: (r := page.evaluate(FADE_JS))["start"] and r["end"] and r)
+    check(f"{case}: middle – fade-start and fade-end", bool(middle), str(page.evaluate(FADE_JS)))
+    # A viewport shot from the card's top: an element shot taller than the viewport is painted without the mask
+    page.evaluate("() => document.querySelector('#dev-cards .card[data-section]').scrollIntoView()")
+    page.screenshot(path=out / f"{case}-middle.png")
+    page.evaluate("() => { const s = document.querySelector('#dev-cards .dev-scroll'); s.scrollLeft = s.scrollWidth; }")
+    end = wait_until(lambda: (r := page.evaluate(FADE_JS))["start"] and not r["end"] and r)
+    check(f"{case}: end – fade-start only", bool(end), str(page.evaluate(FADE_JS)))
+    # The row menu opens outside the masked frame (fixed in the page): fully shown at the faded edge
+    page.wait_for_timeout(300)   # the scroll event passes before the tap
+    page.locator("#dev-cards .card[data-section] td.c-menu button").first.tap()
+    page.wait_for_selector("#rowmenu button")
+    outside = page.evaluate("() => { const m = document.getElementById('rowmenu'); return !m.closest('.dev-scroll') && getComputedStyle(m).maskImage === 'none'; }")
+    check(f"{case}: the open row menu lies outside the masked frame", outside and page.locator("#rowmenu").is_visible())
+    page.keyboard.press("Escape")
+    # A new rendering keeps the classes of the kept position
+    page.evaluate("() => document.getElementById('dev-search').dispatchEvent(new Event('input'))")
+    kept = wait_until(lambda: (r := page.evaluate(FADE_JS))["start"] and not r["end"] and r)
+    check(f"{case}: a new rendering keeps the classes", bool(kept), str(page.evaluate(FADE_JS)))
+    page.set_viewport_size({"width": 1440, "height": 900})
+    wide = wait_until(lambda: (r := page.evaluate(FADE_JS))["rest"] <= 1 and not r["start"] and not r["end"] and r)
+    check("fade-1440-touch: the table fits – no class, no mask", bool(wide) and wide["mask"] == "none", str(page.evaluate(FADE_JS)))
+    ctx.close()
+    ctx, page = fresh(False)
+    mouse = page.evaluate(FADE_JS)
+    check("fade-800-mouse: pointer: fine – no mask", not mouse["coarse"] and mouse["rest"] > 1 and mouse["mask"] == "none", str(mouse))
+    ctx.close()
+    check(f"{case}: no page errors", not errors, "; ".join(errors[:3]))
 
 
 def _sections(c):

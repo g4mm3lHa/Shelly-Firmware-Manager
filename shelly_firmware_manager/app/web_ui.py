@@ -235,9 +235,12 @@ def build_ui_app(mgr: Manager, ingress_ip: str = INGRESS_PROXY_IP, app_version: 
     app.router.add_post("/api/firmware/upload/confirm", firmware.firmware_upload_confirm)
     app.router.add_post("/api/firmware/upload/cancel", firmware.firmware_upload_cancel)
     app.router.add_post("/api/firmware/export", firmware.store_export)
-    # The three downloads of a one-time token answer GET only: a HEAD (which add_get accepts
-    # otherwise) would use the token up without sending the file
+    # The three downloads through a token (a few requests, until one sent the file completely) answer
+    # GET only: a HEAD (which add_get accepts otherwise) would use a request of the token up without
+    # sending the file. Each has a status route
+    # (GET only as well) that its dialog asks while the browser fetches the file
     app.router.add_get("/api/firmware/export/{token}", firmware.store_export_download, allow_head=False)
+    app.router.add_get("/api/firmware/export/{token}/status", firmware.store_export_status, allow_head=False)
     app.router.add_post("/api/firmware/import", firmware.store_import, name=IMPORT_ROUTE)
     app.router.add_post("/api/firmware/import/check", firmware.store_import_check)
     app.router.add_post("/api/firmware/import/confirm", firmware.store_import_confirm)
@@ -255,11 +258,13 @@ def build_ui_app(mgr: Manager, ingress_ip: str = INGRESS_PROXY_IP, app_version: 
     app.router.add_post("/api/backups/restore/clear", backups.restore_clear)
     app.router.add_post("/api/backups/store/export", backups.backup_store_export)
     app.router.add_get("/api/backups/store/export/{token}", backups.backup_store_export_download, allow_head=False)
+    app.router.add_get("/api/backups/store/export/{token}/status", backups.backup_store_export_status, allow_head=False)
     app.router.add_post("/api/backups/store/import", backups.backup_store_import, name=BACKUP_STORE_IMPORT_ROUTE)
     app.router.add_post("/api/backups/store/import/check", backups.backup_store_import_check)
     app.router.add_post("/api/backups/store/import/confirm", backups.backup_store_import_confirm)
     app.router.add_post("/api/backups/store/import/cancel", backups.backup_store_import_cancel)
     app.router.add_get("/api/backups/download/{token}", backups.backup_download_file, allow_head=False)
+    app.router.add_get("/api/backups/download/{token}/status", backups.backup_download_status, allow_head=False)
     app.router.add_post("/api/backups/import/check", backups.backup_import_check)
     app.router.add_post("/api/backups/import/confirm", backups.backup_import_confirm)
     app.router.add_post("/api/backups/import/cancel", backups.backup_import_cancel)

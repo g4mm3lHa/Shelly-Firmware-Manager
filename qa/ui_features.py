@@ -35,7 +35,9 @@ Suites, in this order (the last three change the demo state in their last case):
                       table and tile, tooltip with the full strings, pre-release kept, Gen1
                       unchanged (_short_versions); section "Device health" of the device
                       details (_device_health: tiles, weak signal, overtemperature, asleep,
-                      not readable, not available, reading).
+                      not readable, not available, reading); soft edges of the table at
+                      800 px with touch (classes at start, middle, end; mask), none with a
+                      mouse or at 1440 px (_touch_fade).
                       Demo "features" on 8805 (and "idle" 8801, "missing" 8804).
 - store_transfer      Settings block "Firmware store" and card "Device Passwords",
                       export (password once, download), import (check, counts,
@@ -43,7 +45,10 @@ Suites, in this order (the last three change the demo state in their last case):
                       confirmation), first-start question with both imports and
                       notice bar, files above the Ingress limit sent in parts; block
                       "Backup store" in the card Backups (export, each import refuses
-                      the file of the other, import of the stored backups). Demos
+                      the file of the other, import of the stored backups); export
+                      failures (export replaced by another tab: reason in the dialog;
+                      "Preparing the export …" with spinner; failed status requests
+                      asked again; not started after 15 s). Demos
                       "idle" 8801, "first" 8806 (Skip changes it: last case only) and
                       "features" 8808 (backup store, stores nothing new).
 - backups             Backups tab (cards, rows, reasons), "Backups" dialog of a device, restore

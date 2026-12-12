@@ -26,18 +26,25 @@ from aiohttp import web
 from backup_store import ID_RE as BACKUP_ID_RE
 from events import user_from
 from manager import Manager
+from manager_backups import DOWNLOAD_EXPIRED
+from manager_transfer import EXPORT_EXPIRED
 from shelly import ShellyError
 from web_base import (
+    DOWNLOAD_FAILED,
+    DOWNLOAD_SENDING,
     EXPORT_TOKEN_RE,
     UPLOAD_CHUNK,
     Background,
+    DownloadStatus,
     Handlers,
     confirmed_body,
     guarded,
     json_body,
     not_stored,
     part_headers,
+    send_download,
     send_export,
+    status_answer,
     translated,
 )
 
@@ -49,6 +56,8 @@ class BackupRoutes(Handlers):
         """app_version: written into backup exports."""
         super().__init__(mgr, background)
         self.app_version = app_version
+        self.export_status = DownloadStatus(EXPORT_EXPIRED)  # the download of the prepared backup export
+        self.download_status = DownloadStatus(DOWNLOAD_EXPIRED)  # the prepared download of one backup
 
     def backup_id_from(self, request: web.Request) -> str:
         """Validated ID of a stored backup from the URL; unknown IDs -> 404."""
@@ -190,27 +199,43 @@ class BackupRoutes(Handlers):
 
     async def backup_download(self, request: web.Request) -> web.StreamResponse:
         """Step 1 of a download: generate the password of the file (returned once)
-        and a single-use token for the download (a device backup: its archive, no password)."""
+        and the token of the download, valid until manager_core.DOWNLOAD_GRACE_S after the file
+        was sent completely once (a device backup: its archive, no password)."""
         backup_id = self.backup_id_from(request)
         await json_body(request)
-        return web.json_response(
-            await guarded(self.mgr.prepare_backup_download(backup_id, user_from(request.headers)))
-        )
+        prepared = await guarded(self.mgr.prepare_backup_download(backup_id, user_from(request.headers)))
+        self.download_status.prepared(prepared["token"], prepared["expires_in"])
+        return web.json_response(prepared)
 
     async def backup_download_file(self, request: web.Request) -> web.StreamResponse:
-        """Step 2: the backup as a file encrypted with the password of step 1 (token
-        from step 1, single use)."""
+        """Step 2: the backup as a file encrypted with the password of step 1 (token from step
+        1; it serves further requests until manager_core.DOWNLOAD_GRACE_S after the file was sent
+        completely once, see manager_core.Pending.use). A request with a ticket of the status writes the states of
+        that ticket (sending, then its end; a refusal is its end as well); a request the status
+        gives no ticket changes nothing there (web_base.DownloadStatus.claim)."""
         token = request.match_info["token"]
         if not EXPORT_TOKEN_RE.fullmatch(token):
             raise web.HTTPNotFound(text="Unknown download")
-        content, filename = translated(lambda: self.mgr.take_backup_download(token), bad=())
-        return web.Response(
+        status = self.download_status
+        ticket = status.claim(token, DOWNLOAD_SENDING)
+        try:
+            content, filename = self.mgr.use_backup_download(token)
+        except ShellyError as err:
+            if ticket is not None:
+                status.update(token, ticket, DOWNLOAD_FAILED, str(err))
+            raise web.HTTPConflict(text=str(err)) from None
+        response = web.Response(
             body=content,
             headers={
                 "Content-Type": "application/octet-stream",
                 "Content-Disposition": f'attachment; filename="{filename}"',
             },
         )
+        return await send_download(request, response, token, self.mgr.backup_download_sent, status, ticket)
+
+    async def backup_download_status(self, request: web.Request) -> web.StreamResponse:
+        """State of the download of step 2 for the download dialog (web_base.DownloadStatus)."""
+        return status_answer(request, self.download_status, "Unknown download")
 
     async def backup_import(self, request: web.Request) -> web.StreamResponse:
         """Step 1 of the import of a backup file for a device: the raw file as body
@@ -241,14 +266,25 @@ class BackupRoutes(Handlers):
         return web.json_response({"ok": True})
 
     async def backup_store_export(self, request: web.Request) -> web.StreamResponse:
-        """Step 1 of a backup export: generate the export password (returned once) and a
-        single-use token for the download."""
+        """Step 1 of a backup export: generate the export password (returned once) and the
+        token of the download (valid until manager_core.DOWNLOAD_GRACE_S after the file was sent
+        completely once)."""
         await json_body(request)
-        return web.json_response(await guarded(self.mgr.prepare_backup_store_export(user_from(request.headers))))
+        prepared = await guarded(self.mgr.prepare_backup_store_export(user_from(request.headers)))
+        self.export_status.prepared(prepared["token"], prepared["expires_in"])
+        return web.json_response(prepared)
 
     async def backup_store_export_download(self, request: web.Request) -> web.StreamResponse:
-        """Step 2: the backup export ZIP as download (token from step 1, single use)."""
-        return await send_export(request, lambda token: self.mgr.build_backup_store_export(token, self.app_version))
+        """Step 2: the backup export ZIP as download (token from step 1; each request writes its
+        own file, see web_base.send_export)."""
+        return await send_export(
+            request, lambda token: self.mgr.build_backup_store_export(token, self.app_version),
+            self.mgr.backup_store_export_sent, self.export_status,
+        )
+
+    async def backup_store_export_status(self, request: web.Request) -> web.StreamResponse:
+        """State of the download of step 2 for the backup export dialog (web_base.DownloadStatus)."""
+        return status_answer(request, self.export_status, "Unknown export")
 
     async def backup_store_import(self, request: web.Request) -> web.StreamResponse:
         """Step 1 of a backup import: the export file (or one part of it, see
