@@ -1,8 +1,9 @@
 """Playwright UI checks of the device list, menus, dialogs and tabs in the HA default
 theme (light/dark), standalone and embedded like the HA panel.
 
-Runs against demo.py servers ("idle" on 8801, "busy" on 8802; qa/run_ui.py starts
-them); writes screenshots and results.json to <shots-dir>.
+Runs against demo.py servers ("idle" on 8801, "busy" on 8802 with the default
+SFM_DEMO_BASE, see qa/common.py; qa/run_ui.py starts them); writes screenshots and
+results.json to <shots-dir>.
 Usage: python qa/ui_test.py <shots-dir> [--full]
 Default (per change): quick matrix of 5 cases – 360 px light embedded, 430 px
 dark, 1440 px dark, busy 360 px light and busy 1440 px dark. --full: all 13 cases
@@ -13,14 +14,14 @@ import re
 import sys
 from pathlib import Path
 
-from common import launch
+from common import demo_url, launch
 from playwright.sync_api import sync_playwright
 
 ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
 FULL = "--full" in sys.argv
 OUT = Path(ARGS[0] if ARGS else "shots")
 OUT.mkdir(exist_ok=True)
-IDLE, BUSY = "http://127.0.0.1:8801", "http://127.0.0.1:8802"
+IDLE, BUSY = demo_url(1), demo_url(2)
 results = []
 
 

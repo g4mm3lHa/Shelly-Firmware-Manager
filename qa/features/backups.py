@@ -8,6 +8,8 @@ used by this suite only: its cases store, delete and restore backups)."""
 
 import json
 import re
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 from playwright.sync_api import Error as PlaywrightError
@@ -352,6 +354,67 @@ def _download_import(c):
     f.wait_for_selector("#dlg .bk-list")
     text = f.locator("#dlg .bk-item").first.inner_text()
     check(f"{case}: import – marked Imported and Kept", "Imported" in text and "Kept" in text, text[:120])
+    f.locator("#dlg-btns button", has_text="Close").click()
+
+
+def _import_zip(c):
+    """Import of a device backup (ZIP file of a Shelly) for Hall: the password field is hidden
+    while a .zip file is chosen and "Check file" needs the file only; a ZIP of another model is
+    refused with a red line and only "Close"; one of Hall's model shows the check list, the
+    warning and the reason "Uploaded", and is listed as "Uploaded" and "Imported"."""
+    case, f, page = c.case, c.f, c.page
+    root = Path(__file__).resolve().parents[2]  # the ZIP file is built like the tests build it (app modules on the path)
+    sys.path[:0] = [str(root / "tests"), str(root / "shelly_firmware_manager" / "app")]
+    from fake_shelly import NATIVE_MANIFEST, native_zip
+
+    hall = f.evaluate("async () => (await (await fetch('api/state')).json()).devices.find(d => d.name === 'Hall')")
+    own = {**NATIVE_MANIFEST, "model": hall["model"], "app_name": hall["type"], "fw_ver": "1.7.5", "encrypt": True}
+    other = c.out / f"{case}-other-backup.zip"
+    other.write_bytes(native_zip(manifest={**own, "model": "SNSW-102P16EU", "app_name": "Plus1PM"}))
+    good = c.out / f"{case}-device-backup.zip"
+    good.write_bytes(native_zip(manifest=own))
+
+    def choose(path):
+        if not f.locator("#dlg[open]").count():
+            f.locator("#tab-devices").click()
+            try:
+                menu_items(f, "Hall")
+            except PlaywrightError:  # the table was drawn again (new state after the import before): once more
+                page.wait_for_timeout(500)
+                menu_items(f, "Hall")
+            f.locator("#rowmenu button", has_text="Backups").click()
+            f.wait_for_selector("#dlg-btns button")
+        f.locator("#dlg-btns button", has_text="Import backup").click()
+        f.wait_for_selector("#dlg input[type=file]")
+        f.locator("#dlg input[type=file]").set_input_files(str(path))
+
+    choose(other)
+    hidden = f.locator("#dlg .bk-form input[type=text]").is_hidden()
+    hint = f.locator("#dlg .bk-form p.hint", has_text="Not needed for a device backup.").is_visible()
+    check(f"{case}: import ZIP – password field hidden, hint shown, Check file with the file only",
+          hidden and hint and dialog(f)["buttons"] == [["Cancel", False], ["Check file", False]], str(dialog(f)["buttons"]))
+    page.screenshot(path=c.out / f"{case}-backup-import-zip-chosen.png")
+    f.locator("#dlg-btns button", has_text="Check file").click()
+    wait_until(lambda: f.locator("#dlg .prechk").count() > 0, timeout=15)
+    d = dialog(f)
+    check(f"{case}: import ZIP – another model is refused", "cannot be imported" in d["body"]
+          and f.locator("#dlg .prechk > li.err", has_text="Other model").count() == 1 and "SNSW-102P16EU (Plus1PM)" in d["body"]
+          and d["buttons"] == [["Close", False]], d["body"][:300])
+    f.locator("#dlg-btns button", has_text="Close").click()
+    f.wait_for_selector("#dlg-btns button")
+    choose(good)
+    f.locator("#dlg-btns button", has_text="Check file").click()
+    wait_until(lambda: f.locator("#dlg .prechk").count() > 0, timeout=15)
+    d = dialog(f)
+    lines = [f.locator("#dlg .prechk > li.ok", has_text=x).count() for x in ("Device backup (encrypted)", "Same model", "Not stored yet")]
+    check(f"{case}: import ZIP – check list, warning and Import backup", "can be imported" in d["body"] and lines == [1, 1, 1]
+          and "· Uploaded" in d["body"] and "Complete device backup" in d["body"] and f.locator("#dlg .warnbox").count() == 1
+          and d["buttons"][-1] == ["Import backup", False], d["body"][:300])
+    page.screenshot(path=c.out / f"{case}-backup-import-zip.png")
+    f.locator("#dlg-btns button", has_text="Import backup").click()
+    f.wait_for_selector("#dlg .bk-list")
+    text = f.locator("#dlg .bk-item", has_text="Uploaded").first.inner_text()
+    check(f"{case}: import ZIP – listed as Uploaded, Imported and Kept", "Imported" in text and "Kept" in text, text[:160])
     f.locator("#dlg-btns button", has_text="Close").click()
 
 
@@ -774,6 +837,7 @@ def backups(browser, out):
         if number == len(cases) - 1:
             _restore(c)
             _download_import(c)
+            _import_zip(c)
             _back_up_now(c)
             _run_keys(c)
             _restore_outcomes(c)

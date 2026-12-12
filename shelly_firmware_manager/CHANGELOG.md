@@ -1,5 +1,22 @@
 # Changelog
 
+## 3.15.4
+
+Release candidate. **Import backup** also takes a device backup (ZIP file) that a Shelly
+of the same model made itself.
+
+Changes in rc1
+
+Added
+- Backups dialog of a device: **Import backup** takes a device backup (`.zip`) without a
+  password; it must be encrypted and its manifest must name the model of the device.
+- An imported device backup is stored for the device of the dialog, listed as "Uploaded",
+  "Imported" and "Kept", with firmware and date of its manifest.
+
+Changed
+- Restore of an imported device backup: always "Another device of the same model"
+  (yellow), as its origin cannot be checked; its key is asked for at the restore.
+
 ## 3.15.3
 
 Released 2026-12-12. Exports and backup downloads show in their dialog whether the file
