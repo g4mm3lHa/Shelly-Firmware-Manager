@@ -4,8 +4,9 @@ Only `shelly_firmware_manager/` is built into the image; nothing here is shipped
 
 | File | Purpose |
 |---|---|
-| `check.sh [tests\|ui\|full\|build]` | all checks in the efficient order: ruff → mypy (if installed; required for a release) → ESLint of `ui-src/js` (local only: skipped in the CI, without Node and while the pinned version cannot be fetched offline) → build check → version match (config.yaml = main.py) → pytest → UI (`ui`: quick, `full`: final gate); `build` rebuilds `app/static` first |
-| `run.sh <cmd>` | runs a command with the pinned dependencies from the bundled wheels (extracted once to `.devdeps/`, pure-Python mode, no install) |
+| `check.sh [--force] [tests\|ui\|full\|build] [shots-dir] [--suite NAME ...] [--jobs N]` | all checks in the efficient order: ruff → mypy (if installed; required for a release) → ESLint of `ui-src/js` (local only: skipped in the CI, without Node and while the pinned version cannot be fetched offline) → build check → version match (config.yaml = main.py) → pytest in `PYTEST_WORKERS` parallel processes (pytest-xdist, default 4, 0 = one process) → UI (`ui`: quick, `full`: final gate; further arguments go to `qa/run_ui.py`: shots folder, `--suite` for single suites, `--jobs` for the parallel groups); `build` rebuilds `app/static` first. Green stamp: a run that passes without a skipped step records the hash of the working tree (committed and uncommitted files; for a clean tree `git rev-parse HEAD^{tree}`) and its stage in `SFM_GREEN_STAMPS` (default `.git/sfm-green`); a later run of the same or a lower stage (tests < ui < full) on that tree stops at once, `--force` runs it anyway; a run of single UI suites stamps the backend stage only |
+| `run.sh <cmd>` | runs a command with the pinned dependencies from the bundled wheels (extracted once to `.devdeps/`, pure-Python mode, no install) and the test helpers of `wheels/` |
+| `wheels/` | pinned test helpers, pure Python: pytest-xdist 3.8.0 and its dependency execnet 2.1.2 (parallel pytest of `check.sh`; extracted by `run.sh` like the app wheels; update on purpose) |
 | `asyncio_shim.py` | stand-in for pytest-asyncio's auto mode where it is not installed (`-p asyncio_shim`, used by `check.sh` automatically; the CI workflow installs the real pytest-asyncio) |
 | `image_test.py <image>` | start test of a built image (needs Docker): starts it like the Supervisor without Home Assistant and checks start, both servers, C extensions, precompiled bytecode, no pip, clean stop, no error in the log; the Images workflow runs it between build and push |
 | `mockup.py new\|sheet` | UI mockups in one command: `new DIR` makes a scratch copy of HEAD; after changing `ui-src` there, `sheet OUT.png LABEL=DIR [...] [--shot NAME=STEPS]` builds every copy, captures 1440 / 412 / 360 embedded and writes one labelled contact sheet (only look at that sheet) |
@@ -20,6 +21,7 @@ Typical use (repository root):
 tools/dev/check.sh            # after any backend change (seconds)
 tools/dev/check.sh build      # after a ui-src change: rebuild, then check
 tools/dev/check.sh ui         # after a UI change: + quick UI matrix and feature checks
+tools/dev/check.sh ui --suite backups   # ... only the named UI suite(s)
 tools/dev/check.sh full       # final gate: + full UI matrix, all feature viewports and the layout gate
 ```
 

@@ -121,7 +121,7 @@ def download_url_suggestion(browser, out):
                            ("203.0.113.10", ""), ("homeassistant.local", ""), ("127.0.0.1", "")):
         ctx = browser.new_context(viewport={"width": 1440, "height": 900})
         page = ctx.new_page()
-        base = f"http://{host}:8804"
+        base = f"http://{host}:{MISSING.rsplit(':', 1)[1]}"
         page.route(base + "/**", serve_as(base))
         page.goto(base + "/ui/", wait_until="commit")
         page.click("#tab-settings")

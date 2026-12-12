@@ -6,8 +6,10 @@ import sys
 import time
 import zipfile
 
-IDLE, MISSING, FEATURES, FIRST, PUBLIC, BACKUPS = (
-    f"http://127.0.0.1:{p}" for p in (8801, 8804, 8805, 8806, 8807, 8808))
+from common import demo_url
+
+# Demo servers of the suites by slot (port = SFM_DEMO_BASE + slot, see qa/common.py)
+IDLE, MISSING, FEATURES, FIRST, PUBLIC, BACKUPS = (demo_url(slot) for slot in (1, 4, 5, 6, 7, 8))
 OVERFLOW_JS = "document.documentElement.scrollWidth - document.documentElement.clientWidth"
 results = []  # (suite: name, ok, detail)
 SUITE = [""]  # name of the running suite (prefix of the result names)
