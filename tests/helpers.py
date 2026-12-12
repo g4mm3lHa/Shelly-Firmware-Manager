@@ -5,6 +5,8 @@ import hashlib
 import io
 import json
 import re
+import socket
+import struct
 import zipfile
 
 import data_paths
@@ -34,6 +36,38 @@ async def web_client(m):
     page = await (await client.get("/")).text()
     client.csrf = re.search(r'name="csrf" content="([0-9a-f]{64})"', page).group(1)
     return client
+
+
+async def reset_after_head(client, path):
+    """A browser that reads only the head of the answer to GET path and resets the connection (RST)
+    while the server waits for room in its full send buffer – as the WebView of the Home Assistant app
+    on Android with a download (it hands the link to the download manager of the system). Raw socket
+    client against the server of client; returns the head."""
+    loop = asyncio.get_running_loop()
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)  # the server's writer pauses soon
+        sock.setblocking(False)
+        async with asyncio.timeout(10):
+            await loop.sock_connect(sock, (client.host, client.port))
+            await loop.sock_sendall(sock, f"GET {path} HTTP/1.1\r\nHost: {client.host}\r\n\r\n".encode())
+            head = b""
+            while b"\r\n\r\n" not in head:  # the response head only, the file stays unread
+                received = await loop.sock_recv(sock, 1024)
+                if not received:
+                    raise AssertionError("connection closed")
+                head += received
+            while not any(c.writing_paused for c in client.server.runner.server.connections):
+                await asyncio.sleep(0.02)  # the handler waits in drain()
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))  # close sends RST
+    return head
+
+
+class AppServer(TestServer):
+    """Test server whose handlers run on when the client goes away, as in main.start_site
+    (the default test server cancels them instead)."""
+
+    async def _make_runner(self, **kwargs):
+        return web.AppRunner(self.app, **{**kwargs, "handler_cancellation": False})
 
 
 def without_url():

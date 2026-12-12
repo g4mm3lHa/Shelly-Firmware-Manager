@@ -30,7 +30,6 @@ import shelly_backup
 import store_transfer
 import web_base
 import web_ui
-from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from backup_store import BackupError, BackupStore
 from conftest import A, B, C
@@ -1452,12 +1451,20 @@ async def test_download_and_import_roundtrip(backed, net, shellys):
     prepared = await mgr.prepare_backup_download(backup["id"], "alice")
     assert prepared["filename"].startswith("backup-plus1-") and prepared["filename"].endswith(".sfmb")
     with pytest.raises(ShellyError, match="expired"):
-        mgr.take_backup_download("0" * 32)  # an outdated tab: refused, the download stays
-    content, filename = mgr.take_backup_download(prepared["token"])
+        mgr.use_backup_download("0" * 32)  # an outdated tab: refused, the download stays
+    content, filename = mgr.use_backup_download(prepared["token"])
     assert filename == prepared["filename"] and b"auto-light" not in content
-    assert backup_events(mgr, "downloaded")[-1]["user"] == "alice"
+    assert mgr.use_backup_download(prepared["token"]) == (content, filename)  # another request: the same file
+    assert len(backup_events(mgr, "downloaded")) == 1 and backup_events(mgr, "downloaded")[-1]["user"] == "alice"
+    mgr.backup_download_sent(prepared["token"])  # sent completely once: DOWNLOAD_GRACE_S more
+    assert mgr.use_backup_download(prepared["token"]) == (content, filename)  # its last request
     with pytest.raises(ShellyError, match="expired"):
-        mgr.take_backup_download(prepared["token"])
+        mgr.use_backup_download(prepared["token"])
+    again = await mgr.prepare_backup_download(backup["id"], "alice")
+    for _ in range(manager_core.DOWNLOAD_REQUESTS):
+        mgr.use_backup_download(again["token"])
+    with pytest.raises(ShellyError, match="expired"):  # its requests used up
+        mgr.use_backup_download(again["token"])
     with pytest.raises(BackupError, match="no backup of this app"):
         await mgr.stage_backup_import(A, chunks(b"PK\x03\x04" + bytes(200)), 204)
     with pytest.raises(ValueError, match="too large"):
@@ -1507,7 +1514,7 @@ async def test_imports_are_refused_while_the_list_cannot_be_read(backed, net, sh
     mgr = backed
     backup = await mgr.backup_now(A, "alice")
     prepared = await mgr.prepare_backup_download(backup["id"], "alice")
-    content, _filename = mgr.take_backup_download(prepared["token"])
+    content, _filename = mgr.use_backup_download(prepared["token"])
     data, _password, _answer = await backup_export_bytes(mgr)
     mgr.delete_backup(backup["id"], True, "alice")
     staged = await mgr.stage_backup_import(A, chunks(content), len(content))
@@ -1850,7 +1857,8 @@ async def test_backup_import_follows_the_rules_of_the_store_import(backed, net, 
 
 
 async def test_backup_export_and_import_limits(backed, net, shellys, monkeypatch):
-    """No backups: nothing to export; free disk space; single-use, expiring token; the
+    """No backups: nothing to export; free disk space; a token that serves requests until
+    DOWNLOAD_GRACE_S after one was sent completely and expires; the
     import arrives in parts within import_max_mb (an old combined file can be large) and
     is refused above it, as no ZIP or without free disk space."""
     mgr = backed
@@ -1863,6 +1871,12 @@ async def test_backup_export_and_import_limits(backed, net, shellys, monkeypatch
         await mgr.build_backup_store_export("0" * 32, "3.15.0")
     path, _name = await mgr.build_backup_store_export(prepared["token"], "3.15.0")
     data = path.read_bytes()
+    path.unlink()
+    path, _name = await mgr.build_backup_store_export(prepared["token"], "3.15.0")  # another request: own file
+    path.unlink()
+    assert len(backup_events(mgr, "store_exported")) == 1
+    mgr.backup_store_export_sent(prepared["token"])
+    path, _name = await mgr.build_backup_store_export(prepared["token"], "3.15.0")  # its last request
     path.unlink()
     with pytest.raises(ShellyError, match="expired"):
         await mgr.build_backup_store_export(prepared["token"], "3.15.0")
@@ -1998,11 +2012,12 @@ async def test_backup_import_skips_a_backup_nested_too_deeply(backed, net, shell
 # ---------------------------------------------------------------- API
 
 
-async def test_http_backup_store_export_and_import(backed, net, shellys):
-    """Backup export (password once, single-use download with the security headers) and
-    import in parts – CSRF on every write and every part, binary parts only, the size
-    limits of import_max_mb and PART_MAX, acknowledged; the password and the settings
-    never appear in the state or the log."""
+async def test_http_backup_store_export_and_import(backed, net, shellys, monkeypatch):
+    """Backup export (password once, download with the security headers, refused once sent – no
+    time after a complete transfer here) and import in parts – CSRF on every write and every part,
+    binary parts only, the size limits of import_max_mb and PART_MAX, acknowledged; the password and
+    the settings never appear in the state or the log."""
+    monkeypatch.setattr(manager_core, "DOWNLOAD_GRACE_S", 0)
     mgr = backed
     await mgr.backup_now(A, "alice")
     c = await web_client(mgr)
@@ -2020,7 +2035,7 @@ async def test_http_backup_store_export_and_import(backed, net, shellys):
         assert r.status == 200 and r.headers["Content-Type"] == "application/zip"
         assert prepared["filename"] in r.headers["Content-Disposition"] and "default-src 'none'" in r.headers[
             "Content-Security-Policy"]
-        assert (await c.get(f"/api/backups/store/export/{prepared['token']}")).status == 409  # single use
+        assert (await c.get(f"/api/backups/store/export/{prepared['token']}")).status == 409  # sent: used up
         mgr.delete_backup(mgr.backups.entries[0]["id"], True, "alice")
 
         r = await c.post("/api/backups/store/import", data=data, headers={**binary, "X-CSRF-Token": "x"})
@@ -2068,12 +2083,13 @@ async def test_http_backup_store_export_and_import(backed, net, shellys):
         await c.close()
 
 
-async def test_http_download_status_of_backup_export_and_backup(backed, net, shellys):
+async def test_http_download_status_of_backup_export_and_backup(backed, net, shellys, monkeypatch):
     """Backup export and download of one backup, status routes of their dialogs: waiting after
-    the preparation, done after the download (a second request with the used token is refused
-    and leaves it, so does a new preparation); a replaced token that was not started or an
-    unknown one answers the expired text of its kind
+    the preparation, done after the download (a second request with the used token – no time
+    after a complete transfer here – is refused and leaves it, so does a new preparation); a
+    replaced token that was not started or an unknown one answers the expired text of its kind
     ("Cache-Control: no-store", GET only, the token form of the download)."""
+    monkeypatch.setattr(manager_core, "DOWNLOAD_GRACE_S", 0)
     mgr = backed
     backup = await mgr.backup_now(A, "alice")
     c = await web_client(mgr)
@@ -2154,15 +2170,7 @@ async def test_http_download_status_names_why_it_failed(backed, net, shellys, mo
         await c.close()
 
 
-class AppServer(TestServer):
-    """Test server whose handlers run on when the client goes away, as in main.start_site
-    (the default test server cancels them instead)."""
-
-    async def _make_runner(self, **kwargs):
-        return web.AppRunner(self.app, **{**kwargs, "handler_cancellation": False})
-
-
-@pytest.mark.parametrize("server", [AppServer, TestServer], ids=["write-fails", "handler-cancelled"])
+@pytest.mark.parametrize("server", [helpers.AppServer, TestServer], ids=["write-fails", "handler-cancelled"])
 async def test_backup_export_broken_off_while_sending(backed, net, shellys, server):
     """Backup export dialog: a browser that breaks the transfer off ends the status as "Transfer
     interrupted" and the temporary file is deleted. The real export is padded to a size far
@@ -2189,13 +2197,140 @@ async def test_backup_export_broken_off_while_sending(backed, net, shellys, serv
         async with asyncio.timeout(10):
             while (answer := await (await c.get(f"{base}/{token}/status")).json())["state"] == "sending":
                 await asyncio.sleep(0.05)
-        assert answer == {"state": "failed", "message": web_base.TRANSFER_INTERRUPTED}
+        assert answer == {"state": "interrupted", "message": web_base.TRANSFER_INTERRUPTED}
         assert not any(p.name.startswith(manager_transfer.EXPORT_PREFIX) for p in data_paths.FW_DIR.iterdir())
 
 
-async def test_http_backups(backed, net, shellys):
-    """The API of the backups: lists, backup, keep, download, import, preview, restore
-    and delete – with the CSRF and confirmation rules of the other write requests."""
+PADDING = 16 * 1024 * 1024  # bytes far above the socket buffers (a transfer reset in the middle of it)
+
+
+async def test_backup_downloads_asked_for_again(backed, net, shellys):
+    """Backup export and download of one backup, the Home Assistant app on Android: its WebView reads
+    the head of the answer and resets the connection (RST) while the server waits for room in its full
+    send buffer, the download manager asks for the link again – that request gets the whole file (the
+    export: its own, with the same password), the status goes interrupted -> done; the last request of
+    the token, within DOWNLOAD_GRACE_S, gets the whole file again and leaves it done, and a request after
+    it is refused with the expired text. Real transport with a raw socket client, handlers not cancelled (as in
+    main.start_site); the export is padded and the file of the backup replaced by a large one after its
+    preparation, as both are far smaller than the socket buffers otherwise."""
+    mgr = backed
+    backup = await mgr.backup_now(A, "alice")
+    build = mgr.build_backup_store_export
+
+    async def padded(token, app_version):
+        path, filename = await build(token, app_version)
+        with path.open("ab") as handle:
+            handle.write(os.urandom(PADDING))
+        return path, filename
+
+    mgr.build_backup_store_export = padded
+    interrupted = {"state": "interrupted", "message": web_base.TRANSFER_INTERRUPTED}
+    done = {"state": "done", "message": ""}
+    async with TestClient(helpers.AppServer(web_ui.build_ui_app(mgr, ingress_ip="127.0.0.1"))) as c:
+        c.csrf = re.search(r'name="csrf" content="([0-9a-f]{64})"', await (await c.get("/")).text()).group(1)
+        hdr = {"X-CSRF-Token": c.csrf}
+
+        async def status(path):
+            """Status of path once it is no longer "sending" (max 10 s)."""
+            async with asyncio.timeout(10):
+                while (answer := await (await c.get(f"{path}/status")).json())["state"] == "sending":
+                    await asyncio.sleep(0.05)
+            return answer
+
+        prepared = await (await c.post("/api/backups/store/export", json={}, headers=hdr)).json()
+        path = f"/api/backups/store/export/{prepared['token']}"
+        assert (await helpers.reset_after_head(c, path)).startswith(b"HTTP/1.1 200 ")
+        assert await status(path) == interrupted
+        r = await c.get(path)  # the download manager
+        data = await r.read()
+        assert r.status == 200 and len(data) == int(r.headers["Content-Length"])
+        assert await status(path) == done
+        r = await c.get(path)
+        assert r.status == 200 and len(await r.read()) == len(data) and await status(path) == done
+        r = await c.get(path)
+        assert r.status == 409 and await r.text() == manager_transfer.EXPORT_EXPIRED and await status(path) == done
+        assert len(backup_events(mgr, "store_exported")) == 1
+        with zipfile.ZipFile(io.BytesIO(data[:-PADDING])) as archive:  # the export before the padding
+            assert archive.testzip() is None and any(n.endswith(".sfmb") for n in archive.namelist())
+
+        prepared = await (await c.post(f"/api/backups/{backup['id']}/download", json={}, headers=hdr)).json()
+        blob = os.urandom(PADDING)
+        mgr._backup_download.payload["blob"] = blob
+        path = f"/api/backups/download/{prepared['token']}"
+        assert (await helpers.reset_after_head(c, path)).startswith(b"HTTP/1.1 200 ")
+        assert await status(path) == interrupted
+        r = await c.get(path)
+        assert r.status == 200 and await r.read() == blob
+        assert await status(path) == done
+        r = await c.get(path)
+        assert r.status == 200 and await r.read() == blob and await status(path) == done
+        r = await c.get(path)
+        assert r.status == 409 and await r.text() == manager_backups.DOWNLOAD_EXPIRED and await status(path) == done
+        assert len(backup_events(mgr, "downloaded")) == 1
+
+
+async def test_backup_downloads_served_again_shortly_after_a_complete_transfer(backed, net, shellys, monkeypatch):
+    """Backup export and download of one backup, Home Assistant's Ingress proxy (it reads an answer of
+    up to about 4 MB completely before it passes it on, so the request the WebView of its Android app
+    broke off arrives complete): after a complete transfer of the small file the token serves its
+    remaining requests DOWNLOAD_GRACE_S more – each gets a valid file (the export its own ZIP, the
+    backup the same file), the status stays done, one event –, DOWNLOAD_REQUESTS at most; once that
+    time is over a request is refused with the expired text of its kind. Real transport."""
+    mgr = backed
+    backup = await mgr.backup_now(A, "alice")
+    done = {"state": "done", "message": ""}
+    async with TestClient(helpers.AppServer(web_ui.build_ui_app(mgr, ingress_ip="127.0.0.1"))) as c:
+        c.csrf = re.search(r'name="csrf" content="([0-9a-f]{64})"', await (await c.get("/")).text()).group(1)
+        hdr = {"X-CSRF-Token": c.csrf}
+
+        async def status(path):
+            """Status of path once it is no longer "sending" (max 10 s)."""
+            async with asyncio.timeout(10):
+                while (answer := await (await c.get(f"{path}/status")).json())["state"] == "sending":
+                    await asyncio.sleep(0.05)
+            return answer
+
+        def valid_export(data):
+            """The answer is a complete backup export."""
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                return archive.testzip() is None and any(n.endswith(".sfmb") for n in archive.namelist())
+
+        kinds = (
+            ("/api/backups/store/export", "/api/backups/store/export", manager_transfer.EXPORT_EXPIRED,
+             lambda: mgr._backup_store_export, "store_exported"),
+            (f"/api/backups/{backup['id']}/download", "/api/backups/download", manager_backups.DOWNLOAD_EXPIRED,
+             lambda: mgr._backup_download, "downloaded"),
+        )  # fmt: skip
+        for prepare, base, expired, _slot, event in kinds:
+            path = f"{base}/{(await (await c.post(prepare, json={}, headers=hdr)).json())['token']}"
+            r = await c.get(path)
+            first = await r.read()
+            assert r.status == 200 and await status(path) == done, base
+            for _ in range(manager_core.DOWNLOAD_REQUESTS - 1):  # the download manager, within DOWNLOAD_GRACE_S
+                r = await c.get(path)
+                data = await r.read()
+                assert r.status == 200 and await status(path) == done, base
+                assert valid_export(data) if event == "store_exported" else data == first
+            r = await c.get(path)
+            assert r.status == 409 and await r.text() == expired and await status(path) == done  # requests used up
+            assert len(backup_events(mgr, event)) == 1
+        monkeypatch.setattr(manager_core, "DOWNLOAD_GRACE_S", 0.2)
+        for prepare, base, expired, slot, _event in kinds:
+            path = f"{base}/{(await (await c.post(prepare, json={}, headers=hdr)).json())['token']}"
+            r = await c.get(path)
+            assert r.status == 200 and len(await r.read()) > 0 and await status(path) == done, base
+            async with asyncio.timeout(10):  # the time after the complete transfer is over: the token is dropped
+                while slot().payload is not None:
+                    await asyncio.sleep(0.05)
+            r = await c.get(path)
+            assert r.status == 409 and await r.text() == expired and await status(path) == done, base
+
+
+async def test_http_backups(backed, net, shellys, monkeypatch):
+    """The API of the backups: lists, backup, keep, download (no time after a complete transfer
+    here), import, preview, restore and delete – with the CSRF and confirmation rules of the other
+    write requests."""
+    monkeypatch.setattr(manager_core, "DOWNLOAD_GRACE_S", 0)
     mgr = backed
     c = await web_client(mgr)
     hdr = {"X-CSRF-Token": c.csrf}

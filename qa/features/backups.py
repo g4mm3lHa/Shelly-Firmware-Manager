@@ -1,5 +1,5 @@
 """Feature suite backups: Backups tab, the "Backups" dialog of a device, restore
-(differences, network tick, progress, result), download and import of one backup,
+(differences, network tick, progress, result), download (also broken off) and import of one backup,
 "Back up now", the keys of a run of device backups (failed fetch, Try again, none waiting, the dialog held
 until the tick), the three outcomes of a restored device backup, the entry points in the
 other tabs, the unread mark of the Logs tab, the page behind an open dialog, the keyboard focus (redraw, row menu, dialog, sorting), the
@@ -212,14 +212,79 @@ def _restore(c):
     newest.locator(".bk-tog").click()
 
 
+def _download_interrupted(c, row):
+    """Download of an app backup broken off while it is sent: "Your browser downloads the file …" with
+    a spinner while the status answers "sending", then "Transfer interrupted" as an error once the
+    link serves no further request (failed); a request broken off while it does ("interrupted") is
+    followed by the next one (the download manager of the HA app on Android) up to the success text.
+    The demo cannot break a transfer off: the browser does not follow the link and the status route
+    stands in."""
+    case, f, page = c.case, c.f, c.page
+    f.evaluate("""() => { window.__click = HTMLAnchorElement.prototype.click;
+      HTMLAnchorElement.prototype.click = function () { if (!this.download) window.__click.call(this); }; }""")
+    answers = []
+
+    def interrupted(route):
+        """Three answers "sending", then the transfer broken off."""
+        answers.append(route.request.url)
+        state = {"state": "sending", "message": ""} if len(answers) <= 3 else {"state": "failed", "message": "Transfer interrupted"}
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(state))
+
+    page.route("**/api/backups/download/*/status", interrupted)
+    row.locator("button").nth(1).click()
+    f.wait_for_selector("#dlg .bk-pw")
+    f.locator("#dlg .bk-sure input").check()
+    f.locator("#dlg-btns button", has_text="Download").click()
+    sending = wait_until(lambda: "Your browser downloads the file …" in dialog(f)["body"])
+    check(f"{case}: download – sending text with a spinner", sending and f.locator("#dlg-body .progress .spinner").count() == 1,
+          dialog(f)["body"][:120])
+    shown = wait_until(lambda: "Transfer interrupted" in dialog(f)["body"], 10)
+    check(f"{case}: download – broken transfer as an error", shown and f.locator("#dlg-body .msg-error").count() == 1
+          and f.locator("#dlg-body .msg-success").count() == 0 and dialog(f)["buttons"] == [["Close", False]], dialog(f)["body"][:160])
+    page.screenshot(path=c.out / f"{case}-backup-download-interrupted.png")
+    f.locator("#dlg-btns button", has_text="Close").click()
+    wait_until(lambda: f.locator("#dlg[open]").count() == 0)
+    page.unroute("**/api/backups/download/*/status")
+    # The Home Assistant app on Android: its WebView breaks the first request off ("interrupted": the
+    # link serves another one), the download manager asks again and gets the file – the dialog waits
+    # and shows the success text, no error
+    android = []
+
+    def asked_again(route):
+        """sending, three times interrupted, sending, then done."""
+        android.append(route.request.url)
+        n = len(android)
+        state = "sending" if n in (1, 5) else "interrupted" if n <= 4 else "done"
+        message = "Transfer interrupted" if state == "interrupted" else ""
+        route.fulfill(status=200, content_type="application/json", body=json.dumps({"state": state, "message": message}))
+
+    page.route("**/api/backups/download/*/status", asked_again)
+    row.locator("button").nth(1).click()
+    f.wait_for_selector("#dlg .bk-pw")
+    f.locator("#dlg .bk-sure input").check()
+    f.locator("#dlg-btns button", has_text="Download").click()
+    waits = wait_until(lambda: dialog(f) and len(android) >= 4, 10)  # a call of Playwright lets the route answer
+    check(f"{case}: download – interrupted, waits for another request", waits and f.locator("#dlg-body .msg-error").count() == 0
+          and f.locator("#dlg-body .progress .spinner").count() == 1, dialog(f)["body"][:120])
+    done = wait_until(lambda: "in a moment" in dialog(f)["body"], 10)
+    check(f"{case}: download – asked for again, then the success text", done and f.locator("#dlg-body .msg-success").count() == 1
+          and f.locator("#dlg-body .msg-error").count() == 0, dialog(f)["body"][:160])
+    f.locator("#dlg-btns button", has_text="Close").click()
+    wait_until(lambda: f.locator("#dlg[open]").count() == 0)
+    page.unroute("**/api/backups/download/*/status")
+    f.evaluate("() => { HTMLAnchorElement.prototype.click = window.__click; }")
+
+
 def _download_import(c):
-    """Download with the password shown once, import of the same file (stored already),
+    """Download broken off while it is sent (_download_interrupted), download with the password
+    shown once, import of the same file (stored already),
     delete, import again (marked Imported and Kept), a wrong password leads back."""
     case, f, page = c.case, c.f, c.page
     _open_tab(c)
     device = f.locator("#bk-cards .bk-row:not(.bk-head)", has_text="Hall").first
     device.locator(".bk-tog").click()
     row = f.locator("#bk-cards .bk-list .bk-item").nth(1)
+    _download_interrupted(c, row)
     row.locator("button").nth(1).click()
     f.wait_for_selector("#dlg .bk-pw")
     d = dialog(f)
@@ -234,8 +299,8 @@ def _download_import(c):
     download.value.save_as(path)
     blob = path.read_bytes()
     check(f"{case}: download – sealed file", len(blob) > 200 and b"ssid" not in blob and b"Hall" not in blob, str(len(blob)))
-    sent = wait_until(lambda: "downloads" in dialog(f)["body"])
-    check(f"{case}: download – success once the server sends the file", sent and f.locator("#dlg-body .msg-success").count() == 1
+    sent = wait_until(lambda: f.locator("#dlg-body .msg-success").count() == 1)
+    check(f"{case}: download – success once the server has sent the file", sent and f.locator("#dlg-body .msg-success").count() == 1
           and dialog(f)["buttons"] == [["Close", False]], dialog(f)["body"][:160])
     f.locator("#dlg-btns button", has_text="Close").click()
 

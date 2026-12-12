@@ -1560,6 +1560,7 @@ export default {
     "Je kunt ook later importeren: Instellingen → Firmware en opslag en Instellingen → Back-ups.",
   "Your approval is stored for these files (SHA-256).": "Je goedkeuring is voor deze bestanden (SHA-256) opgeslagen.",
   "Your approval is stored for this file (SHA-256).": "Je goedkeuring is voor dit bestand (SHA-256) opgeslagen.",
+  "Your browser downloads the file …": "Je browser downloadt het bestand …",
   "Your browser downloads {file} in a moment.": "Je browser downloadt {file} zo meteen.",
   "{action} for {name}?": "{action} voor {name}?",
   "{again} of {before} run again.": "{again} van {before} draaien weer.",

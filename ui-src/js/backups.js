@@ -319,7 +319,7 @@ function openKey(d, b, back) {
 }
 
 /** Download: the server generates the password of the file (shown only
- *  here) and a single-use link; "Download" is enabled after "I have saved the password".
+ *  here) and a download link (see awaitDownload); "Download" is enabled after "I have saved the password".
  *  A device backup is the archive of the device (its own key, no password of this app):
  *  "Download" after "I understand"; with stored keys the key can be shown here too. */
 async function openDownload(d, b, back) {
@@ -343,8 +343,9 @@ async function openDownload(d, b, back) {
 }
 /** The Download button of a prepared download x: the server refuses an expired download; a
  *  download through a link cannot show that answer, so the dialog checks the time itself. follow
- *  (the file of an app backup): "Preparing the download …" until the server sends the file, a
- *  refusal from its status route as an error (awaitDownload); a device backup starts it only. */
+ *  (the file of an app backup): "Preparing the download …", then the sending text until the server
+ *  has sent the file, a refusal or a broken transfer from its status route as an error (awaitDownload);
+ *  a device backup starts it only. */
 async function fetchFile(title, x, prepared, back, follow = false) {
   if (Date.now() - prepared > x.expires_in * 1000) { message(title, t("Download expired – please start it again."), "error", "download"); return; }
   const href = `api/backups/download/${encodeURIComponent(x.token)}`, buttons = [{text: t("Close"), cancel: true, action: back}];

@@ -1562,6 +1562,7 @@ export default {
     "Du kannst auch später importieren: Einstellungen → Firmware & Speicher und Einstellungen → Backups.",
   "Your approval is stored for these files (SHA-256).": "Deine Freigabe wird für diese Dateien (SHA-256) gespeichert.",
   "Your approval is stored for this file (SHA-256).": "Deine Freigabe wird für diese Datei (SHA-256) gespeichert.",
+  "Your browser downloads the file …": "Dein Browser lädt die Datei herunter …",
   "Your browser downloads {file} in a moment.": "Dein Browser lädt {file} gleich herunter.",
   "{action} for {name}?": "{action} für {name}?",
   "{again} of {before} run again.": "{again} von {before} laufen wieder.",

@@ -643,6 +643,25 @@ def unexpected_text(err: BaseException) -> str:
     return clip(f"Unexpected error ({type(err).__name__}: {error_text(err, 300)}) – see the app log", 500)
 
 
+# Requests one download through a link may make with its token (Pending.use): the Home Assistant app
+# on Android reads the start of the answer in its WebView, breaks it off and asks for the link again
+# through the download manager of the system
+DOWNLOAD_REQUESTS = 3
+# Seconds the token of a download through a link still serves its remaining requests after one sent
+# the file completely (Pending.sent; never beyond its time): Home Assistant's Ingress proxy reads an
+# answer of up to about 4 MB completely before it passes it on, so the request the WebView broke off
+# counts as sent and the download manager's request that follows must still be served
+DOWNLOAD_GRACE_S = 30
+
+
+def first_request(payload: dict[str, Any]) -> bool:
+    """True for the first request of a download through a link that got payload (Pending.use),
+    False for every request after it (it is logged and becomes an event once)."""
+    first = "requested" not in payload
+    payload["requested"] = True
+    return first
+
+
 class Pending:
     """What a dialog holds for a short time under a random token: a staged file, a
     prepared download or export (memory only; a file it names lies below /data).
@@ -650,13 +669,16 @@ class Pending:
     One rule for all of them: a wrong token is refused and drops nothing (it can only
     come from an outdated tab – 128 bit are not guessed); the payload is dropped
     exactly when its time is up, and on_drop removes what it left on disk; take uses
-    it up (a download, an export, a confirmed import). Creating a new one drops the
-    one held before."""
+    it up (a confirmed import). A download through a link reads it with use: one request
+    more of at most DOWNLOAD_REQUESTS (a download manager that asks for the link again after
+    the browser broke its own request off); sent ends it DOWNLOAD_GRACE_S after the file was
+    sent completely. Creating a new one drops the one held before."""
 
     def __init__(self) -> None:
         """Nothing held."""
         self.payload: dict[str, Any] | None = None  # None while nothing is held; use get/take
         self._token = ""
+        self._uses = 0  # requests that used the payload held (see use)
         self._ttl = 0.0
         self._deadline = 0.0
         self._on_drop: Callable[[dict[str, Any]], None] | None = None
@@ -675,11 +697,15 @@ class Pending:
         """The full time again from now (the next step of a dialog gets all of it)."""
         if self.payload is None:
             return
-        self._deadline = time.monotonic() + self._ttl
+        self._expire_in(self._ttl)
+
+    def _expire_in(self, seconds: float) -> None:
+        """The payload held is dropped in seconds from now."""
+        self._deadline = time.monotonic() + seconds
         if self._timer is not None:
             self._timer.cancel()
         try:
-            self._timer = asyncio.get_running_loop().call_later(max(self._ttl, 0), self.drop)
+            self._timer = asyncio.get_running_loop().call_later(max(seconds, 0), self.drop)
         except RuntimeError:  # no event loop (direct calls): get and take check the time
             self._timer = None
 
@@ -691,6 +717,29 @@ class Pending:
         if self.payload is None or not same_secret(token, self._token):
             return None
         return self.payload
+
+    def use(self, token: object) -> dict[str, Any] | None:
+        """As get, for one request of a download through a link: at most DOWNLOAD_REQUESTS
+        requests get the payload, the last of them leaves nothing held (on_drop is not
+        called). The payload stays held for the next request until its time is up or
+        DOWNLOAD_GRACE_S after the download was sent completely once (sent)."""
+        payload = self.get(token)
+        if payload is not None:
+            self._uses += 1
+            if self._uses >= DOWNLOAD_REQUESTS:
+                self._clear()
+        return payload
+
+    def sent(self, token: object) -> None:
+        """A download through a link was sent completely under token: the payload serves its
+        remaining requests (use) DOWNLOAD_GRACE_S seconds more at most – never beyond its time –,
+        then nothing is held (on_drop is not called: the download used what the payload names).
+        Another token changes nothing; a later complete transfer does not extend the time."""
+        if self.get(token) is None:
+            return
+        self._on_drop = None
+        if self._deadline - time.monotonic() > DOWNLOAD_GRACE_S:
+            self._expire_in(DOWNLOAD_GRACE_S)
 
     def take(self, token: object) -> dict[str, Any] | None:
         """As get, and nothing is held afterwards. on_drop is not called: the caller
@@ -711,7 +760,7 @@ class Pending:
         """Nothing held any more; the timer is stopped."""
         if self._timer is not None:
             self._timer.cancel()
-        self.payload, self._token, self._on_drop, self._timer = None, "", None, None
+        self.payload, self._token, self._on_drop, self._timer, self._uses = None, "", None, None, 0
 
 
 class HaConnection:
@@ -993,6 +1042,10 @@ class ManagerCore:
         self._import = Pending()  # staged store import (see stage_import_part)
         self._backup_store_export = Pending()  # prepared backup export (see prepare_backup_store_export)
         self._backup_store_import = Pending()  # staged backup import (see stage_backup_store_import_part)
+        # One build of a store export / of a backup export at a time (the requests of one token build one
+        # after the other, so the free-space check of each counts the files written before it)
+        self._export_build_lock = asyncio.Lock()
+        self._backup_export_build_lock = asyncio.Lock()
         # One import transfer / check / confirmation at a time (store and backup import alike)
         self._import_lock = asyncio.Lock()
         self._import_storing = False  # a store or backup import is storing its files

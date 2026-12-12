@@ -5,6 +5,18 @@
 Release candidate. Exports and backup downloads show in their dialog whether the file is
 sent or why not; on touch screens the devices table fades out at its edges.
 
+Changes in rc3
+
+Fixed
+- Export firmware, Export backups and the download of an app backup work in the Home
+  Assistant app on Android, which loads the file a second time through Android.
+
+Changed
+- The download link of an export or app backup stays valid until 30 s after the first
+  complete download, at most 3 requests within 10 minutes (before: one request).
+- The dialog follows the download until the file is sent; after a broken-off request it
+  waits up to 10 s for a new one before it shows "Transfer interrupted".
+
 Changes in rc2
 
 Fixed

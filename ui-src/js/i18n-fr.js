@@ -1567,6 +1567,7 @@ export default {
     "Vous pouvez aussi importer plus tard : Réglages → Firmware et stockage et Réglages → Sauvegardes.",
   "Your approval is stored for these files (SHA-256).": "Votre validation est enregistrée pour ces fichiers (SHA-256).",
   "Your approval is stored for this file (SHA-256).": "Votre validation est enregistrée pour ce fichier (SHA-256).",
+  "Your browser downloads the file …": "Votre navigateur télécharge le fichier …",
   "Your browser downloads {file} in a moment.": "Votre navigateur télécharge {file} dans un instant.",
   "{action} for {name}?": "{action} pour {name} ?",
   "{again} of {before} run again.": "{again} sur {before} fonctionnent de nouveau.",
