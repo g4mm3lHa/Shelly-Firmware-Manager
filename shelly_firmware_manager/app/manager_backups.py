@@ -2261,17 +2261,30 @@ class Backups(DeviceSettings):
             "known": known,
         }
 
-    def confirm_backup_import(self, token: object, user: str = "unknown") -> dict[str, Any]:
+    def confirm_backup_import(self, token: object, user: str = "unknown", key: object = None) -> dict[str, Any]:
         """Step 3: store the checked file as a backup of its device, encrypted with
         the key of this app and marked as imported and kept (the retention does not
-        remove it). Nothing is changed on the device. Logged."""
+        remove it). Nothing is changed on the device. Logged. key: for a device backup
+        while keys are stored (option backup_keys_store), its key as entered (optional:
+        empty or None stores none; checked like at a restore, shelly_backup.native_key –
+        whether it fits shows only at the restore); stored with the backup, and if it
+        cannot be stored the backup is discarded (KEY_NOT_STORED). Ignored otherwise."""
         staged = self._staged_backup(token)
         if staged["checked"] is None:
             raise ShellyError("The file has not been checked, or it cannot be imported")
         clean, data = staged["checked"]
+        entered = key is not None and (not isinstance(key, str) or bool(key.strip()))  # empty: no key
+        wanted = staged.get("native") and self.keys_stored and entered
+        device_key = shelly_backup.native_key(key) if wanted else None  # anything but text: ValueError
         self.backups.check_marks()  # the marks of the import could not be saved: the file stays staged
         self._backup_import.take(token)
         entry = self.backups.add(clean, data, kept=True, imported=True)
+        if device_key is not None:
+            try:
+                self.backup_keys.store(entry["id"], device_key)
+            except ShellyError:
+                self.backups.delete(entry["id"])
+                raise ShellyError(KEY_NOT_STORED) from None
         name = (self.devices.get(staged["device"]) or {}).get("name")
         log.info("%s: backup of %s imported by %s", name, timetable.local_text(entry["at"], self.tz), user)
         self.events.add(

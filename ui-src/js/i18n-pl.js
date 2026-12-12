@@ -108,6 +108,8 @@ export default {
   "An imported backup is marked “Imported” and “Kept”, so the limit of {n} does not remove it at once. Nothing is changed on the device – restore it from the list.": "Zaimportowana kopia zapasowa jest oznaczona jako „Zaimportowana” i „Zachowana”, więc limit {n} nie usunie jej od razu. Na urządzeniu nic się nie zmienia – przywróć ją z listy.",
   "An imported file can only be restored by importing its export again.": "Zaimportowany plik można przywrócić tylko ponownie importując jego eksport.",
   "An open access point is no longer possible on this Shelly once a password was set – use a password instead (device answer: {error})": "Otwarty punkt dostępu nie jest już możliwy na tym Shelly po ustawieniu hasła – użyj zamiast tego hasła (odpowiedź urządzenia: {error})",
+  "An uploaded device backup is marked “Uploaded” and “Kept”, so the limit of {n} does not remove it at once. Nothing is changed on the device – restore it from the list.":
+    "Przesłana kopia urządzenia jest oznaczana jako „Przesłane” i „Zachowana”, więc limit {n} nie usuwa jej od razu. Na urządzeniu nic się nie zmienia – przywróć ją z listy.",
   "An uploaded file can only be restored by uploading it again.": "Przesłany plik można przywrócić tylko przesyłając go ponownie.",
   "An uploaded file does not come from the Shelly update server; its origin is only as trustworthy as its source.": "Przesłany plik nie pochodzi z serwera aktualizacji Shelly; jego pochodzenie jest tak wiarygodne, jak jego źródło.",
   "An uploaded version is used when the Shelly update server offers exactly this version, or for a manual installation while the server cannot be reached; an older one allows a downgrade. Use files from a source you trust.": "Przesłana wersja jest używana, gdy serwer aktualizacji Shelly oferuje dokładnie tę wersję, albo do ręcznej instalacji, gdy serwer jest nieosiągalny; starsza wersja umożliwia obniżenie wersji. Używaj plików tylko z zaufanego źródła.",
@@ -913,6 +915,8 @@ export default {
   "open · {s} s": "otwarty · {s} s",
   "Open – no password": "Otwarty – bez hasła",
   "optional – compared with the file": "opcjonalnie – porównywane z plikiem",
+  "Optional: stored with the backup, so the restore uses it. Only the device can check it, at the restore – keep the key safe anyway.":
+    "Opcjonalnie: zapisywany z kopią, aby przywracanie go użyło. Tylko urządzenie może go sprawdzić, przy przywracaniu – mimo to przechowuj klucz bezpiecznie.",
   "Orange": "Pomarańczowy",
   "other devices reach your network through this Shelly": "inne urządzenia łączą się z Twoją siecią przez tego Shelly",
   "Other model": "Inny model",
@@ -1352,6 +1356,8 @@ export default {
   "The next scheduled run stays as it is. The result is written to the log and shown under “Last run”.": "Następny zaplanowany przebieg pozostaje bez zmian. Wynik jest zapisywany w dzienniku i pokazywany w „Ostatni przebieg”.",
   "The origin of this file cannot be checked. It is stored for this device. Its key is not asked for now but at the restore – keep the key of the device backup.":
     "Nie można sprawdzić pochodzenia tego pliku. Jest zapisywany dla tego urządzenia. Jego klucz nie jest pytany teraz, lecz przy przywracaniu – zachowaj klucz kopii urządzenia.",
+  "The origin of this file cannot be checked. It is stored for this device. Without a key here, it is asked for at the restore – keep the key of the device backup.":
+    "Nie można sprawdzić pochodzenia tego pliku. Jest zapisywany dla tego urządzenia. Bez klucza tutaj jest on pytany przy przywracaniu – zachowaj klucz kopii urządzenia.",
   "The password chosen when the default configuration was set.": "Hasło wybrane podczas ustawiania konfiguracji domyślnej.",
   "The password contains a character the Shelly cannot use: {char}": "Hasło zawiera znak, którego Shelly nie może użyć: {char}",
   "The password could not be stored in this app – keep it in a safe place.":

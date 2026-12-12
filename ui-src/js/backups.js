@@ -44,7 +44,7 @@ const backupText = b => `${fmt(b.at)} · ${reasonLabel(b.reason)}`;
 function reasonTag(b) {
   const [label, cls] = REASONS[b.reason] || [b.reason || "–", ""];
   return box("span", "bk-why", el("span", label, "tag " + cls), b.note ? el("span", b.reason === "schedule" ? `“${b.note}”` : b.note, "sub") : null,
-    b.imported ? el("span", t("Imported"), "tag") : null, isNative(b) ? el("span", t("Device backup (native)"), "tag sev-success") : null);
+    b.imported && b.reason !== "uploaded" ? el("span", t("Imported"), "tag") : null, isNative(b) ? el("span", t("Device backup (native)"), "tag sev-success") : null);
 }
 /** Cell of a row; on phones a labelled line of the tile (data-label). */
 const bkCell = (label, cls, ...nodes) => cell("bk-c " + cls, label, ...nodes);
@@ -441,9 +441,13 @@ function nativeImportChecks(checks, r) {
 }
 /** Import step 2: result of the check; nothing is stored before "Import backup". A
  *  file of another device (a device backup: of another model) or a backup that is stored
- *  already cannot be imported. A device backup gets a warning: its origin cannot be checked. */
+ *  already cannot be imported. A device backup gets a warning (its origin cannot be checked)
+ *  and, while keys are stored in this app, an optional field for its key (stored with it). */
 function importSummary(d, name, token, r, back) {
   const title = t("Import backup"), b = r.backup, o = r.other;
+  const withKey = r.native && !!(ui.state && ui.state.backup_keys_store);
+  const key = input("text", {className: "mono", placeholder: "XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX", autocomplete: "off", spellcheck: false, maxLength: 128});
+  key.setAttribute("aria-label", t("Key of the device backup"));
   const cancel = async () => { await api("api/backups/import/cancel", {token}).catch(() => {}); await back(); };
   const checks = el("ul", null, "prechk");
   if (r.native) nativeImportChecks(checks, r);
@@ -453,13 +457,19 @@ function importSummary(d, name, token, r, back) {
     section(t("Backup"), valueList([[t("Device"), `${d.name} · ${modelGen(d)}`], [t("Backup"), backupText(b)], [t("Firmware"), b.fw],
       [t("Contents"), contentsText(b)], [t("Size"), fmtSize(b.size)]])),
     section(t("Check"), checks),
-    possible && r.native ? warnBox([
-      t("The origin of this file cannot be checked. It is stored for this device. Its key is not asked for now but at the restore – keep the key of the device backup."),
+    possible && withKey ? section(t("Key"), field(t("Key of the device backup"), key),
+      el("p", t("Optional: stored with the backup, so the restore uses it. Only the device can check it, at the restore – keep the key safe anyway."), "hint")) : null,
+    possible && r.native ? warnBox([withKey
+      ? t("The origin of this file cannot be checked. It is stored for this device. Without a key here, it is asked for at the restore – keep the key of the device backup.")
+      : t("The origin of this file cannot be checked. It is stored for this device. Its key is not asked for now but at the restore – keep the key of the device backup."),
       t("A restore always shows “Another device of the same model”: cloud, Bluetooth pairings and Matter are set up again.")]) : null,
-    possible ? el("p", t("An imported backup is marked “Imported” and “Kept”, so the limit of {n} does not remove it at once. Nothing is changed on the device – restore it from the list.",
-      {n: (ui.backups && ui.backups.keep) || (ui.state && ui.state.backup_keep) || 10}), "hint") : null].filter(Boolean),
+    possible ? el("p", r.native
+      ? t("An uploaded device backup is marked “Uploaded” and “Kept”, so the limit of {n} does not remove it at once. Nothing is changed on the device – restore it from the list.",
+        {n: (ui.backups && ui.backups.keep) || (ui.state && ui.state.backup_keep) || 10})
+      : t("An imported backup is marked “Imported” and “Kept”, so the limit of {n} does not remove it at once. Nothing is changed on the device – restore it from the list.",
+        {n: (ui.backups && ui.backups.keep) || (ui.state && ui.state.backup_keep) || 10}), "hint") : null].filter(Boolean),
   possible ? [{text: t("Cancel"), cancel: true, action: cancel}, {text: t("Import backup"), kind: "primary", action: () => guarded(title, "upload", async () => {
-    await api("api/backups/import/confirm", {token}); toast(t("Backup imported")); await back();
+    await api("api/backups/import/confirm", withKey ? {token, key: key.value} : {token}); toast(t("Backup imported")); await back();
   })}] : [{text: t("Close"), cancel: true, action: cancel}], "upload");
 }
 /** Delete one backup after a confirmation. */

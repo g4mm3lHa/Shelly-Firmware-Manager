@@ -17,6 +17,15 @@ Changed
 - Restore of an imported device backup: always "Another device of the same model"
   (yellow), as its origin cannot be checked; its key is asked for at the restore.
 
+Changes in rc2
+
+Added
+- Import of a device backup: while **Store keys of device backups** is on, an optional
+  key field stores its key with it; only the device checks the key, at the restore.
+
+Changed
+- An imported device backup is listed as "Uploaded" and "Kept" only, without "Imported".
+
 ## 3.15.3
 
 Released 2026-12-12. Exports and backup downloads show in their dialog whether the file

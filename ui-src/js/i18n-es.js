@@ -111,6 +111,8 @@ export default {
   "An imported backup is marked “Imported” and “Kept”, so the limit of {n} does not remove it at once. Nothing is changed on the device – restore it from the list.": "Una copia de seguridad importada se marca como «Importada» y «Conservada», así que el límite de {n} no la elimina de inmediato. No se cambia nada en el dispositivo – restáurala desde la lista.",
   "An imported file can only be restored by importing its export again.": "Un archivo importado solo se puede restaurar importando de nuevo su exportación.",
   "An open access point is no longer possible on this Shelly once a password was set – use a password instead (device answer: {error})": "Un punto de acceso abierto ya no es posible en este Shelly una vez establecida una contraseña – usa una contraseña en su lugar (respuesta del dispositivo: {error})",
+  "An uploaded device backup is marked “Uploaded” and “Kept”, so the limit of {n} does not remove it at once. Nothing is changed on the device – restore it from the list.":
+    "Una copia del dispositivo subida se marca como «Subido» y «Conservada», así el límite de {n} no la elimina enseguida. No se cambia nada en el dispositivo: restáurala desde la lista.",
   "An uploaded file can only be restored by uploading it again.": "Un archivo subido solo se puede restaurar subiéndolo de nuevo.",
   "An uploaded file does not come from the Shelly update server; its origin is only as trustworthy as its source.": "Un archivo subido no procede del servidor de actualizaciones de Shelly; su origen es tan fiable como su fuente.",
   "An uploaded version is used when the Shelly update server offers exactly this version, or for a manual installation while the server cannot be reached; an older one allows a downgrade. Use files from a source you trust.": "Una versión subida se usa cuando el servidor de actualizaciones de Shelly ofrece exactamente esa versión, o para una instalación manual mientras no se pueda acceder al servidor; una más antigua permite un downgrade. Usa solo archivos de una fuente de confianza.",
@@ -918,6 +920,8 @@ export default {
   "open · {s} s": "abierto · {s} s",
   "Open – no password": "Abierto – sin contraseña",
   "optional – compared with the file": "opcional – se compara con el archivo",
+  "Optional: stored with the backup, so the restore uses it. Only the device can check it, at the restore – keep the key safe anyway.":
+    "Opcional: se guarda con la copia para que la restauración la use. Solo el dispositivo puede comprobarla, en la restauración: guarda la clave de forma segura de todos modos.",
   "Orange": "Naranja",
   "other devices reach your network through this Shelly": "otros dispositivos llegan a tu red a través de este Shelly",
   "Other model": "Otro modelo",
@@ -1359,6 +1363,8 @@ export default {
   "The next scheduled run stays as it is. The result is written to the log and shown under “Last run”.": "La próxima ejecución programada se mantiene. El resultado se escribe en el registro y se muestra en «Última ejecución».",
   "The origin of this file cannot be checked. It is stored for this device. Its key is not asked for now but at the restore – keep the key of the device backup.":
     "No se puede comprobar el origen de este archivo. Se guarda para este dispositivo. Su clave no se pide ahora sino en la restauración: conserva la clave de la copia del dispositivo.",
+  "The origin of this file cannot be checked. It is stored for this device. Without a key here, it is asked for at the restore – keep the key of the device backup.":
+    "No se puede comprobar el origen de este archivo. Se guarda para este dispositivo. Sin clave aquí, se pide en la restauración: conserva la clave de la copia del dispositivo.",
   "The password chosen when the default configuration was set.": "La contraseña elegida al establecer la configuración predeterminada.",
   "The password contains a character the Shelly cannot use: {char}": "La contraseña contiene un carácter que el Shelly no puede usar: {char}",
   "The password could not be stored in this app – keep it in a safe place.": "No se pudo guardar la contraseña en esta app – guárdala en un lugar seguro.",

@@ -17,7 +17,7 @@ as the UI change). Read when you change the Backups tab, a backup dialog or the 
   with the explanation.
 - **Reasons:** tags Manual, Before update / Before downgrade (with "a → b"), Schedule (with
   its name), Before restore, Uploaded (a device backup imported as ZIP file: no reason of its
-  own, approved 2026-12-12); "Imported" as a second tag. Gen 1 without readable actions:
+  own, approved 2026-12-12); "Imported" as a second tag (not with Uploaded, which says it). Gen 1 without readable actions:
   yellow tag "Actions not readable".
 - **Firmware column:** a Gen1 string ("20230913-114008/v1.14.0-gcb84623") wraps right after
   its "/" (build date, then version; a part breaks inside only when it alone is too wide) in
@@ -58,9 +58,11 @@ as the UI change). Read when you change the Backups tab, a backup dialog or the 
   the hint "Not needed for a device backup." stands in its place; "Check file" needs the file
   only (a `.zip` the server takes for an app backup file brings the field back). Step 2: row
   "Backup" = "date · Uploaded", contents "Complete device backup"; check list "Device backup
-  (encrypted)", "Same model", "Not stored yet" (green), then a yellow box (origin cannot be
-  checked, key asked at the restore – keep it; a restore always shows "Another device of the
-  same model"). Another model: red line "Other model" ("made on a MODEL (APP); this device is
+  (encrypted)", "Same model", "Not stored yet" (green); while keys are stored a section "Key"
+  with an optional key field (hint: stored with the backup, only the device checks it at the
+  restore – keep it safe anyway; approved 2026-12-12); then a yellow box (origin cannot be
+  checked, without a key it is asked at the restore – keep it; a restore always shows
+  "Another device of the same model"). Another model: red line "Other model" ("made on a MODEL (APP); this device is
   a MODEL (APP)"), unknown model: red "Model not known", only "Close". Not encrypted, no
   manifest: back to step 1 with the reason.
 - **Back up now (F14):** tab button opens the dialog "Back up now" (All Shellys / Selected

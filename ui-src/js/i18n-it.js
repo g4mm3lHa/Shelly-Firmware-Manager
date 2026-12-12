@@ -110,6 +110,8 @@ export default {
   "An imported backup is marked “Imported” and “Kept”, so the limit of {n} does not remove it at once. Nothing is changed on the device – restore it from the list.": "Un backup importato è contrassegnato come «Importato» e «Conservato», quindi il limite di {n} non lo rimuove subito. Sul dispositivo non cambia nulla – ripristinalo dall'elenco.",
   "An imported file can only be restored by importing its export again.": "Un file importato può essere ripristinato solo importando di nuovo la sua esportazione.",
   "An open access point is no longer possible on this Shelly once a password was set – use a password instead (device answer: {error})": "Un access point aperto non è più possibile su questo Shelly dopo che è stata impostata una password – usa invece una password (risposta del dispositivo: {error})",
+  "An uploaded device backup is marked “Uploaded” and “Kept”, so the limit of {n} does not remove it at once. Nothing is changed on the device – restore it from the list.":
+    "Un backup del dispositivo caricato viene contrassegnato come «Caricato» e «Conservato», così il limite di {n} non lo rimuove subito. Sul dispositivo non cambia nulla – ripristinalo dall’elenco.",
   "An uploaded file can only be restored by uploading it again.": "Un file caricato può essere ripristinato solo caricandolo di nuovo.",
   "An uploaded file does not come from the Shelly update server; its origin is only as trustworthy as its source.": "Un file caricato non proviene dal server di aggiornamento Shelly; la sua origine è affidabile quanto la sua fonte.",
   "An uploaded version is used when the Shelly update server offers exactly this version, or for a manual installation while the server cannot be reached; an older one allows a downgrade. Use files from a source you trust.": "Una versione caricata viene usata quando il server di aggiornamento Shelly offre esattamente questa versione, oppure per un'installazione manuale quando il server non è raggiungibile; una versione più vecchia consente un downgrade. Usa solo file di una fonte di cui ti fidi.",
@@ -916,6 +918,8 @@ export default {
   "open · {s} s": "aperta · {s} s",
   "Open – no password": "Aperto – nessuna password",
   "optional – compared with the file": "facoltativo – confrontato con il file",
+  "Optional: stored with the backup, so the restore uses it. Only the device can check it, at the restore – keep the key safe anyway.":
+    "Facoltativa: viene salvata con il backup, così il ripristino la usa. Solo il dispositivo può verificarla, al ripristino – conserva comunque la chiave al sicuro.",
   "Orange": "Arancione",
   "other devices reach your network through this Shelly": "altri dispositivi raggiungono la tua rete tramite questo Shelly",
   "Other model": "Altro modello",
@@ -1358,6 +1362,8 @@ export default {
   "The next scheduled run stays as it is. The result is written to the log and shown under “Last run”.": "La prossima esecuzione pianificata resta invariata. Il risultato viene scritto nel log e mostrato sotto «Ultima esecuzione».",
   "The origin of this file cannot be checked. It is stored for this device. Its key is not asked for now but at the restore – keep the key of the device backup.":
     "L’origine di questo file non può essere verificata. Viene salvato per questo dispositivo. La sua chiave non viene chiesta ora ma al ripristino – conserva la chiave del backup del dispositivo.",
+  "The origin of this file cannot be checked. It is stored for this device. Without a key here, it is asked for at the restore – keep the key of the device backup.":
+    "L’origine di questo file non può essere verificata. Viene salvato per questo dispositivo. Senza chiave qui, viene chiesta al ripristino – conserva la chiave del backup del dispositivo.",
   "The password chosen when the default configuration was set.": "La password scelta quando è stata impostata la configurazione predefinita.",
   "The password contains a character the Shelly cannot use: {char}": "La password contiene un carattere che lo Shelly non può usare: {char}",
   "The password could not be stored in this app – keep it in a safe place.":
