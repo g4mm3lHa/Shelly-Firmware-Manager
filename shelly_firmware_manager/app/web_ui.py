@@ -235,8 +235,9 @@ def build_ui_app(mgr: Manager, ingress_ip: str = INGRESS_PROXY_IP, app_version: 
     app.router.add_post("/api/firmware/upload/confirm", firmware.firmware_upload_confirm)
     app.router.add_post("/api/firmware/upload/cancel", firmware.firmware_upload_cancel)
     app.router.add_post("/api/firmware/export", firmware.store_export)
-    # The three downloads of a one-time token answer GET only: a HEAD (which add_get accepts
-    # otherwise) would use the token up without sending the file. Each has a status route
+    # The three downloads through a token (a few requests, until one sent the file completely) answer
+    # GET only: a HEAD (which add_get accepts otherwise) would use a request of the token up without
+    # sending the file. Each has a status route
     # (GET only as well) that its dialog asks while the browser fetches the file
     app.router.add_get("/api/firmware/export/{token}", firmware.store_export_download, allow_head=False)
     app.router.add_get("/api/firmware/export/{token}/status", firmware.store_export_status, allow_head=False)

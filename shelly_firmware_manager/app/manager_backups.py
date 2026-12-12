@@ -62,6 +62,7 @@ from manager_core import (
     STATUS_INSTALLING,
     Device,
     answers_other,
+    first_request,
     needs_review,
     refuse_other,
     severity_of,
@@ -89,7 +90,9 @@ DEVICE_RUN_SLOW = "The device did not finish within 10 minutes – nothing was s
 UPLOAD_SLOW = "The device did not take the device backup within 10 minutes – nothing was restored"
 
 DOWNLOAD_TTL_S = 600  # a prepared download must be fetched within 10 min
-# Refusal of the download of an unknown, used or expired token (also its status, see web_base.DownloadStatus)
+# Refusal of the download of an unknown or expired token, or of a used one (sent completely more than
+# manager_core.DOWNLOAD_GRACE_S before, or its requests used up: manager_core.DOWNLOAD_REQUESTS)
+# (also its status, see web_base.DownloadStatus)
 DOWNLOAD_EXPIRED = "Download expired – please start it again"
 
 IMPORT_TTL_S = 900  # a staged backup file that is not imported within 15 min is dropped
@@ -2030,8 +2033,9 @@ class Backups(DeviceSettings):
         """Step 1 of a download: generate the password of the file and derive its key
         (in a worker thread: scrypt takes a moment). The password is returned once and
         kept nowhere; the file encrypted with it waits in memory for the download
-        (DOWNLOAD_TTL_S, single use). Returns {"token", "password", "filename",
-        "size", "expires_in"}."""
+        (DOWNLOAD_TTL_S, until DOWNLOAD_GRACE_S after it was sent completely once –
+        use_backup_download). Returns
+        {"token", "password", "filename", "size", "expires_in"}."""
         entry = self._stored(backup_id)
         if entry.get("kind") == backup_store.KIND_NATIVE:
             return self._prepare_native_download(entry, user)
@@ -2062,7 +2066,7 @@ class Backups(DeviceSettings):
 
     def _prepare_native_download(self, entry: dict[str, Any], user: str) -> dict[str, Any]:
         """Download of a device backup: the archive of the device as it is (encrypted with
-        the key of the device, no password of this app), single use like the others.
+        the key of the device, no password of this app), its token used like the others.
         Returns {"token", "filename", "size", "expires_in", "kind", "key"} (key: the key
         is stored in this app and can be shown – never the key itself)."""
         try:
@@ -2091,18 +2095,26 @@ class Backups(DeviceSettings):
             "key": self.keys_stored and self.backup_keys.has(entry["id"]),
         }
 
-    def take_backup_download(self, token: object) -> tuple[bytes, str]:
-        """Step 2: (content, file name) of the download prepared with token (single
-        use; another token is refused and leaves it). Logged."""
-        pending = self._backup_download.take(token)
+    def use_backup_download(self, token: object) -> tuple[bytes, str]:
+        """Step 2: (content, file name) of the download prepared with token, for one request
+        of it (manager_core.Pending.use: the token stays until DOWNLOAD_GRACE_S after the file
+        was sent completely once – backup_download_sent –, at most DOWNLOAD_REQUESTS requests;
+        another token is refused and leaves it). Logged and an event at the first request only."""
+        pending = self._backup_download.use(token)
         if pending is None:
             raise ShellyError(DOWNLOAD_EXPIRED)
-        log.info("%s: backup downloaded by %s", pending["device"], pending["user"])
-        self.events.add(
-            "backup", event="downloaded", device=pending["device"], backup_at=pending["backup_at"],
-            user=pending["user"],
-        )  # fmt: skip
+        if first_request(pending):
+            log.info("%s: backup downloaded by %s", pending["device"], pending["user"])
+            self.events.add(
+                "backup", event="downloaded", device=pending["device"], backup_at=pending["backup_at"],
+                user=pending["user"],
+            )  # fmt: skip
         return pending["blob"], pending["filename"]
+
+    def backup_download_sent(self, token: object) -> None:
+        """The download of token was sent completely: its token serves its remaining requests
+        manager_core.DOWNLOAD_GRACE_S more, then it is used up (Pending.sent; a later one is refused)."""
+        self._backup_download.sent(token)
 
     async def stage_backup_import(
         self, device_id: str, chunks: AsyncIterator[bytes], length: int | None

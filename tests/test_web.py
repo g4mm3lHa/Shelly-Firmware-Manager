@@ -490,18 +490,19 @@ async def test_state_shows_the_downgrade_marker(mgr, net):
     assert next(d for d in mgr.public_state()["devices"] if d["id"] == B)["downgrade"] is True
 
 
-async def test_one_time_downloads_answer_get_only(client):
-    """Web, downloads with a one-time token (firmware store export, backup export, backup
-    file): a HEAD is refused (405) and never reaches the handler that uses the token up; their
+async def test_link_downloads_answer_get_only(client):
+    """Web, downloads through a token (firmware store export, backup export, backup file): a HEAD
+    is refused (405) and never reaches the handler that uses one of the token's requests up; their
     status routes answer GET only as well."""
     for path in ("/api/firmware/export/", "/api/backups/store/export/", "/api/backups/download/"):
         assert (await client.head(path + "0" * 32)).status == 405, path
         assert (await client.head(path + "0" * 32 + "/status")).status == 405, path
 
 
-async def test_http_store_export_and_import(client, mgr, net):
-    """Export (password once, single-use download), import in three steps; the
-    password never appears in the state or the log."""
+async def test_http_store_export_and_import(client, mgr, net, monkeypatch):
+    """Export (password once, download refused once it was sent – no time after a complete
+    transfer here), import in three steps; the password never appears in the state or the log."""
+    monkeypatch.setattr(manager_core, "DOWNLOAD_GRACE_S", 0)
     store(mgr, "Plus1", "1.3.0")
     assert (await client.post("/api/firmware/export", json={})).status == 403  # CSRF
     r = await client.post("/api/firmware/export", json={}, headers=hdr(client))
@@ -514,7 +515,7 @@ async def test_http_store_export_and_import(client, mgr, net):
     assert r.status == 200 and r.headers["Content-Type"] == "application/zip"
     assert "attachment" in r.headers["Content-Disposition"]
     data = await r.read()
-    assert (await client.get(f"/api/firmware/export/{prepared['token']}")).status == 409  # single use
+    assert (await client.get(f"/api/firmware/export/{prepared['token']}")).status == 409  # sent: used up
     for name in list(mgr.firmware):
         (data_paths.FW_DIR / name).unlink()
     mgr.firmware.clear()

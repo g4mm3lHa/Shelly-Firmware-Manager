@@ -1,6 +1,8 @@
 """Feature suite store_transfer: firmware store and backup export/import, device passwords,
 first start (demos "idle" 8801, "first" 8806, "backups" 8808)."""
 
+import json
+import time
 import zipfile
 
 from features.base import BACKUPS, FIRST, IDLE, OVERFLOW_JS, check, dialog, open_page, ui_frame, wait_until
@@ -66,7 +68,9 @@ def _export_failures(browser, out):
     export of another tab is refused by the server (409, its status names the reason); a
     download the browser does not start (here: its link click does nothing) shows "Preparing
     the export …" with a spinner, then after 15 s that it was not started; status requests that
-    fail on the way (network error, 502, a page that is not JSON) are asked again."""
+    fail on the way (network error, 502, a page that is not JSON) are asked again; a transfer broken
+    off while it is sent shows "Your browser downloads the file …", then "Transfer interrupted" –
+    at once once the link serves no further request, after 10 s without a new request while it does."""
     c = "export-failure-1440-light"
     # The refused download of the replaced export is the error under test (HTTP 409)
     ctx, page, f, errors = open_page(browser, IDLE, 1440, "light", False, ignore=("/api/firmware/export/",))
@@ -119,6 +123,55 @@ def _export_failures(browser, out):
     check(f"{c}: failed status requests asked again", len(failures) > 3, str(len(failures)))
     page.screenshot(path=out / f"store-export-{c}-not-started.png")
     f.click("#dlg-x")
+    page.unroute("**/api/firmware/export/*/status")
+    # A transfer broken off while it is sent (as a webview that reads only the head of the answer):
+    # the status answers "sending", then "failed" – the demo cannot break a transfer off, so the
+    # status route stands in (the link click still does nothing)
+    answers = []
+
+    def interrupted(route):
+        """Three answers "sending", then the transfer broken off."""
+        answers.append(route.request.url)
+        state = {"state": "sending", "message": ""} if len(answers) <= 3 else {"state": "failed", "message": "Transfer interrupted"}
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(state))
+
+    page.route("**/api/firmware/export/*/status", interrupted)
+    open_export()
+    f.locator("#dlg-btns button", has_text="Export").click()
+    sending = wait_until(lambda: "Your browser downloads the file …" in dialog(f)["body"])
+    check(f"{c}: sending text with a spinner", sending and f.locator("#dlg-body .progress .spinner").count() == 1
+          and "downloads it" not in dialog(f)["body"], dialog(f)["body"][:120])
+    page.screenshot(path=out / f"store-export-{c}-sending.png")
+    shown = wait_until(lambda: "Transfer interrupted" in dialog(f)["body"], 10)
+    check(f"{c}: broken transfer – error in the dialog", shown and f.locator("#dlg-body .msg-error").count() == 1
+          and "downloads it" not in dialog(f)["body"], dialog(f)["body"][:160])
+    page.screenshot(path=out / f"store-export-{c}-interrupted.png")
+    f.click("#dlg-x")
+    page.unroute("**/api/firmware/export/*/status")
+    # A request broken off while the link serves another one (the Home Assistant app on Android: the
+    # download manager asks again): the status answers "interrupted"; with no new request the dialog
+    # keeps waiting for 10 s, then shows "Transfer interrupted" (the status route stands in)
+    seen = []
+
+    def no_new_request(route):
+        """Two answers "sending", then "interrupted" for good; notes when "interrupted" was answered first."""
+        seen.append(time.monotonic())
+        state = {"state": "sending", "message": ""} if len(seen) <= 2 else {"state": "interrupted", "message": "Transfer interrupted"}
+        route.fulfill(status=200, content_type="application/json", body=json.dumps(state))
+
+    page.route("**/api/firmware/export/*/status", no_new_request)
+    open_export()
+    f.locator("#dlg-btns button", has_text="Export").click()
+    waits = wait_until(lambda: dialog(f) and len(seen) >= 6, 15)  # a call of Playwright lets the route answer
+    d = dialog(f)
+    check(f"{c}: interrupted – the dialog waits for another request", waits and "Your browser downloads the file …" in d["body"]
+          and f.locator("#dlg-body .msg-error").count() == 0 and f.locator("#dlg-body .progress .spinner").count() == 1, d["body"][:160])
+    shown = wait_until(lambda: "Transfer interrupted" in dialog(f)["body"], 15)
+    waited = time.monotonic() - seen[2]
+    check(f"{c}: interrupted – error after 10 s without a new request", shown and f.locator("#dlg-body .msg-error").count() == 1
+          and 9 <= waited <= 13, f"{waited:.1f} s {dialog(f)['body'][:120]}")
+    f.click("#dlg-x")
+    page.unroute("**/api/firmware/export/*/status")
     check(f"{c}: no console errors", not errors, "; ".join(errors[:3]))
     ctx.close()
 

@@ -1084,7 +1084,7 @@ the firmware only; the [backups](#backups) of your device settings have their ow
   does not allow copying, the password is selected for copying by hand). Save it –
   it is stored nowhere, and the file cannot be imported without it. **Export** is
   enabled after "I have saved the password"; the browser downloads one ZIP file. The
-  dialog shows "Preparing the export …" until the app sends the file, then whether it is
+  dialog shows "Preparing the export …" until the app sends the file, then whether it was
   sent or why not (see [Troubleshooting](#troubleshooting)). Whether the browser saves the
   file is up to the browser: check its downloads.
 - The password **seals** the file: the list of all files with their SHA-256 and data
@@ -1333,10 +1333,10 @@ Gen2+ firmware is downloaded over HTTPS only.
 | The file of the keys of the device backups cannot be read – nothing is stored in it until the app is restarted (also: … of the default configurations) | The stored keys (or passwords of default configurations) could not be read at the start; the file is left as it is. Until a restart, a device backup that needs its key stored is not kept. If it stays after a restart, the file is damaged: switching **Store keys of device backups** (or **Store passwords of default configurations**) off deletes it |
 | Another Shelly answers at this address – no backup was stored | Another Shelly answers at the address the app knows for this device (e.g. after an address change in the router). Run **Check now** so the app reads the current addresses from Home Assistant, or correct the address in the Shelly integration |
 | A backup run is in progress / A backup is being restored | Wait for the end (bar in the **Backups** tab), then try again |
-| Export expired – please start it again / Download expired – please start it again | The prepared export or download was already used, is older than 10 minutes, or was replaced by one started in another tab or window. Start it again, in one tab only |
+| Export expired – please start it again / Download expired – please start it again | The prepared export or download was downloaded completely more than 30 seconds ago, was requested 3 times, is older than 10 minutes, or was replaced by one started in another tab or window. Start it again, in one tab only |
 | Not enough free disk space for the export | The export file is written to the storage of the app before it is sent. Free disk space in Home Assistant (or delete firmware you no longer need), then export again |
 | Export failed – see the app log | An unexpected error while writing the export file; the app log names it. Check the free disk space, then export again |
-| Transfer interrupted (export, download) | The connection broke off before the file was sent: the page was closed or reloaded, or the app stopped. Start it again and keep the page open |
+| Transfer interrupted (export, download) | The connection broke off before the file was sent and the browser did not ask for it again within 10 s: the page was closed or reloaded, or the app stopped. Start it again and keep the page open |
 | The browser did not start the download. | The browser or the Home Assistant app blocked the download link, so the file was never requested. Allow downloads for this page (or use a desktop browser) and start it again |
 | The app did not answer – check the downloads of your browser. | The dialog could not reach the app for 30 s while the file was prepared. Check whether the browser downloaded the file; if not, start it again |
 | No backups stored – nothing to export (Export backups) | The app holds no backup of device settings yet. Make one with **Back up now** first |
@@ -1454,9 +1454,8 @@ in the firmware store and **Allow downgrades** is switched on (see
   documentation are English only.
 - The connection test of the download server needs a Shelly of Gen 2 or newer; Gen1
   devices cannot fetch a test address.
-- Exports and backup downloads: the dialog follows a download until the app starts
-  sending the file. A connection that breaks off later, and whether the browser saved the
-  file, are not shown – check the downloads of the browser.
+- Exports and backup downloads: the dialog follows a download until the app has sent the
+  file; whether the browser saved it is not shown – check the downloads of the browser.
 - Scheduled installations: at most 7 days ahead, once, and not for devices removed from
   Home Assistant; schedules have one action each.
   Runs the app misses (not running) are skipped, not caught up.

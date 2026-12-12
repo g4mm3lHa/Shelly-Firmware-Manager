@@ -10,7 +10,9 @@ type and version; only one upload is staged at a time.
 The firmware store and the backups of device settings are each exported as one sealed
 ZIP file and imported on another instance (format and checks: store_transfer); the
 backups travel encrypted with the key of the export password. Each export has its own
-password, generated here and shown once, and its own single-use token; each import
+password, generated here and shown once, and its own token, valid until
+manager_core.DOWNLOAD_GRACE_S after the file was sent completely once (at most
+manager_core.DOWNLOAD_REQUESTS requests); each import
 its own staged file (temporary file, PART_PREFIX), checked completely and stored only
 after the user confirmed the summary. Both imports share one lock (_import_lock) and
 the storing block (_import_storing). A combined file of earlier versions (firmware and
@@ -34,7 +36,15 @@ import data_paths
 import shelly
 import shelly_cloud
 import store_transfer
-from manager_core import PART_PREFIX, SOURCE_DOWNLOAD, SOURCE_IMPORT, SOURCE_UPLOAD, FirmwareMeta, Pending
+from manager_core import (
+    PART_PREFIX,
+    SOURCE_DOWNLOAD,
+    SOURCE_IMPORT,
+    SOURCE_UPLOAD,
+    FirmwareMeta,
+    Pending,
+    first_request,
+)
 from manager_store import STABLE_VERSION_RE, FirmwareStore
 from shelly import ShellyError, clip
 
@@ -69,7 +79,9 @@ BACKUP_IMPORT_PREFIX = PART_PREFIX + "backup-store-import-"  # staged backup imp
 BACKUP_STORE_IMPORT = "backup-store-import"  # kind of the transfer in parts of a backup import
 
 EXPORT_TTL_S = 600  # a prepared export must be downloaded within 10 min
-# Refusal of the download of an unknown, used or expired export (also its status, see web_base.DownloadStatus)
+# Refusal of the download of an unknown, expired or used export (sent completely more than
+# manager_core.DOWNLOAD_GRACE_S before, or its requests used up: manager_core.DOWNLOAD_REQUESTS)
+# (also its status, see web_base.DownloadStatus)
 EXPORT_EXPIRED = "Export expired – please start it again"
 # Refusal of an export without the free disk space for it (step 1, and step 2 again: also its status)
 EXPORT_NO_SPACE = "Not enough free disk space for the export"
@@ -340,30 +352,40 @@ class Transfers(FirmwareStore):
         }
 
     async def build_export(self, token: object, app_version: str) -> tuple[Path, str]:
-        """Step 2: write the export prepared with token to a temporary file (single
-        use). Returns (path, download file name); the caller sends and deletes it."""
-        pending = self._export.take(token)
+        """Step 2: write the export prepared with token to a temporary file, one for each
+        request of the download (Pending.use: the token stays until DOWNLOAD_GRACE_S after one
+        was sent completely, export_sent; at most DOWNLOAD_REQUESTS); logged and an event at the
+        first request only. The requests build one after the other (_export_build_lock), so the
+        free-space check of each counts the files written before it.
+        Returns (path, download file name); the caller sends and deletes it."""
+        pending = self._export.use(token)  # counted before the wait for the lock (no pause in between)
         if pending is None:
             raise ShellyError(EXPORT_EXPIRED)
-        if self._free_space() < self.store_size() + SPACE_MARGIN:
-            raise ShellyError(EXPORT_NO_SPACE)
-        target = data_paths.FW_DIR / f"{EXPORT_PREFIX}{secrets.token_hex(8)}"
-        snapshot = {n: dict(m) for n, m in self.firmware.items()}
-        try:
-            counts = await asyncio.to_thread(
-                store_transfer.build_export, data_paths.FW_DIR, snapshot, pending["key"], pending["salt"], app_version,
-                target,
-            )
-        except BaseException:
-            target.unlink(missing_ok=True)
-            raise
-        user = pending["user"]
-        log.info(
-            "Firmware store exported by %s (%d files, %d damaged left out)", user, counts["files"], counts["damaged"]
-        )
-        extra: dict[str, Any] = dict(counts)
-        self.events.add("export", severity="warning" if counts["damaged"] else None, user=user, **extra)
+        async with self._export_build_lock:  # the file of an earlier request is complete: _free_space counts it
+            if self._free_space() < self.store_size() + SPACE_MARGIN:
+                raise ShellyError(EXPORT_NO_SPACE)
+            target = data_paths.FW_DIR / f"{EXPORT_PREFIX}{secrets.token_hex(8)}"
+            snapshot = {n: dict(m) for n, m in self.firmware.items()}
+            try:
+                counts = await asyncio.to_thread(
+                    store_transfer.build_export, data_paths.FW_DIR, snapshot, pending["key"], pending["salt"],
+                    app_version, target,
+                )
+            except BaseException:
+                target.unlink(missing_ok=True)
+                raise
+        if first_request(pending):
+            user = pending["user"]
+            files, damaged = counts["files"], counts["damaged"]
+            log.info("Firmware store exported by %s (%d files, %d damaged left out)", user, files, damaged)
+            extra: dict[str, Any] = dict(counts)
+            self.events.add("export", severity="warning" if counts["damaged"] else None, user=user, **extra)
         return target, time.strftime("shelly-firmware-store-%Y-%m-%d.zip")
+
+    def export_sent(self, token: object) -> None:
+        """The export of token was sent completely: its token serves its remaining requests
+        manager_core.DOWNLOAD_GRACE_S more, then it is used up (Pending.sent; a later one is refused)."""
+        self._export.sent(token)
 
     # ------------------------------------------------------------------------------- Backup export / import
 
@@ -395,35 +417,44 @@ class Transfers(FirmwareStore):
         }
 
     async def build_backup_store_export(self, token: object, app_version: str) -> tuple[Path, str]:
-        """Step 2: write the backup export prepared with token to a temporary file
-        (single use); every backup is encrypted with the key of the export password.
-        Returns (path, download file name); the caller sends and deletes it."""
-        pending = self._backup_store_export.take(token)
+        """Step 2: write the backup export prepared with token to a temporary file, one for
+        each request of the download, one after the other (as build_export, with
+        _backup_export_build_lock; backup_store_export_sent ends it); every
+        backup is encrypted with the key of the export password. Returns (path, download file
+        name); the caller sends and deletes it."""
+        pending = self._backup_store_export.use(token)  # counted before the wait for the lock (as build_export)
         if pending is None:
             raise ShellyError(EXPORT_EXPIRED)
-        if self._free_space() < self._backups_size() + SPACE_MARGIN:
-            raise ShellyError(EXPORT_NO_SPACE)
-        target = data_paths.FW_DIR / f"{EXPORT_PREFIX}{secrets.token_hex(8)}"
-        listed = [dict(e) for e in self.backups.entries]
-        backups, left_out = await asyncio.to_thread(self._export_backups, listed, pending["key"], pending["salt"])
-        try:
-            counts = await asyncio.to_thread(
-                store_transfer.build_backup_export, backups, pending["key"], pending["salt"], app_version, target
+        async with self._backup_export_build_lock:  # the file of an earlier request is complete (as build_export)
+            if self._free_space() < self._backups_size() + SPACE_MARGIN:
+                raise ShellyError(EXPORT_NO_SPACE)
+            target = data_paths.FW_DIR / f"{EXPORT_PREFIX}{secrets.token_hex(8)}"
+            listed = [dict(e) for e in self.backups.entries]
+            backups, left_out = await asyncio.to_thread(self._export_backups, listed, pending["key"], pending["salt"])
+            try:
+                counts = await asyncio.to_thread(
+                    store_transfer.build_backup_export, backups, pending["key"], pending["salt"], app_version, target
+                )
+            except BaseException:
+                target.unlink(missing_ok=True)
+                raise
+        if first_request(pending):
+            user = pending["user"]
+            damaged = len(left_out)
+            native = sum(1 for e in listed if e.get("kind") == backup_store.KIND_NATIVE) - sum(
+                1 for e in left_out if e.get("kind") == backup_store.KIND_NATIVE
             )
-        except BaseException:
-            target.unlink(missing_ok=True)
-            raise
-        user = pending["user"]
-        damaged = len(left_out)
-        native = sum(1 for e in listed if e.get("kind") == backup_store.KIND_NATIVE) - sum(
-            1 for e in left_out if e.get("kind") == backup_store.KIND_NATIVE
-        )
-        log.info("Backups exported by %s (%d backups, %d damaged left out)", user, counts["backups"], damaged)
-        self.events.add(
-            "backup", severity="warning" if damaged else None, event="store_exported", backups=counts["backups"],
-            native_backups=native, damaged=damaged, device=None, user=user,
-        )
+            log.info("Backups exported by %s (%d backups, %d damaged left out)", user, counts["backups"], damaged)
+            self.events.add(
+                "backup", severity="warning" if damaged else None, event="store_exported", backups=counts["backups"],
+                native_backups=native, damaged=damaged, device=None, user=user,
+            )
         return target, time.strftime("shelly-backups-%Y-%m-%d.zip")
+
+    def backup_store_export_sent(self, token: object) -> None:
+        """The backup export of token was sent completely: its token serves its remaining requests
+        manager_core.DOWNLOAD_GRACE_S more, then it is used up (Pending.sent; a later one is refused)."""
+        self._backup_store_export.sent(token)
 
     def _export_backups(
         self, entries: list[dict[str, Any]], key: bytes, salt: bytes

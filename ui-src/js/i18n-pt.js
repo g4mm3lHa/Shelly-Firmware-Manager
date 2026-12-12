@@ -1560,6 +1560,7 @@ export default {
     "Também pode importar mais tarde: Definições → Firmware e armazenamento e Definições → Cópias de segurança.",
   "Your approval is stored for these files (SHA-256).": "A sua aprovação fica guardada para estes ficheiros (SHA-256).",
   "Your approval is stored for this file (SHA-256).": "A sua aprovação fica guardada para este ficheiro (SHA-256).",
+  "Your browser downloads the file …": "O navegador transfere o ficheiro …",
   "Your browser downloads {file} in a moment.": "O navegador transfere {file} daqui a pouco.",
   "{action} for {name}?": "{action} para {name}?",
   "{again} of {before} run again.": "{again} de {before} voltam a funcionar.",

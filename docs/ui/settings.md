@@ -109,14 +109,24 @@ as the UI change). Read when you change the Settings tab, the firmware store or 
   that is older than its download period is refused in the dialog ("Export expired –
   please start it again.", 2026-11-21); too little free disk space is reported when the
   dialog opens. After "Export" the dialog shows "Preparing the export …" with a spinner and
-  asks the server every second how the download goes (status route of the token); once the
-  server sends the file it shows the success text and stops asking (whether the browser saves
-  it, the page cannot see; a transfer broken off after that is not shown: the asking ends
-  at "sending", approved 2026-12-11); a refusal or a failure while the file is built replaces it with the reason as
+  asks the server every second how the download goes (status route of the token); while the
+  server sends the file it shows "Your browser downloads the file …" with the spinner and keeps
+  asking until the end: the last byte sent shows the success text (whether the browser saves it,
+  the page cannot see); a transfer of any length is followed as long as the server answers
+  (approved 2026-12-12). A refusal or a failure replaces it with the reason as
   an error (e.g. "Export expired – please start it again" after an export of another tab that
   was not started yet – an export already started keeps its own outcome, "Not enough free disk
   space for the export", "Export failed – see the app log", "Transfer interrupted" when the
-  connection closes while the file is built); a download the browser does not request within
+  connection closes while the file is built or sent and the link serves no further request). The
+  link stays valid until 30 s after the first complete transfer, at most 3 requests within the
+  10 min; every request gets its own file. The 30 s serve the download manager's request when
+  Home Assistant's Ingress proxy already read a small answer (under about 4 MB) completely for the
+  request the app broke off; the dialog shows success at the first complete transfer and keeps it,
+  whatever a later request of the link does (approved 2026-12-12). A request broken off while the
+  link serves another one (the Home Assistant app on Android reads only the start of the answer,
+  breaks it off and hands the link to the download manager of the system, which asks for it again)
+  leaves the dialog waiting (same text, spinner) for up to 10 s for that request; without one it
+  shows "Transfer interrupted" (approved 2026-12-12); a download the browser does not request within
   15 s: "The browser did not start the download."; a status request that fails (network,
   Ingress) is asked again, after 30 s without an answer: "The app did not answer – check the
   downloads of your browser." Closing the dialog ends the asking. The outcome is kept in memory for

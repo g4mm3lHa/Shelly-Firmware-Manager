@@ -1563,6 +1563,7 @@ export default {
     "También puedes importar más tarde: Ajustes → Firmware y almacenamiento y Ajustes → Copias de seguridad.",
   "Your approval is stored for these files (SHA-256).": "Tu aprobación queda almacenada para estos archivos (SHA-256).",
   "Your approval is stored for this file (SHA-256).": "Tu aprobación queda almacenada para este archivo (SHA-256).",
+  "Your browser downloads the file …": "Tu navegador descarga el archivo …",
   "Your browser downloads {file} in a moment.": "Tu navegador descarga {file} en un momento.",
   "{action} for {name}?": "¿{action} para {name}?",
   "{again} of {before} run again.": "{again} de {before} vuelven a funcionar.",

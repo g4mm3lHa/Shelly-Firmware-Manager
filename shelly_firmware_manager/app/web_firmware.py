@@ -126,17 +126,20 @@ class FirmwareRoutes(Handlers):
 
     async def store_export(self, request: web.Request) -> web.StreamResponse:
         """Step 1 of a store export: generate the export password (returned once) and
-        a single-use token for the download."""
+        the token of the download (valid until manager_core.DOWNLOAD_GRACE_S after the file was
+        sent completely once)."""
         await json_body(request)
         prepared = await guarded(self.mgr.prepare_export(user_from(request.headers)))
         self.export_status.prepared(prepared["token"], prepared["expires_in"])
         return web.json_response(prepared)
 
     async def store_export_download(self, request: web.Request) -> web.StreamResponse:
-        """Step 2: the export ZIP as download (token from step 1, single use). The
-        temporary file is deleted after sending, also when the transfer breaks."""
+        """Step 2: the export ZIP as download (token from step 1; each request writes its own
+        file, see web_base.send_export). The temporary file is deleted after sending, also when
+        the transfer breaks."""
         return await send_export(
-            request, lambda token: self.mgr.build_export(token, self.app_version), self.export_status
+            request, lambda token: self.mgr.build_export(token, self.app_version), self.mgr.export_sent,
+            self.export_status,
         )
 
     async def store_export_status(self, request: web.Request) -> web.StreamResponse:

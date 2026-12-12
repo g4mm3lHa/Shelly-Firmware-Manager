@@ -1037,7 +1037,8 @@ async def test_restore_to_another_device_follows_its_certificate_and_stored_key(
 
 
 async def test_download_of_a_device_backup(net, shellys):
-    """The archive of the device as it is (no password of this app), single use."""
+    """The archive of the device as it is (no password of this app): the same archive for the
+    remaining requests within DOWNLOAD_GRACE_S after it was sent, DOWNLOAD_REQUESTS at most."""
     mgr = await native_manager(net, shellys)
     entry, _keys = await make_native(mgr)
     prepared = await mgr.prepare_backup_download(entry["id"], "alice")
@@ -1047,6 +1048,10 @@ async def test_download_of_a_device_backup(net, shellys):
     try:
         r = await c.get(f"/api/backups/download/{prepared['token']}")
         assert r.status == 200 and await r.read() == fake(shellys, net, A).backup
+        for _ in range(manager_core.DOWNLOAD_REQUESTS - 1):
+            r = await c.get(f"/api/backups/download/{prepared['token']}")
+            assert r.status == 200 and await r.read() == fake(shellys, net, A).backup
+        assert (await c.get(f"/api/backups/download/{prepared['token']}")).status == 409
     finally:
         await c.close()
 

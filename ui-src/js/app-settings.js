@@ -571,8 +571,8 @@ const TRANSFERS = {
     own: BACKUPS_OWN, summary: backupsSummary,
   },
 };
-/** Export: the server generates the password (shown only here) and a single-use
- *  download link; "Export" is enabled after "I have saved the password". The backup
+/** Export: the server generates the password (shown only here) and a download link
+ *  (see awaitDownload); "Export" is enabled after "I have saved the password". The backup
  *  export offers the stored keys of its device backups. */
 async function exportDialog(kind) {
   const k = TRANSFERS[kind], title = k.exportTitle;

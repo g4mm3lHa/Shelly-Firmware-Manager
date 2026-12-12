@@ -1562,6 +1562,7 @@ export default {
     "Puoi anche importare più tardi: Impostazioni → Firmware e archiviazione e Impostazioni → Backup.",
   "Your approval is stored for these files (SHA-256).": "La tua approvazione è memorizzata per questi file (SHA-256).",
   "Your approval is stored for this file (SHA-256).": "La tua approvazione è memorizzata per questo file (SHA-256).",
+  "Your browser downloads the file …": "Il browser scarica il file …",
   "Your browser downloads {file} in a moment.": "Il browser scarica {file} tra un momento.",
   "{action} for {name}?": "{action} per {name}?",
   "{again} of {before} run again.": "{again} di {before} funzionano di nuovo.",
