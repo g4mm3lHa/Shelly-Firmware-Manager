@@ -835,9 +835,10 @@ or with this app on another system. It needs no password: the file stays encrypt
 key of the device that made it. The check reads only the list of files and the manifest:
 the backup must be encrypted, and the manifest must name the model and app of the device.
 The backup is stored for this device with the date and firmware of its manifest, listed as
-**Uploaded**, **Imported** and **Kept**. The app cannot check where the file comes from or
-whether you have its key, so keep the key; a wrong one shows only at the restore (the device
-refuses it and nothing is changed). Its restore always shows **Another device of the same
+**Uploaded** and **Kept**. While **Store keys of device backups** is on, you can enter its
+key in the same step; it is stored with the backup and used at the restore. The app cannot
+check where the file comes from or whether the key fits – only the device checks it, at the
+restore (a wrong key is refused and nothing is changed) – so keep the key safe anyway. Its restore always shows **Another device of the same
 model**: set up cloud, Bluetooth pairings and Matter again afterwards.
 
 **Restore** of a device backup first asks where to restore it (**Restore to**): the device

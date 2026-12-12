@@ -109,6 +109,8 @@ export default {
   "An imported backup is marked “Imported” and “Kept”, so the limit of {n} does not remove it at once. Nothing is changed on the device – restore it from the list.": "Uma cópia de segurança importada é marcada como “Importada” e “Mantida”, por isso o limite de {n} não a remove logo. Nada é alterado no dispositivo – restaure-a a partir da lista.",
   "An imported file can only be restored by importing its export again.": "Um ficheiro importado só pode ser restaurado importando novamente a sua exportação.",
   "An open access point is no longer possible on this Shelly once a password was set – use a password instead (device answer: {error})": "Um ponto de acesso aberto já não é possível neste Shelly depois de definida uma palavra-passe – use antes uma palavra-passe (resposta do dispositivo: {error})",
+  "An uploaded device backup is marked “Uploaded” and “Kept”, so the limit of {n} does not remove it at once. Nothing is changed on the device – restore it from the list.":
+    "Uma cópia do dispositivo carregada é marcada como «Carregado» e «Mantida», assim o limite de {n} não a remove logo. Nada é alterado no dispositivo – restaura-a a partir da lista.",
   "An uploaded file can only be restored by uploading it again.": "Um ficheiro carregado só pode ser restaurado carregando-o novamente.",
   "An uploaded file does not come from the Shelly update server; its origin is only as trustworthy as its source.": "Um ficheiro carregado não vem do servidor de atualizações da Shelly; a sua origem é tão fiável quanto a sua fonte.",
   "An uploaded version is used when the Shelly update server offers exactly this version, or for a manual installation while the server cannot be reached; an older one allows a downgrade. Use files from a source you trust.": "Uma versão carregada é usada quando o servidor de atualizações da Shelly oferece exatamente essa versão, ou para uma instalação manual enquanto o servidor não está acessível; uma mais antiga permite um downgrade. Use apenas ficheiros de uma fonte em que confie.",
@@ -916,6 +918,8 @@ export default {
   "open · {s} s": "aberta · {s} s",
   "Open – no password": "Aberto – sem palavra-passe",
   "optional – compared with the file": "opcional – comparado com o ficheiro",
+  "Optional: stored with the backup, so the restore uses it. Only the device can check it, at the restore – keep the key safe anyway.":
+    "Opcional: é guardada com a cópia para o restauro a usar. Só o dispositivo a pode verificar, no restauro – guarda a chave em segurança na mesma.",
   "Orange": "Laranja",
   "other devices reach your network through this Shelly": "outros dispositivos chegam à sua rede através deste Shelly",
   "Other model": "Outro modelo",
@@ -1357,6 +1361,8 @@ export default {
   "The next scheduled run stays as it is. The result is written to the log and shown under “Last run”.": "A próxima execução agendada permanece como está. O resultado é escrito no registo e mostrado em “Última execução”.",
   "The origin of this file cannot be checked. It is stored for this device. Its key is not asked for now but at the restore – keep the key of the device backup.":
     "A origem deste ficheiro não pode ser verificada. É guardado para este dispositivo. A sua chave não é pedida agora mas no restauro – guarda a chave da cópia do dispositivo.",
+  "The origin of this file cannot be checked. It is stored for this device. Without a key here, it is asked for at the restore – keep the key of the device backup.":
+    "A origem deste ficheiro não pode ser verificada. É guardado para este dispositivo. Sem chave aqui, é pedida no restauro – guarda a chave da cópia do dispositivo.",
   "The password chosen when the default configuration was set.": "A palavra-passe escolhida quando a configuração predefinida foi definida.",
   "The password contains a character the Shelly cannot use: {char}": "A palavra-passe contém um carácter que o Shelly não pode usar: {char}",
   "The password could not be stored in this app – keep it in a safe place.": "Não foi possível guardar a palavra-passe nesta app – guarde-a num local seguro.",

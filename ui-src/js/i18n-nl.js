@@ -109,6 +109,8 @@ export default {
   "An imported backup is marked “Imported” and “Kept”, so the limit of {n} does not remove it at once. Nothing is changed on the device – restore it from the list.": "Een geïmporteerde back-up wordt gemarkeerd als “Geïmporteerd” en “Bewaard”, zodat de limiet van {n} hem niet meteen verwijdert. Op het apparaat verandert niets – zet hem terug vanuit de lijst.",
   "An imported file can only be restored by importing its export again.": "Een geïmporteerd bestand kan alleen worden teruggezet door de export opnieuw te importeren.",
   "An open access point is no longer possible on this Shelly once a password was set – use a password instead (device answer: {error})": "Een open toegangspunt is op deze Shelly niet meer mogelijk zodra er een wachtwoord is ingesteld – gebruik in plaats daarvan een wachtwoord (antwoord van het apparaat: {error})",
+  "An uploaded device backup is marked “Uploaded” and “Kept”, so the limit of {n} does not remove it at once. Nothing is changed on the device – restore it from the list.":
+    "Een geüploade apparaatback-up wordt gemarkeerd als „Geüpload” en „Bewaard”, zodat de limiet van {n} hem niet meteen verwijdert. Op het apparaat verandert niets – herstel hem vanuit de lijst.",
   "An uploaded file can only be restored by uploading it again.": "Een geüpload bestand kan alleen worden teruggezet door het opnieuw te uploaden.",
   "An uploaded file does not come from the Shelly update server; its origin is only as trustworthy as its source.": "Een geüpload bestand komt niet van de Shelly-updateserver; de herkomst is maar zo betrouwbaar als de bron.",
   "An uploaded version is used when the Shelly update server offers exactly this version, or for a manual installation while the server cannot be reached; an older one allows a downgrade. Use files from a source you trust.": "Een geüploade versie wordt gebruikt als de Shelly-updateserver precies deze versie aanbiedt, of voor een handmatige installatie als de server onbereikbaar is; een oudere versie maakt een downgrade mogelijk. Gebruik alleen bestanden uit een bron die je vertrouwt.",
@@ -916,6 +918,8 @@ export default {
   "open · {s} s": "open · {s} s",
   "Open – no password": "Open – geen wachtwoord",
   "optional – compared with the file": "optioneel – wordt met het bestand vergeleken",
+  "Optional: stored with the backup, so the restore uses it. Only the device can check it, at the restore – keep the key safe anyway.":
+    "Optioneel: wordt met de back-up opgeslagen, zodat het herstel hem gebruikt. Alleen het apparaat kan hem controleren, bij het herstellen – bewaar de sleutel toch veilig.",
   "Orange": "Oranje",
   "other devices reach your network through this Shelly": "andere apparaten bereiken je netwerk via deze Shelly",
   "Other model": "Ander model",
@@ -1356,6 +1360,8 @@ export default {
   "The next scheduled run stays as it is. The result is written to the log and shown under “Last run”.": "De volgende geplande run blijft ongewijzigd. Het resultaat wordt in het log geschreven en getoond onder “Laatste run”.",
   "The origin of this file cannot be checked. It is stored for this device. Its key is not asked for now but at the restore – keep the key of the device backup.":
     "De herkomst van dit bestand kan niet worden gecontroleerd. Het wordt voor dit apparaat opgeslagen. De sleutel wordt niet nu maar bij het herstellen gevraagd – bewaar de sleutel van de apparaatback-up.",
+  "The origin of this file cannot be checked. It is stored for this device. Without a key here, it is asked for at the restore – keep the key of the device backup.":
+    "De herkomst van dit bestand kan niet worden gecontroleerd. Het wordt voor dit apparaat opgeslagen. Zonder sleutel hier wordt hij bij het herstellen gevraagd – bewaar de sleutel van de apparaatback-up.",
   "The password chosen when the default configuration was set.": "Het wachtwoord dat bij het instellen van de standaardconfiguratie is gekozen.",
   "The password contains a character the Shelly cannot use: {char}": "Het wachtwoord bevat een teken dat de Shelly niet kan gebruiken: {char}",
   "The password could not be stored in this app – keep it in a safe place.":

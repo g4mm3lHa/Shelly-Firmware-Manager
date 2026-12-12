@@ -112,6 +112,8 @@ export default {
   "An imported backup is marked “Imported” and “Kept”, so the limit of {n} does not remove it at once. Nothing is changed on the device – restore it from the list.": "Une sauvegarde importée est marquée « Importé » et « Conservé », de sorte que la limite de {n} ne la supprime pas aussitôt. Rien n’est modifié sur l’appareil – restaurez-la depuis la liste.",
   "An imported file can only be restored by importing its export again.": "Un fichier importé ne peut être restauré qu’en important à nouveau son export.",
   "An open access point is no longer possible on this Shelly once a password was set – use a password instead (device answer: {error})": "Un point d’accès ouvert n’est plus possible sur ce Shelly une fois qu’un mot de passe a été défini – utilisez plutôt un mot de passe (réponse de l’appareil : {error})",
+  "An uploaded device backup is marked “Uploaded” and “Kept”, so the limit of {n} does not remove it at once. Nothing is changed on the device – restore it from the list.":
+    "Une sauvegarde de l’appareil téléversée est marquée « Téléversé » et « Conservée », ainsi la limite de {n} ne la supprime pas tout de suite. Rien n’est modifié sur l’appareil – restaure-la depuis la liste.",
   "An uploaded file can only be restored by uploading it again.": "Un fichier téléversé ne peut être restauré qu’en le téléversant à nouveau.",
   "An uploaded file does not come from the Shelly update server; its origin is only as trustworthy as its source.": "Un fichier téléversé ne provient pas du serveur de mises à jour Shelly ; son origine n’est fiable que dans la mesure où sa source l’est.",
   "An uploaded version is used when the Shelly update server offers exactly this version, or for a manual installation while the server cannot be reached; an older one allows a downgrade. Use files from a source you trust.": "Une version téléversée est utilisée lorsque le serveur de mises à jour Shelly propose exactement cette version, ou pour une installation manuelle lorsque le serveur est injoignable ; une version plus ancienne permet une rétrogradation. N’utilisez que des fichiers provenant d’une source de confiance.",
@@ -919,6 +921,8 @@ export default {
   "open · {s} s": "ouvert · {s} s",
   "Open – no password": "Ouvert – sans mot de passe",
   "optional – compared with the file": "facultatif – comparé au fichier",
+  "Optional: stored with the backup, so the restore uses it. Only the device can check it, at the restore – keep the key safe anyway.":
+    "Facultatif : enregistrée avec la sauvegarde, pour que la restauration l’utilise. Seul l’appareil peut la vérifier, lors de la restauration – conserve quand même la clé en lieu sûr.",
   "Orange": "Orange",
   "other devices reach your network through this Shelly": "d’autres appareils accèdent à votre réseau via ce Shelly",
   "Other model": "Autre modèle",
@@ -1362,6 +1366,8 @@ export default {
   "The next scheduled run stays as it is. The result is written to the log and shown under “Last run”.": "La prochaine exécution planifiée reste inchangée. Le résultat est écrit dans le journal et affiché sous « Dernière exécution ».",
   "The origin of this file cannot be checked. It is stored for this device. Its key is not asked for now but at the restore – keep the key of the device backup.":
     "L’origine de ce fichier ne peut pas être vérifiée. Il est enregistré pour cet appareil. Sa clé n’est pas demandée maintenant mais lors de la restauration – conserve la clé de la sauvegarde de l’appareil.",
+  "The origin of this file cannot be checked. It is stored for this device. Without a key here, it is asked for at the restore – keep the key of the device backup.":
+    "L’origine de ce fichier ne peut pas être vérifiée. Il est enregistré pour cet appareil. Sans clé ici, elle est demandée lors de la restauration – conserve la clé de la sauvegarde de l’appareil.",
   "The password chosen when the default configuration was set.": "Le mot de passe choisi lors de la définition de la configuration par défaut.",
   "The password contains a character the Shelly cannot use: {char}": "Le mot de passe contient un caractère que le Shelly ne peut pas utiliser : {char}",
   "The password could not be stored in this app – keep it in a safe place.":
