@@ -147,7 +147,8 @@ MAX_SERVED_IPS = 16  # download diagnosis: client addresses recorded per file
 # Weak Wi-Fi before the update command: the pre-check and the command are tried again
 # while the Shelly does not answer (time-out, connection error) – up to PRECHECK_ATTEMPTS
 # attempts within PRECHECK_WINDOW_S. A refusal of the device (password, other device,
-# other firmware) is never repeated, and the command only if it surely never left.
+# other firmware) is never repeated (a first "Not committed" is answered with one restart,
+# see UPDATE_NOT_COMMITTED), and the command only if it surely never left.
 PRECHECK_ATTEMPTS = 5
 PRECHECK_WINDOW_S = 60
 PRECHECK_PAUSE_S = 5  # pause between two attempts
@@ -161,12 +162,17 @@ SIGNIN_REFUSED_COMPARISON = (
     "The Shelly refused or blocked the sign-in during the installation – settings not read again"
 )
 # Refusal of the update command with this code ("Failed precondition") and a message that
-# names the commit ("Not committed"): the Shelly has not yet committed its running firmware
-# (e.g. right after a downgrade) and does so at its next restart. An installation then fails
-# with RESTART_BEFORE_UPDATE; the installation dialog offers "Restart & install" (the retry
-# of a failed installation, pre-ticked). Another message of this code, and any refusal of a
-# downgrade (no such option), keep the device's own answer.
+# names the commit ("Not committed"): the Gen2+ Shelly has not yet committed its running
+# firmware (e.g. right after a downgrade) and does so at its next restart. The app then
+# restarts it once (update and downgrade; not when this installation already restarted it),
+# waits up to RESTART_WAIT_S for it and sends the command once more; the activity log notes
+# the restart (field not_committed). A second refusal is an error: for an installation this
+# refusal reads RESTART_BEFORE_UPDATE (the installation dialog offers "Restart & install",
+# the retry of a failed installation, pre-ticked); another message of this code, and any
+# refusal of a downgrade, keep the device's own answer.
 UPDATE_NOT_COMMITTED = -109
+# Error of an installation the Shelly refused with UPDATE_NOT_COMMITTED after this installation
+# already restarted it
 RESTART_BEFORE_UPDATE = "The Shelly must restart before the next update – use Restart & install"
 WEAK_RSSI = -80  # dBm and lower: weak signal (as the check list of the installation dialog)
 
@@ -220,6 +226,11 @@ DEVICE_REPORTS = "Device reports: "  # start of the text of a DeviceError (left 
 KEY_ECHO_RE = re.compile(r"-----|(?=[A-Za-z0-9+/]*[0-9+/])[A-Za-z0-9+/]{20,}")
 # {error} of CERT_REJECTED for such an answer without a code
 CERT_ANSWER_WITHHELD = "answer not shown"
+
+
+class _NotCommitted(Exception):
+    """The update command was refused with UPDATE_NOT_COMMITTED and no restart was sent in
+    this installation yet: _command_update restarts the device and sends the command once more."""
 
 
 def _refusal_text(err: ShellyError) -> str:
@@ -448,8 +459,11 @@ class Installs(Checks):
                 try:
                     ok, diagnosis = await self._install(device_id, dev, sha, restart_first)
                 finally:
-                    if (self.install_steps.get(device_id) or {}).get("restart_required"):
+                    restarts = self.install_steps.get(device_id) or {}
+                    if restarts.get("restart_required"):
                         entry["restart_required"] = True  # restarted because the device required it
+                    if restarts.get("not_committed"):
+                        entry["not_committed"] = True  # restarted because the device had not committed its firmware
                 if ok:
                     diagnosis = self._losses_text(device_id)  # success with connection losses: a hint line
                 if ok and downgrade:
@@ -528,9 +542,11 @@ class Installs(Checks):
     async def _verify_unchanged(self, device_id: str, dev: Device) -> None:
         """Pre-check of an installation: the device at the address is the checked one
         (MAC address and generation, compared at its /shelly answer before any credentials
-        are sent) and still runs the checked build; ShellyError (DEVICE_CHANGED) otherwise."""
+        are sent) and still runs the checked build; ShellyError (DEVICE_CHANGED) otherwise.
+        Once the device refused a sign-in in this installation, no credentials are sent
+        (_poll_auth)."""
         try:
-            current = await self._device_info(dev, self._auth_for(device_id))
+            current = await self._device_info(dev, self._poll_auth(device_id))
         except OtherDeviceError:
             raise ShellyError(DEVICE_CHANGED) from None
         if current["mac"] != dev.get("mac") or current["build"] != dev.get("pending_build"):
@@ -546,7 +562,8 @@ class Installs(Checks):
         with the installation, and so do a sign-in the device refused after the update
         command (signin_refused: no further signed request) and a restart sent in this
         installation (restarted: never a second one; restart_required: it was sent because
-        the device reported a pending restart)."""
+        the device reported a pending restart; not_committed: it was sent because the device
+        refused the update command until it commits its firmware)."""
         now = time.monotonic()
         before = self.install_steps.get(device_id) or {}
         self.install_steps[device_id] = {
@@ -563,6 +580,7 @@ class Installs(Checks):
             "signin_refused": before.get("signin_refused", False),
             "restarted": before.get("restarted", False),
             "restart_required": before.get("restart_required", False),
+            "not_committed": before.get("not_committed", False),
         }
 
     def _update_step(self, device_id: str, **fields: Any) -> None:
@@ -618,8 +636,10 @@ class Installs(Checks):
         return f"Connection to the Shelly lost {times} while waiting – tried again{signal}"
 
     def _signin_refused(self, device_id: str) -> bool:
-        """True once the device refused or blocked a sign-in after the update command of
-        the running installation: no further signed request goes to it in this installation."""
+        """True once the device refused or blocked a sign-in in the running installation –
+        after the update command, or while the app waited for it after a restart before the
+        command (_restarted_since; the field then holds the text of the refusal): no further
+        signed request goes to it in this installation."""
         return bool((self.install_steps.get(device_id) or {}).get("signin_refused"))
 
     def _refused_after_command(self, device_id: str, dev: Device, what: str, err: AuthError) -> None:
@@ -632,8 +652,9 @@ class Installs(Checks):
         self._update_step(device_id, signin_refused=True)
 
     def _poll_auth(self, device_id: str) -> Callable[[int], DeviceAuth | None]:
-        """Credentials lookup for the version queries after the update command (/shelly needs
-        none; see shelly.device_info): none once a sign-in was refused in this installation."""
+        """Credentials lookup for the identity reads of an installation (the pre-check and the
+        version queries after the update command; /shelly needs none, see shelly.device_info):
+        none once a sign-in was refused in this installation."""
         if self._signin_refused(device_id):
             return lambda _gen: None
         return self._auth_for(device_id)
@@ -643,10 +664,15 @@ class Installs(Checks):
         LINK_TIMEOUT_S – all three are optional). A refused or blocked sign-in (AuthError)
         before the update command (sent False) is raised: the command would be refused
         the same way, and one more signed request counts as one more failed attempt on
-        the device. After the command (sent True) it is an unknown running time ({}): the
-        accepted installation goes on, and no further signed request is sent in this
-        installation (_signin_refused; nothing is read then either)."""
-        if sent and self._signin_refused(device_id):
+        the device; a sign-in refused while the device restarted before the command
+        (_signin_refused, with the device's answer) is raised again without a request. After
+        the command (sent True) it is an unknown running time ({}): the accepted
+        installation goes on, and no further signed request is sent in this installation
+        (_signin_refused; nothing is read then either)."""
+        if self._signin_refused(device_id):
+            if not sent:
+                refused = self.install_steps[device_id]["signin_refused"]  # the text of the refusal
+                raise AuthError(refused if isinstance(refused, str) else "The Shelly rejected the password")
             return {}
         try:
             async with asyncio.timeout(LINK_TIMEOUT_S):
@@ -666,11 +692,10 @@ class Installs(Checks):
         """Step "precheck": pre-check (_verify_unchanged) and update command, tolerant of
         a weak Wi-Fi. While the Shelly does not answer (time-out, connection error) both
         are tried again, up to PRECHECK_ATTEMPTS attempts within PRECHECK_WINDOW_S; a
-        refusal of the device is raised at once (for an installation, the refusal
-        UPDATE_NOT_COMMITTED that names the commit as RESTART_BEFORE_UPDATE). The command
-        is sent again only if it surely never left (no connection); without an answer to
-        a sent command the installation waits for the device as usual (never a second
-        command).
+        refusal of the device is raised at once and never retried, except a first
+        UPDATE_NOT_COMMITTED (see below). The command is sent again only if it surely never
+        left (no connection); without an answer to a sent command the installation waits
+        for the device as usual (never a second command).
 
         After the first answer the Wi-Fi signal is read (longer download tolerance when
         it is weak). After an answer that followed unanswered attempts, the running time
@@ -682,9 +707,19 @@ class Installs(Checks):
         A Gen2+ device that reports a pending restart in that same read
         (sys.restart_required) is restarted before the update command, once per
         installation (_restart_required, like Restart & install): the step "restart",
-        then the pre-check runs again with a new window. Not back within RESTART_WAIT_S:
-        nothing is installed. Returns the OTA event reader (Gen2+ WebSocket) or None
-        (HTTP: the version is polled)."""
+        then the pre-check runs again with a new window, and the link is read again at its
+        first answer (_after_answer: a refused sign-in stops the installation before the
+        command). Not back within RESTART_WAIT_S: nothing is installed.
+
+        A Gen2+ device that refuses the command until it commits its running firmware
+        (UPDATE_NOT_COMMITTED, update and downgrade) and was not restarted in this
+        installation yet is restarted the same way (_restart_not_committed). Once it is
+        back, the pre-check and the link read run once more without a retry window
+        (_precheck_after_restart: still the approved device and build, no refused sign-in);
+        then the command is sent once more. Any error there, any refusal of that second
+        command (_send_update) and a connection error of it are raised: never a third
+        command. Returns the OTA event reader (Gen2+ WebSocket) or None (HTTP: the version
+        is polled)."""
         self._set_step(device_id, "precheck", give_up=PRECHECK_WINDOW_S)
         started = time.monotonic()
         last_alive = started  # last answer of the device (before the first one: the start of the step)
@@ -705,7 +740,15 @@ class Installs(Checks):
                     restart = await self._after_answer(device_id, dev, last_alive if missed else None)
                 last_alive, missed, linked = answered, False, True
                 if not restart:
-                    return await self._send_update(dev, url, auth, ota)
+                    return await self._send_update(device_id, dev, url, auth, ota)
+            except _NotCommitted:
+                # Outside the retries: an error of the restart or of the check after it stops the
+                # installation; then the command is sent exactly once more (restarted now: no
+                # further restart)
+                await self._restart_not_committed(device_id, dev, auth)
+                self._set_step(device_id, "precheck", give_up=PRECHECK_WINDOW_S)
+                await self._precheck_after_restart(device_id, dev)
+                return await self._send_update(device_id, dev, url, auth, ota)
             except (TimeoutError, aiohttp.ClientError, OSError) as err:
                 # No answer, or the command never left: try again while the window lasts
                 missed = True
@@ -725,14 +768,17 @@ class Installs(Checks):
             await self._restart_required(device_id, dev, auth)
             self._set_step(device_id, "precheck", give_up=PRECHECK_WINDOW_S)
             started = last_alive = time.monotonic()  # a new window for the pre-check after the restart
-            attempt = 0
+            attempt, linked = 0, False  # the link is read again: a refused sign-in stops before the command
 
     async def _send_update(
-        self, dev: Device, url: str, auth: DeviceAuth | None, ota: dict[str, Any]
+        self, device_id: str, dev: Device, url: str, auth: DeviceAuth | None, ota: dict[str, Any]
     ) -> asyncio.Task[None] | None:
         """The update command (see _command_update): over the device WebSocket (Gen2+),
         else over HTTP. Returns the OTA event reader or None. A refusal until the Shelly
-        restarts (_not_committed) is raised as RESTART_BEFORE_UPDATE."""
+        restarts (_not_committed) raises _NotCommitted while no restart was sent in this
+        installation (the caller restarts the device and calls this once more); after a
+        restart it is an error: RESTART_BEFORE_UPDATE for an installation, the device's own
+        answer for a downgrade."""
         try:
             reader = await self._update_over_websocket(dev, url, auth, ota) if dev["gen"] >= 2 else None
             if reader is None:
@@ -740,7 +786,12 @@ class Installs(Checks):
         except shelly.DeviceError as err:
             if not self._not_committed(dev, err):
                 raise
+            if not (self.install_steps.get(device_id) or {}).get("restarted"):
+                log.info("%s: update command refused until the Shelly restarts (%s) – restarting it", dev["name"], err)
+                raise _NotCommitted from None
             log.info("%s: update command refused until the Shelly restarts (%s)", dev["name"], err)
+            if dev.get("downgrade"):
+                raise
             raise ShellyError(RESTART_BEFORE_UPDATE) from None
         return reader
 
@@ -751,17 +802,49 @@ class Installs(Checks):
         is sent, the activity log of the installation notes it (field restart_required,
         apart from restarted of Restart & install)."""
         log.info("%s: the Shelly requires a restart – restarting it before the update command", dev["name"])
+        await self._restart_noted(device_id, dev, auth, "restart_required")
+
+    async def _restart_not_committed(self, device_id: str, dev: Device, auth: DeviceAuth | None) -> None:
+        """The device refused the update command until it commits its running firmware
+        (UPDATE_NOT_COMMITTED): restart it and wait until it answers again (_restart_and_wait;
+        not back within RESTART_WAIT_S: ShellyError, nothing is installed). Once the restart
+        command is sent, the activity log of the installation notes it (field not_committed)."""
+        log.info("%s: the Shelly has not committed its firmware – restarting it before the update command", dev["name"])
+        await self._restart_noted(device_id, dev, auth, "not_committed")
+
+    async def _restart_noted(self, device_id: str, dev: Device, auth: DeviceAuth | None, field: str) -> None:
+        """Restart the device before the update command (_restart_and_wait) and, once the
+        restart command is sent (also when the device is not back in time), mark the
+        installation with field (restart_required or not_committed: its log note)."""
         try:
             await self._restart_and_wait(device_id, dev, auth)
         finally:
             if (self.install_steps.get(device_id) or {}).get("restarted"):
-                self._update_step(device_id, restart_required=True)
+                self._update_step(device_id, **{field: True})
 
     @staticmethod
     def _not_committed(dev: Device, err: shelly.DeviceError) -> bool:
-        """The update command of an installation (not a downgrade) was refused until the
+        """The update command of a Gen2+ device (update or downgrade) was refused until the
         Shelly restarts: code UPDATE_NOT_COMMITTED with a message that names the commit."""
-        return not dev.get("downgrade") and err.code == UPDATE_NOT_COMMITTED and "commit" in err.detail.lower()
+        return dev["gen"] >= 2 and err.code == UPDATE_NOT_COMMITTED and "commit" in err.detail.lower()
+
+    async def _precheck_after_restart(self, device_id: str, dev: Device) -> None:
+        """Before the update command is sent once more after the restart for
+        UPDATE_NOT_COMMITTED: one pre-check (_verify_unchanged: same device, still the
+        approved build; DEVICE_CHANGED otherwise) and one link read (_after_answer: a refused
+        or blocked sign-in is raised, also one already refused during the restart wait,
+        without a further request). No retry window: no answer is a ShellyError, and
+        nothing is installed."""
+        try:
+            await self._verify_unchanged(device_id, dev)
+        except (TimeoutError, aiohttp.ClientError, OSError) as err:
+            log.info("%s: no answer before the update command after the restart: %s",
+                     dev["name"], error_text(err, 120) or type(err).__name__)
+            raise ShellyError(
+                "Connection to the Shelly lost before the update command – nothing was installed"
+            ) from None
+        self._update_step(device_id, quiet=time.monotonic())
+        await self._after_answer(device_id, dev, None)
 
     async def _after_answer(self, device_id: str, dev: Device, last_alive: float | None) -> bool:
         """The device answered the pre-check: read its running time and Wi-Fi signal
@@ -865,12 +948,18 @@ class Installs(Checks):
         since started (monotonic): its running time is shorter than the time passed since
         then. A request that gets no answer is raised (the device is going down); False
         when the device reports no running time or refuses the request in another way;
-        None after a refused or blocked sign-in (AuthError): the caller asks no more."""
+        None after a refused or blocked sign-in (AuthError): the caller asks no more, and a
+        running installation sends no further signed request (signin_refused: the link
+        read before its update command stops it, see _read_link)."""
         try:
             status = await shelly.link_status(self.session, dev["gen"], dev["origin"], self._auth(device_id, dev))
         except CERTIFICATE_ERRORS:
             raise
-        except AuthError:
+        except AuthError as err:
+            if device_id in self.install_steps:
+                log.info("%s: sign-in refused while waiting after the restart (%s) – no further signed request",
+                         dev.get("name"), error_text(err, 120) or type(err).__name__)
+                self._update_step(device_id, signin_refused=str(err) or "The Shelly rejected the password")
             return None
         except ShellyError:
             return False
@@ -1327,8 +1416,10 @@ class Installs(Checks):
         the target version. Returns (confirmed, diagnosis or None).
 
         The pre-check (_verify_unchanged: same MAC, still the checked build) runs before
-        a restart and again before the update command, so a device swapped at the
-        address or updated meanwhile is never sent the approved file. Gen2+ sends the
+        a restart and again before the update command – also before the command that
+        follows a restart within _command_update – so a device swapped at the address or
+        updated meanwhile is never sent the approved file. A sign-in refused after a
+        restart stops the installation before the command (_read_link). Gen2+ sends the
         command over the RPC WebSocket (OTA events), HTTP only if nothing was sent
         there; Gen1 over HTTP. A certificate error (CERTIFICATE_ERRORS) before the update
         command stops the installation at once (nothing was sent, no retry); after the

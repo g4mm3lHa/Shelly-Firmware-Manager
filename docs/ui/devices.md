@@ -310,12 +310,15 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   of "Details for a bug ticket" names the connection test only, also after a complete
   download (approved 2026-12-02; its last log lines show the installation).
   After a failed installation: section "Last attempt" with the reason, pre-ticked
-  "Restart the device first" and the button "Restart & install". An update command of an
-  installation the Shelly refuses with code -109 and the message "Not committed" (e.g.
-  right after a downgrade; not for a downgrade, which keeps the device's answer) is such a
-  failed installation with the reason "The Shelly must restart before the next update – use
-  Restart & install": the next dialog offers Restart & install at once, without a second
-  plain attempt (approved 2026-12-04).
+  "Restart the device first" and the button "Restart & install". An update command the
+  Gen2+ Shelly refuses with code -109 and the message "Not committed" (e.g. right after a
+  downgrade; update and downgrade) is answered by the app itself: it restarts the Shelly
+  once (step "restart"; not when this installation already restarted it), waits up to
+  2 minutes for it (else nothing is installed) and sends the command once more; a second
+  refusal is a failed installation. A second "Not committed" of an installation reads "The
+  Shelly must restart before the next update – use Restart & install" (the next dialog
+  offers Restart & install at once, without a second plain attempt; approved 2026-12-04);
+  a downgrade keeps the device's answer.
 - **Backups (3.11.0, mockups `3.11.0-backups`, approved 2026-11-22):** row menu group 3:
   "Backups" last, after "Device password" (F15). Device details: section "Backups" (Last
   backup, Stored, small button "Show backups"). Dialog "Backups" of a device: name, model,
@@ -485,7 +488,9 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   "Restarted by the app before the installation (Restart & install)"; a restart the app sent
   because the Shelly reported a pending restart (log field `restart_required`) reads
   "Restarted by the app before the installation (the Shelly reported that a restart is
-  required)"; a confirmed
+  required)"; a restart the app sent because the Shelly refused the update command with
+  "Not committed" (log field `not_committed`, on success and on error) reads "Restarted by
+  the app before the installation (the Shelly had not committed its firmware)"; a confirmed
   installation with lost connections stays green with the line "Connection to the Shelly
   lost n times while waiting – tried again (weak Wi-Fi: −n dBm)".
 - **Two-step update (2026-11-26, mockup `fw1-zwei-schritt-update`):** a Gen2+ Shelly that
