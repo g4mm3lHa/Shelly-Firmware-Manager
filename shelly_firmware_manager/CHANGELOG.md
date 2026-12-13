@@ -5,6 +5,14 @@
 Release candidate. The app can set up, replace and remove an HTTPS certificate on a
 Shelly (Gen2 or later, firmware 2.0 or later) and pins it without a trust dialog.
 
+Changes in rc4
+
+Changed
+- HTTPS action turns yellow "Not used" when HTTPS is on at a Shelly that the app
+  reaches over HTTP; Set up then notes that it replaces the Shelly's present certificate.
+- Each check of such a Shelly (Gen2 or later, firmware 2.0 or later, not battery) tries
+  a TLS handshake on port 443 for up to 3 s; nothing is sent over it.
+
 Changes in rc3
 
 Changed

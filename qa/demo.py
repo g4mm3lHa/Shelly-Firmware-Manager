@@ -427,6 +427,12 @@ if scenario == "features" and not diagnosis:
     m.devices[f"{5:032x}"].update(version="2.0.1", origin="https://192.168.1.15:443", tls={
         "sha256": hashlib.sha256(b"demo factory certificate of the office desk").hexdigest(), "since": "2026-11-30",
         "at": now - 86400 * 12, "issuer": "CN=Shelly Device CA, O=Allterco Robotics"})
+# HTTPS on on the Shelly but not used by the app (demo "features" without the diagnosis part):
+# Terrace (firmware 2.0.1, reached over HTTP) presents UNUSED_CERT at port 443 (https_on; a check
+# probes port 443 again – see cert_read below) -> yellow "Not used", the hint in Set up
+UNUSED_CERT = hashlib.sha256(b"demo certificate of the terrace").digest()
+if scenario == "features" and not diagnosis:
+    m.devices[f"{11:032x}"].update(version="2.0.1", offer_version="2.0.3", https_on={"at": now - 3600, "sha256": UNUSED_CERT.hex()})
 m._rebuild_pins()
 # Complete downloads from the download server (demo "features"): Kitchen light two days ago,
 # Hall (the newest one of all) two hours ago – green line "Download server" of the installation dialog
@@ -508,11 +514,17 @@ if scenario == "features" and not diagnosis:  # Bedroom shutter takes, replaces 
             return cert_shelly.put(method, params or {})
         return await plain_rpc(session, origin, method, params, auth, **options)
 
+    UNUSED_IP = shelly_net.origin_ip(m.devices[f"{11:032x}"]["origin"])  # Terrace: HTTPS on, reached over HTTP
+
     async def cert_read(ip, port=443):
-        """Certificate at port 443 of the Shelly in memory; other addresses as before."""
+        """Certificate at port 443 of the Shelly in memory and of Terrace (UNUSED_CERT, so its
+        https_on stays); other addresses as before."""
         if ip == CERT_IP:
             await asyncio.sleep(0.1)
             return cert_shelly.certificate()
+        if ip == UNUSED_IP:
+            await asyncio.sleep(0.1)
+            return device_tls.CertificateInfo(UNUSED_CERT, "CN=Shelly SNSW-001X16EU", "2026-12-01", "2036-11-29")
         return await plain_read(ip, port)
 
     async def cert_mac(session, ip, port=80):

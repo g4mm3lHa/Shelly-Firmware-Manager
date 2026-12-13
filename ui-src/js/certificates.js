@@ -7,6 +7,7 @@
 // seen {sha256, issuer, not_before, not_after} (the certificate presented at the last failed
 // attempt), origin (app|factory|other|null: who made the pinned certificate), issuer (of the pin)};
 // https_off: the Shelly (pinned or not) refuses HTTPS while the same device answers over HTTP.
+// https_unused (bool): HTTPS is on on the Shelly, but the app reaches it over HTTP (cert stays null).
 // cert_offer (setup|manage|null) names what the app can do with the device's certificate,
 // cert_blocker why it cannot start now; the app-wide cert_job follows the one running action.
 import {
@@ -231,15 +232,18 @@ export function certificateSection(d) {
 }
 
 // ---- Action icon "HTTPS" and its popup
-// What HTTPS means for the device, derived from cert and cert_offer: on = reached over HTTPS with a
+// What HTTPS means for the device, derived from cert, https_unused and cert_offer: on = reached over HTTPS with a
 // trusted certificate (the app uses it); review = reached over HTTPS, but the certificate is not
 // trusted yet, changed or HTTPS is switched off (the app sends nothing until it is decided);
-// setup = reached over HTTP and the app can set up a certificate (the rule of the button "Set up
-// HTTPS certificate"); none = not available (Gen1, firmware below 2.0, battery device, …).
-const HTTPS_LOOKS = {on: ["c-good", "good"], review: ["c-warn", "warn"], setup: ["c-plain", "neutral"], none: ["c-plain", "off"]};
-/** HTTPS state of a device for its action icon and popup: on | review | setup | none. */
+// unused = reached over HTTP although HTTPS is on on the Shelly (https_unused); setup = reached over
+// HTTP and the app can set up a certificate (the rule of the button "Set up HTTPS certificate");
+// none = not available (Gen1, firmware below 2.0, battery device, …).
+const HTTPS_LOOKS = {on: ["c-good", "good"], review: ["c-warn", "warn"], unused: ["c-warn", "warn"], setup: ["c-plain", "neutral"],
+  none: ["c-plain", "off"]};
+/** HTTPS state of a device for its action icon and popup: on | review | unused | setup | none. */
 function httpsState(d) {
   if (d.cert) return d.cert.state === "trusted" ? "on" : "review";
+  if (!d.cert && d.https_unused) return "unused";
   return d.cert_offer === "setup" ? "setup" : "none";
 }
 /** Why a device reached over HTTP cannot get a certificate from the app (cert_offer null). */
@@ -262,11 +266,12 @@ function httpsText(d) {
   const state = httpsState(d);
   if (state === "on") return t("HTTPS: on – used by the app, certificate trusted");
   if (state === "review") return REVIEW_TEXTS[d.cert.state]();
+  if (state === "unused") return t("HTTPS: on on the Shelly – not used by the app, it is reached over HTTP");
   if (state === "setup") return t("HTTPS: not set up – the Shelly is reached over HTTP");
   return t("HTTPS: not available – {reason}", {reason: unavailableReason(d)});
 }
 // Pill of the status strip of the popup per state (a certificate to review shows its status pill instead)
-const HTTPS_PILLS = {on: () => t("Trusted"), setup: () => t("Not set up"), none: () => t("Not available")};
+const HTTPS_PILLS = {on: () => t("Trusted"), unused: () => t("Not used"), setup: () => t("Not set up"), none: () => t("Not available")};
 /** Popup "HTTPS – <name>" of the action icon and the row menu entry: status strip (a certificate to
  *  review: its pill, which opens the review dialog), for an unavailable device the reason, then the
  *  section "HTTPS certificate" of the device details with its buttons (set up, replace, remove). */
@@ -276,7 +281,7 @@ export function openHttps(d) {
   modal(`${t("HTTPS")} – ${d.name}`, [strip, state === "none" ? el("p", httpsText(d), "hint") : null, certificateSection(d)].filter(Boolean));
 }
 /** Action icon "HTTPS" (certificate): green while the app uses HTTPS with a trusted certificate,
- *  yellow while a certificate waits for a review, neutral while HTTPS is not set up, greyed out
+ *  yellow while a certificate waits for a review or HTTPS is on on the Shelly but not used, neutral while HTTPS is not set up, greyed out
  *  (aria-disabled, the popup explains why) while not available. labeled = phone tile button. */
 export function httpsAction(d, labeled) {
   const state = httpsState(d), text = httpsText(d);
@@ -315,17 +320,20 @@ function confirmStep(d, {kind, title, titleIcon, question, hint, tick, button, b
     action: async () => { await send(); keepJob({id: d.id, toast: false}); openProgress(kind, d, d.id); }});
 }
 /** "Set up HTTPS certificate?" of a device reached over HTTP: step 1 explains what happens,
- *  the new certificate and – yellow – that the key travels once without encryption; blue
- *  "Continue" leads to the confirmation with its required tick. */
+ *  – yellow, only while HTTPS is already on on the Shelly (https_unused) – that its present
+ *  certificate gets replaced, the new certificate and – yellow – that the key travels once
+ *  without encryption; blue "Continue" leads to the confirmation with its required tick. */
 function openSetup(d) {
   modal(SETUP_TITLE(), [
     el("p", [t("The app creates a certificate for “{name}” ({model}), stores it on the Shelly and restarts it.", {name: d.name, model: modelOf(d)}),
       t("From then on the app reaches this Shelly over HTTPS only and accepts exactly this certificate.")].join(" ")),
+    d.https_unused ? warnBox([t("HTTPS is already on on this Shelly. Setting up replaces its present certificate with one created by the app.")]) : null,
     newSection(d),
     warnBox([[t("The private key is sent to the Shelly once without encryption, because the Shelly only speaks HTTP until then."),
       t("Anyone able to read along in your network at that moment can copy the key.")].join(" "),
     t("The key is made for this Shelly only. The app never stores or logs it.")]),
-    el("p", t("Browsers show a warning for a self-signed certificate. If something goes wrong, nothing is trusted and the Shelly stays on HTTP."), "hint")],
+    el("p", t("Browsers show a warning for a self-signed certificate. If something goes wrong, nothing is trusted and the Shelly stays on HTTP."), "hint")]
+    .filter(Boolean),
   [{text: t("Cancel"), cancel: true}, {text: t("Continue"), kind: "primary", action: async () => {
     confirmStep(d, {kind: "setup", title: SETUP_TITLE(), titleIcon: "lock",
       question: t("Set up the certificate on “{name}” now? The Shelly restarts and is not reachable for about a minute.", {name: d.name}),

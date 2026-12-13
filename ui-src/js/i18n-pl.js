@@ -590,12 +590,16 @@ export default {
   "HTTP only": "Tylko HTTP",
   "HTTPS": "HTTPS",
   "HTTPS certificate": "Certyfikat HTTPS",
+  "HTTPS is already on on this Shelly. Setting up replaces its present certificate with one created by the app.":
+    "HTTPS jest już włączony na tym Shelly. Skonfigurowanie zastępuje jego obecny certyfikat certyfikatem utworzonym przez aplikację.",
   "HTTPS is not switched off on this Shelly": "HTTPS nie jest wyłączony na tym Shelly",
   "HTTPS is off; the app reaches the Shelly over HTTP again.": "HTTPS jest wyłączony; aplikacja ponownie łączy się z Shelly przez HTTP.",
   "HTTPS is switched off on the Shelly – decide on its own in the device's status": "HTTPS jest wyłączony na Shelly – zdecyduj osobno w statusie urządzenia",
   "HTTPS switched off": "HTTPS wyłączony",
   "HTTPS: not available – {reason}": "HTTPS: niedostępne – {reason}",
   "HTTPS: not set up – the Shelly is reached over HTTP": "HTTPS: nie skonfigurowano – z Shelly łączymy się przez HTTP",
+  "HTTPS: on on the Shelly – not used by the app, it is reached over HTTP":
+    "HTTPS: włączony na Shelly – nieużywany przez aplikację, łączymy się z nim przez HTTP",
   "HTTPS: on – the certificate changed, the app sends nothing until you trust it again":
     "HTTPS: włączony – certyfikat się zmienił, aplikacja nic nie wysyła, dopóki ponownie mu nie zaufasz",
   "HTTPS: on – the certificate is not trusted yet, the app sends nothing until you trust it":
@@ -925,6 +929,7 @@ export default {
   "not tested": "nie przetestowano",
   "Not tested yet": "Jeszcze nie przetestowano",
   "Not trusted yet": "Jeszcze niezaufany",
+  "Not used": "Nieużywany",
   "Nothing changed.": "Nic się nie zmieniło.",
   "Nothing is checked, installed or backed up until you confirm the way back to HTTP.":
     "Nic nie jest sprawdzane, instalowane ani archiwizowane, dopóki nie potwierdzisz powrotu do HTTP.",

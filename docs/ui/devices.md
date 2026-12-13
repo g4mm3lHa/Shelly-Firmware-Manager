@@ -594,7 +594,10 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   step 1 explanation and blue "Continue" (Cancel); step 2 warning, REQUIRED tick, red button,
   "Back" returns to step 1. Ticks: "I understand that the key is sent unencrypted once" (set
   up), "Replace the existing certificate", "Remove the certificate and no longer trust it".
-- **Set up, step 1:** yellow hint that the private key travels once unencrypted over HTTP;
+- **Set up, step 1:** only for a device with `https_unused` (HTTPS on on the Shelly, reached
+  over HTTP) first a yellow hint "HTTPS is already on on this Shelly. Setting up replaces its
+  present certificate with one created by the app." (no blocker, no tick; approved 2026-12-13);
+  yellow hint that the private key travels once unencrypted over HTTP;
   table "New certificate" (Device, Type "Self-signed, EC P-256", Issued for "IP address <ip>",
   Valid "10 years"). **Replace:** no plaintext hint (sent over the pinned connection); a
   factory certificate (`cert.origin` "factory") adds a yellow warning that browsers, apps
@@ -643,9 +646,11 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
 
 - **Action icon and row menu entry "HTTPS" (approved 2026-12-13):** feature icon MDI
   "certificate" (the lock belongs to the password) after Password protection; row menu entry
-  "HTTPS" in group 3 after "Device password" (always enabled). Colour from `cert` and
-  `cert_offer` only: green = reached over HTTPS with a trusted certificate (the app uses it);
+  "HTTPS" in group 3 after "Device password" (always enabled). Colour from `cert`,
+  `https_unused` and `cert_offer`: green = reached over HTTPS with a trusted certificate (the app uses it);
   yellow = reached over HTTPS, certificate not trusted yet, changed or HTTPS switched off;
+  yellow = "unused": no `cert`, but `https_unused` (HTTPS is on on the Shelly, the app reaches
+  it over HTTP; checked before the set-up rule; approved 2026-12-13);
   neutral (dark/white like the row menu icons) = HTTP, "Set up HTTPS certificate" offered
   (`cert_offer` setup); greyed out = not available (HTTP without that offer; reason in the
   tooltip and popup: Gen1, battery device, removed, ignored, no usable address, another Shelly
@@ -653,13 +658,13 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   check the Shelly first"), else "needs a Shelly of Gen2 or later with firmware 2.0 or later").
   Tooltip / accessible name per state ("HTTPS: on – used by the app, certificate trusted",
   "HTTPS: on – the certificate is not trusted yet, …", "… changed, …", "HTTPS: switched off on
-  the Shelly – …", "HTTPS: not set up – the Shelly is reached over HTTP", "HTTPS: not available
+  the Shelly – …", "HTTPS: on on the Shelly – not used by the app, it is reached over HTTP",
+  "HTTPS: not set up – the Shelly is reached over HTTP", "HTTPS: not available
   – <reason>"). Icon and entry open the popup "HTTPS – <name>": status strip (good "Trusted",
-  neutral "Not set up", off "Not available"; a certificate to review shows its status pill as
+  warn "Not used", neutral "Not set up", off "Not available"; a certificate to review shows its status pill as
   the strip pill, a button to its review dialog), the reason while not available, then only
   the section "HTTPS certificate" (same renderer and buttons as in the device details), Close.
-  Not shown: a Shelly that has HTTPS on while the app reaches it over HTTP (the state has no
-  such field).
+  "Not used" keeps the offer "Set up HTTPS certificate" (`cert_offer` setup).
 
 ## Default configuration (3.15.0, PLAN.md points 12–16, mockups `3.15.0-native-backup/7`–`9`, `11`)
 - **Marker:** yellow pill "Default config" next to the status (like "Ignored", phones 26 px)

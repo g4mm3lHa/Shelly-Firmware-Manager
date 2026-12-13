@@ -132,6 +132,10 @@ REMOVED_UNREACHABLE = "Removed from Home Assistant / the Shelly integration and 
 # names (e.g. a full disk), failed without an error text of its own; {error}: the cause
 UPDATE_SERVER_ERROR = "Shelly update server: {error}"
 
+# Longest wait for the TLS handshake on port 443 of a Shelly reached over http (_probe_https_on);
+# shorter than device_tls.READ_TIMEOUT_S: it runs at every check of such a device
+HTTPS_ON_WAIT_S = 3
+
 # Certificates of Shellys reached over HTTPS (probe_certificate, trust_certificate, trust_certificates)
 CERT_NOT_HTTPS = "The Shelly is reached over HTTP – it has no certificate to review"
 CERT_READ_FAILED = "The certificate of the Shelly could not be read ({error})"
@@ -1115,7 +1119,8 @@ class Checks(Backups):
         from the one of its stored origin gets the marker new_ip (kept until it answers over
         HTTPS there); a pinned device that refuses HTTPS raises HttpsGoneError (see
         _https_failed), and so does a device at its https origin without a pin that
-        switched HTTPS off (see _unpinned_https_off).
+        switched HTTPS off (see _unpinned_https_off). A device that answered at its http
+        origin gets port 443 probed for HTTPS on (_probe_https_on, after its settings).
 
         Another Shelly at the address (another MAC address than mac of the registry entry,
         else the stored one, or another generation) ends the check with OtherDeviceError
@@ -1129,6 +1134,7 @@ class Checks(Backups):
         moved = isinstance(before, str) and shelly_net.origin_ip(before) != shelly_net.origin_ip(origin)
         if moved:
             dev.pop("https_off", None)  # found at its former IP
+            dev.pop("https_on", None)  # found at the former IP: port 443 is probed anew at this one
             if valid_pin(dev.get("tls")):
                 dev["new_ip"] = {"at": int(time.time())}
         dev.pop("address_issue", None)
@@ -1154,6 +1160,8 @@ class Checks(Backups):
         # one), or that requires HTTPS for its settings, fails the check: the row shows
         # the error the log shows
         await self._read_settings(device_id, dev, extended=True, raise_auth=True)
+        # HTTPS on at a Shelly the app reaches over http (marker https_on, see _probe_https_on)
+        await self._probe_https_on(dev)
         # Support of device backups and default configurations (once per firmware), the status of
         # the default configuration (at every check)
         await self.detect_native(device_id, dev)
@@ -1355,9 +1363,37 @@ class Checks(Backups):
         # of 12 hex digits (garbage, other characters) is another device
         return normalize_mac(found) == found and found == mac.upper()
 
+    async def _probe_https_on(self, dev: Device) -> None:
+        """Is HTTPS on at a Shelly the app reaches over http? Only for a device at an http
+        origin that takes a certificate from the app (certificate_firmware: Gen2 or later,
+        firmware CERT_MIN_VERSION or later) and is no battery device (battery not True);
+        any other device loses the marker https_on. One TLS handshake on port 443 at the IP
+        of its origin (device_tls.read_certificate: nothing is sent, the certificate is only
+        read, never trusted), waiting at most HTTPS_ON_WAIT_S. A completed handshake sets
+        https_on {"at", "sha256"}; a refused connection or a failed handshake (OSError,
+        ssl.SSLError included, or ValueError) drops it; a timeout keeps it as stored (unknown)."""
+        origin = str(dev.get("origin") or "")
+        ip = shelly_net.origin_ip(origin)
+        capable = certificate_firmware(dev.get("gen"), dev.get("version")) and dev.get("battery") is not True
+        if is_https(origin) or not ip or not capable:
+            dev.pop("https_on", None)
+            return
+        try:
+            info = await asyncio.wait_for(device_tls.read_certificate(ip, HTTPS_PORT), HTTPS_ON_WAIT_S)
+        except TimeoutError:
+            log.debug("%s: no TLS handshake on port 443 within %s s", dev.get("name"), HTTPS_ON_WAIT_S)
+            return  # unknown: the stored marker stays
+        except (OSError, ValueError):
+            dev.pop("https_on", None)  # refused or no TLS handshake: HTTPS is off
+            return
+        dev["https_on"] = {"at": int(time.time()), "sha256": info.sha256.hex()}
+
     def _set_origin(self, dev: Device, origin: str) -> None:
         """Store the device's origin; a changed one rebuilds the certificate pin registry
-        (the pin follows the device, an origin it left loses it)."""
+        (the pin follows the device, an origin it left loses it). An https origin drops the
+        marker https_on (HTTPS on at a Shelly reached over http)."""
+        if is_https(origin):
+            dev.pop("https_on", None)
         if dev.get("origin") != origin:
             dev["origin"] = origin
             self._rebuild_pins()
@@ -1940,8 +1976,8 @@ class Checks(Backups):
         same device must answer over plain HTTP (_http_same_device, without credentials;
         else ShellyError HTTP_NOT_SAME, also after a timeout on port 443). Then the origin
         becomes 'http://<ip>:80', the pin (tls), the certificate of the last failed attempt
-        (tls_seen), https_off and new_ip are dropped, the pin registry is rebuilt, and the
-        decision is logged. Refused like trust_certificate while _certificate_blocker
+        (tls_seen), https_off, new_ip and https_on are dropped, the pin registry is rebuilt,
+        and the decision is logged. Refused like trust_certificate while _certificate_blocker
         names a reason, with CERT_SKIP_UNKNOWN when the device left the list meanwhile, and
         with HTTP_CHECKED_MEANWHILE when a check ended during the evidence and changed its
         origin or state (no longer https_off)."""
@@ -1978,7 +2014,7 @@ class Checks(Backups):
             raise ShellyError(HTTP_CHECKED_MEANWHILE)
         host = f"[{ip}]" if ":" in ip else ip
         dev["origin"] = f"http://{host}:80"
-        for key in ("tls", "tls_seen", "https_off", "new_ip"):
+        for key in ("tls", "tls_seen", "https_off", "new_ip", "https_on"):
             dev.pop(key, None)
         self._rebuild_pins()
         self.save()
