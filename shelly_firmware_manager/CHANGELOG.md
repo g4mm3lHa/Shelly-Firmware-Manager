@@ -5,6 +5,12 @@
 Release candidate. The app can set up, replace and remove an HTTPS certificate on a
 Shelly (Gen2 or later, firmware 2.0 or later) and pins it without a trust dialog.
 
+Changes in rc3
+
+Changed
+- Update or downgrade of a Gen2+ Shelly refused with "Not committed" (code -109): the
+  app restarts it once and sends the command again (own log line).
+
 Changes in rc2
 
 Added

@@ -501,7 +501,13 @@ downloads, and the free disk space.
 A Gen2+ Shelly that reports "restart required" (for example after a settings change) is
 restarted by the app before the update command; the log notes it ("Restarted by the app
 before the installation (the Shelly reported that a restart is required)"). If it does not answer
-again within 2 minutes, nothing is installed. After a confirmed installation the device
+again within 2 minutes, nothing is installed. A Gen2+ Shelly that refuses the update or
+downgrade command because it has not yet committed its running firmware (device answer
+"Not committed", code -109, for example right after a downgrade) is restarted by the app
+once; it checks that the same device still runs the checked firmware and sends the command
+once more. The log notes it ("Restarted by the app before the installation (the Shelly had
+not committed its firmware)"), on success and on failure. If the Shelly does not answer again
+within 2 minutes, nothing is installed. After a confirmed installation the device
 moves to **Recently Updated** until its next check.
 
 Right before the update command the app checks again that the same device runs the
@@ -1270,7 +1276,7 @@ Gen2+ firmware is downloaded over HTTPS only.
 | Connection to the Shelly lost before the update command – no answer in n attempts within n s. Nothing was installed. | The Shelly did not answer the check right before the update command, usually because of weak Wi-Fi. Improve the reception (access point, antenna position) and try the installation again |
 | Connection to the Shelly lost before the update command – nothing was installed | The Shelly asked for its password, or briefly blocked sign-ins, over the WebSocket. The connection then ended before the app could send the update command again. Nothing reached the device as a command. Try the installation again |
 | The Shelly restarted unexpectedly before the update command (running for n s). Nothing was installed. | The Shelly restarted on its own while the app was waiting for it (power supply, firmware fault, Wi-Fi loss). Check the device and try the installation again |
-| The Shelly must restart before the next update – use Restart & install | The Shelly refused the update command of an installation because it has not yet committed its running firmware (device answer "Not committed", code -109), for example right after a downgrade; a restart commits it. Nothing was installed. Click **Install** again: the Install dialog offers **Restart the device first** (ticked) and **Restart & install**. A downgrade refused this way shows the device's answer instead (**Device reports: Not committed (code -109)**): restart the Shelly (**Restart**) and start the downgrade again |
+| The Shelly must restart before the next update – use Restart & install | The Shelly refused the update command again with "Not committed" (code -109: it has not yet committed its running firmware) although the app had restarted it once, or the installation had already restarted it. Nothing was installed. Click **Install** again: the Install dialog offers **Restart the device first** (ticked) and **Restart & install**. A downgrade refused this way shows the device's answer instead (**Device reports: Not committed (code -109)**): restart the Shelly (**Restart**) and start the downgrade again |
 | The password contains a character the Shelly cannot use: … (access point form) | Use only letters without umlauts or accents, digits and common symbols (printable ASCII) |
 | The device did not answer within 2 minutes after its restart – nothing was installed | **Restart the device first** restarted the Shelly, but it did not come back in time. Check that it is online, then try the installation again |
 | No update is held back for this device | **Offer update now** found no held version any more (e.g. the device was checked meanwhile). Reload the page |
