@@ -1411,13 +1411,19 @@ async def test_registry_address_of_home_assistant_is_refused(mgr, net, monkeypat
 
 
 def test_sections_of_the_device_list():
-    """Section of a device: removed and ignored first, then updates, attention,
+    """Section of a device: removed and ignored first, then recently updated, updates, attention,
     not checked, asleep and up to date."""
     sec = manager_core.section_of
     assert sec({"status": "ready", "removed": 1, "ignored": True}) == "removed"
     assert sec({"status": "ready", "ignored": True}) == "ignored"
     assert sec({"status": "available"}) == "updates"
-    assert sec({"status": "up-to-date", "updated": True}) == "updates"
+    # A confirmed installation (also of a beta version): recently updated; an intermediate
+    # version and an unconfirmed installation stay with the updates
+    assert sec({"status": "up-to-date", "updated": True}) == "updated"
+    assert sec({"status": "up-to-date", "updated": True, "beta": True}) == "updated"
+    assert sec({"status": "up-to-date", "updated": True, "step_target": "1.6.0"}) == "updates"
+    assert sec({"status": "up-to-date", "updated": True, "step_target": ""}) == "updates"
+    assert sec({"status": "unconfirmed", "updated": True}) == "updates"
     assert sec({"status": "error", "file": "x.zip", "install_failed": True}) == "updates"
     assert sec({"status": "error"}) == sec({"status": "unconfirmed"}) == "attention"
     assert sec({"status": "up-to-date", "address_issue": {"reason": "missing"}}) == "attention"
@@ -1663,3 +1669,107 @@ def test_registry_names_reach_the_log_without_line_breaks():
     """Names of registry entries reach log lines: line breaks and bidi controls are removed."""
     entry = {"name_by_user": "Kitchen\nFAKE LINE‮"}
     assert manager_checks.Checks._entry_name(entry) == "KitchenFAKE LINE"
+
+
+# ---------------------------------------------------------------- "Try again" at a new address
+
+
+async def test_try_again_at_a_new_address_reserves_the_check(mgr, net, monkeypatch):
+    """"Try again" finds a device that did not answer at a new address from Home Assistant:
+    with reserve its single check is reserved, and that check takes over the new origin.
+    No answer at the new address: no check; work on the device refuses the probe; the
+    full check running: the check is skipped with the reason; without reserve: no check."""
+    net.asleep.add(A)
+    await mgr.scan()
+    assert mgr.devices[A]["unreachable"] is True and mgr.devices[A]["origin"] == "http://192.168.1.10"
+    net.asleep.discard(A)
+    net.devices[A] = ("Kitchen", "192.168.1.30", "1.4.0", "1.5.0")  # new address in Home Assistant
+    answer = {"ok": False}
+
+    async def port_open(_ip, _port):
+        return 0.01
+
+    async def answers(_session, _origin):
+        if not answer["ok"]:
+            raise TimeoutError()
+        return 0.1
+
+    monkeypatch.setattr(shelly, "port_open", port_open)
+    monkeypatch.setattr(shelly, "answers", answers)
+    steps = await mgr.probe_device(A, reserve=True)
+    assert steps["address"]["moved"] is True and steps["device"]["state"] == "error"
+    assert "check" not in steps and not mgr.device_checks
+    answer["ok"] = True
+    assert "check" not in await mgr.probe_device(A) and not mgr.device_checks  # without reserve
+    mgr.reserve_check("all")  # the full check was started meanwhile
+    steps = await mgr.probe_device(A, reserve=True)
+    assert steps["check"] == {"state": "skipped", "text": manager_core.BLOCKER_TEXTS[manager_core.BLOCK_SCANNING]}
+    mgr.progress = None
+    mgr.installing.add(A)  # work on the device: refused before anything is asked
+    with pytest.raises(ShellyError):
+        await mgr.probe_device(A, reserve=True)
+    mgr.installing.discard(A)
+    assert mgr.devices[A]["origin"] == "http://192.168.1.10" and not mgr.device_checks
+    steps = await mgr.probe_device(A, reserve=True)
+    assert steps["check"] == {"state": "ok"} and mgr.device_checks == {A: "queued"}
+    assert mgr.device_busy(A) == manager_core.BLOCK_CHECKING
+    assert await mgr.check_device(A, user="alice") == {"status": manager_core.STATUS_READY, "error": None}
+    dev = mgr.devices[A]
+    assert dev["origin"] == "http://192.168.1.30" and "unreachable" not in dev and not mgr.device_checks
+
+
+async def test_try_again_keeps_https_and_the_pin_at_a_new_address(mgr, net, monkeypatch):
+    """"Try again" for a device with a trusted certificate that moved (Home Assistant reports
+    http at the new address): port 443 of the new IP is tested over HTTPS with the pin of the
+    device, never over http; the reserved check keeps HTTPS, and the pin follows the device."""
+    net.https[B] = CERT_ONE
+    await mgr.scan()
+    await mgr.trust_certificate(B, CERT_ONE.hex(), user="u")
+    await mgr.check_device(B)
+    assert mgr.devices[B]["origin"] == HALL_HTTPS
+    net.devices[B] = ("Hall", "192.168.1.31", "1.5.0", "1.5.0")  # new address in Home Assistant
+    ports, asked = [], []
+
+    async def port_open(ip, port):
+        ports.append((ip, port))
+        return 0.01
+
+    async def answers(_session, origin, *pin):
+        asked.append((origin, pin))
+        return 0.1
+
+    monkeypatch.setattr(shelly, "port_open", port_open)
+    monkeypatch.setattr(shelly, "answers", answers)
+    steps = await mgr.probe_device(B, reserve=True)
+    assert steps["address"]["moved"] is True and steps["check"] == {"state": "ok"}
+    assert ports == [("192.168.1.31", 443)] and asked == [("https://192.168.1.31:443", (CERT_ONE,))]
+    await mgr.check_device(B, user="alice")
+    hall = mgr.devices[B]
+    assert hall["origin"] == "https://192.168.1.31:443" and hall["status"] == manager_core.STATUS_CURRENT
+    assert device_tls.pin_for("https://192.168.1.31:443") and device_tls.pin_for(HALL_HTTPS) is None
+    assert manager_core.cert_state(hall) == manager_core.CERT_STATE_TRUSTED
+
+
+async def test_single_check_of_an_unreachable_device_reads_home_assistant_anew(mgr, net, monkeypatch):
+    """The single check of a device that did not answer at its last attempt reads Home
+    Assistant anew (an address reported since then is used); any other single check may
+    reuse its answers."""
+    scopes = []
+    real = mgr._ha_reads
+
+    def spy(fresh=False):
+        scopes.append(fresh)
+        return real(fresh)
+
+    monkeypatch.setattr(mgr, "_ha_reads", spy)
+    net.asleep.add(A)
+    await mgr.scan()
+    scopes.clear()
+    await mgr.check_device(B)
+    await mgr.check_device(A)
+    net.asleep.discard(A)
+    net.devices[A] = ("Kitchen", "192.168.1.30", "1.4.0", "1.5.0")
+    await mgr.check_device(A)
+    assert mgr.devices[A]["origin"] == "http://192.168.1.30"
+    await mgr.check_device(A)
+    assert scopes == [False, True, True, False]

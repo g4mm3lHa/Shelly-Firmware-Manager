@@ -230,6 +230,7 @@ const KINDS = {
       `${arrow(e.old, e.new)} `,
       e.unverified ? el("span", "Not verified by the update server", "tag warn") : null, e.beta ? el("span", "Beta", "tag beta") : null),
     subLine(e.at && `Install at ${e.at}`), subLine(e.restarted && "Restarted by the app before the installation (Restart & install)"),
+    subLine(e.restart_required && "Restarted by the app before the installation (the Shelly reported that a restart is required)"),
     subLine(e.two_step && "Installed in two steps (the Shelly reorganised its memory)"), subLine(e.detail)].filter(Boolean),
     summary: e => [`${e.device}: ${e.downgrade ? "downgrade " : ""}${INSTALL_EVENTS[e.event] || e.event}`]},
   delete: {label: "Deleted",

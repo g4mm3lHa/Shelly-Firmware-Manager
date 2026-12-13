@@ -2108,14 +2108,36 @@ async def test_link_status_reads_uptime_and_signal(monkeypatch):
 
     monkeypatch.setattr(shelly, "_rpc", rpc)
     monkeypatch.setattr(shelly, "_device_json", get)
-    assert await REAL_LINK_STATUS(None, 2, "http://h") == {"uptime": 273600, "rssi": -84}
-    assert await REAL_LINK_STATUS(None, 1, "http://h") == {"uptime": 14, "rssi": -61}
+    assert await REAL_LINK_STATUS(None, 2, "http://h") == {"uptime": 273600, "rssi": -84, "restart_required": None}
+    assert await REAL_LINK_STATUS(None, 1, "http://h") == {"uptime": 14, "rssi": -61, "restart_required": None}
 
     async def odd(*_a, **_k):
-        return {"sys": {"uptime": True}, "wifi": {"status": "disconnected", "rssi": -50}}
+        return {"sys": {"uptime": True, "restart_required": "yes"}, "wifi": {"status": "disconnected", "rssi": -50}}
 
     monkeypatch.setattr(shelly, "_rpc", odd)
-    assert await REAL_LINK_STATUS(None, 2, "http://h") == {"uptime": None, "rssi": None}
+    assert await REAL_LINK_STATUS(None, 2, "http://h") == {"uptime": None, "rssi": None, "restart_required": None}
+
+
+@pytest.mark.parametrize("required", [True, False])
+async def test_link_status_reads_a_pending_restart(monkeypatch, required):
+    """Gen2+ sys.restart_required from the same Shelly.GetStatus; Gen1 never reports one."""
+    from conftest import REAL_LINK_STATUS
+
+    calls = []
+
+    async def rpc(_session, _origin, method, *_a, **_k):
+        calls.append(method)
+        return {"sys": {"uptime": 5, "restart_required": required}}
+
+    async def get(_session, _origin, path, *_a, **_k):
+        calls.append(path)
+        return {"uptime": 5, "restart_required": True}
+
+    monkeypatch.setattr(shelly, "_rpc", rpc)
+    monkeypatch.setattr(shelly, "_device_json", get)
+    assert (await REAL_LINK_STATUS(None, 2, "http://h"))["restart_required"] is required
+    assert (await REAL_LINK_STATUS(None, 1, "http://h"))["restart_required"] is None
+    assert calls == ["Shelly.GetStatus", "/status"]
 
 
 async def test_restart_is_measured_from_the_last_answer(mgr, monkeypatch, weak_wifi):
@@ -2170,6 +2192,104 @@ async def test_gen1_tolerates_a_weak_wifi_too(mgr, monkeypatch, weak_wifi):
     monkeypatch.setattr(mgr, "approval_matches", lambda *_a: True)
     assert await mgr.install(A, "s", "u") and weak_wifi["sent"] == 1
     assert mgr.events.entries[-1]["detail"].startswith("Connection to the Shelly lost once")
+
+
+# ---- The device waits for a restart (sys.restart_required): restarted before the update command
+
+
+@pytest.fixture
+def pending_restart(monkeypatch, weak_wifi):
+    """weak_wifi with a device that reports a pending restart (link: restart_required true, also
+    after the restart) and short restart timings; the restart command is recorded in
+    weak_wifi["order"] next to the update command ("trigger")."""
+    monkeypatch.setattr(manager_installs, "RESTART_SETTLE_S", 0)
+    monkeypatch.setattr(manager_installs, "RESTART_POLL_S", 0)
+    monkeypatch.setattr(manager_installs, "RESTART_DOWN_POLL_S", 0)
+    monkeypatch.setattr(manager_installs, "RESTART_DOWN_S", 0.05)  # this fake device never goes down
+    weak_wifi["link"] = {"uptime": 3600, "rssi": None, "restart_required": True}
+    weak_wifi["order"] = []
+
+    async def restart(*_args):
+        weak_wifi["order"].append("restart")
+
+    async def trigger(*_args):
+        weak_wifi["sent"] += 1
+        weak_wifi["order"].append("trigger")
+
+    monkeypatch.setattr(shelly, "restart", restart)
+    monkeypatch.setattr(shelly, "trigger_update", trigger)
+    return weak_wifi
+
+
+async def test_pending_restart_restarts_before_the_command(mgr, monkeypatch, pending_restart):
+    """restart_required true at the pre-check: step "restart", the device answers again, the
+    pre-check runs again and the update is installed; one restart only (the device still
+    reports it), logged as restart_required (not as restarted of Restart & install)."""
+    ok, dev, entry = await run_weak(mgr, monkeypatch)
+    assert ok and pending_restart["order"] == ["restart", "trigger"]
+    assert entry["event"] == "confirmed" and entry["restart_required"] is True and "restarted" not in entry
+    steps = [s["step"] for s in pending_restart["steps"] if s]
+    assert steps.index("restart") < len(steps) - 1 - steps[::-1].index("precheck") < steps.index("install")
+    assert dev["status"] == manager_core.STATUS_CURRENT
+
+
+@pytest.mark.parametrize("link", [{"restart_required": False}, {}])
+async def test_no_pending_restart_no_restart(mgr, monkeypatch, pending_restart, link):
+    """restart_required false or not reported: no restart, nothing logged about it."""
+    pending_restart["link"] = {"uptime": 3600, "rssi": None, **link}
+    ok, _dev, entry = await run_weak(mgr, monkeypatch)
+    assert ok and pending_restart["order"] == ["trigger"] and "restarted" not in entry and "restart_required" not in entry
+
+
+async def test_pending_restart_without_answer_installs_nothing(mgr, monkeypatch, pending_restart):
+    """The device does not answer within the limit after the restart: no update command, the
+    installation fails (logged as restart_required)."""
+    monkeypatch.setattr(manager_installs, "RESTART_WAIT_S", 0.05)
+
+    async def device_info(*_args, **_kwargs):
+        if "restart" in pending_restart["order"]:
+            raise TimeoutError
+        return {"mac": "AA", "build": "b-old", "version": "1.4.0"}
+
+    monkeypatch.setattr(shelly, "device_info", device_info)
+    ok, dev, entry = await run_weak(mgr, monkeypatch)
+    assert not ok and pending_restart["order"] == ["restart"] and pending_restart["sent"] == 0
+    assert entry["event"] == "failed" and entry["restart_required"] is True
+    assert "did not answer within 2 minutes" in entry["detail"] and dev["status"] == manager_core.STATUS_ERROR
+
+
+@pytest.mark.parametrize("refusal", [shelly.AuthError("The Shelly rejected the password"), shelly.AuthBlockedError("blocked")])
+async def test_pending_restart_with_a_refused_sign_in_sends_nothing(mgr, monkeypatch, pending_restart, refusal):
+    """A refused or blocked sign-in at the link read of the pre-check (the read that reports
+    the pending restart): neither the restart nor the update command is sent."""
+    pending_restart["link"] = refusal
+    ok, _dev, entry = await run_weak(mgr, monkeypatch)
+    assert not ok and pending_restart["order"] == [] and pending_restart["sent"] == 0
+    assert entry["event"] == "failed" and entry["detail"] == str(refusal) and "restart_required" not in entry
+
+
+async def test_pending_restart_gen1_untouched(mgr, monkeypatch, pending_restart):
+    """Gen1 (/status, never a pending restart): no restart before the command."""
+    from conftest import REAL_LINK_STATUS
+
+    async def status(*_args, **_kwargs):
+        return {"uptime": 3600, "restart_required": True}
+
+    monkeypatch.setattr(shelly, "link_status", REAL_LINK_STATUS)
+    monkeypatch.setattr(shelly, "_device_json", status)
+    dev = install_device(mgr, gen=1)
+    dev["sha256"] = "s"
+    monkeypatch.setattr(mgr, "approval_matches", lambda *_a: True)
+    assert await mgr.install(A, "s", "u") and pending_restart["order"] == ["trigger"]
+
+
+async def test_pending_restart_before_a_downgrade(mgr, pending_restart):
+    """A downgrade is restarted the same way before its command."""
+    dev = install_device(mgr, target="1.3.0")
+    dev["downgrade"] = True
+    assert await mgr._command_update(A, dev, "http://h/x.zip", None, {"dev": dev}) is None
+    assert pending_restart["order"] == ["restart", "trigger"] and mgr.install_steps[A]["restarted"] is True
+    assert mgr.install_steps[A]["restart_required"] is True
 
 
 async def test_step_is_cleared_after_a_failure(mgr, monkeypatch, weak_wifi):

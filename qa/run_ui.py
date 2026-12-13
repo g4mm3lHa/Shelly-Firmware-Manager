@@ -98,14 +98,34 @@ def split(suites, jobs):
     return [sorted(group, key=suites.index) for group in groups]
 
 
+def crash_lines(script, output):
+    """A qa script that crashed (exit code without a FAIL line): its whole output is written to a file
+    under /tmp; returns the lines to show – the path of that file, the traceback lines of the qa
+    scripts (each "File .../qa/..." line with the source line after it) and the exception at the end."""
+    with tempfile.NamedTemporaryFile("w", prefix=f"sfm-qa-{Path(script).stem}-", suffix=".log", dir="/tmp",
+                                     delete=False, encoding="utf-8") as file:
+        file.write(output)
+    lines = output.rstrip().splitlines()
+    qa_dir = f"{os.sep}qa{os.sep}"
+    shown = [f"CRASH – full output: {file.name}"]
+    for i, line in enumerate(lines):
+        if line.lstrip().startswith("File ") and qa_dir in line:
+            shown += lines[i:i + 2]  # where in qa/ and its source line
+    exception = next((line for line in reversed(lines) if line.strip() and not line.startswith(" ")), None)
+    if exception is not None:
+        shown.append(exception)
+    return shown
+
+
 def run(script, args, env):
-    """Run one qa script; returns (exit code, lines to show). On failure the lines also hold the end
-    of the output."""
+    """Run one qa script; returns (exit code, lines to show). A crash (crash_lines) shows the file
+    with the whole output, the traceback lines of qa/ and the exception."""
     proc = subprocess.run([sys.executable, str(ROOT / "qa" / script), *args], capture_output=True, text=True, env=env)
-    lines = (proc.stdout + proc.stderr).strip().splitlines()
+    output = proc.stdout + proc.stderr
+    lines = output.strip().splitlines()
     shown = [line for line in lines if line.startswith("FAIL") or " passed" in line]
     if proc.returncode and not any(line.startswith("FAIL") for line in shown):
-        shown = lines[-8:]  # a crash: show the end of the output (the exception), not only its first line
+        shown += crash_lines(script, output)
     return proc.returncode, [line[:300] for line in shown]
 
 

@@ -244,6 +244,8 @@ export default {
   "cannot be read on the device now": "kan nu niet op het apparaat worden gelezen",
   "Certificate": "Certificaat",
   "Certificate changed": "Certificaat gewijzigd",
+  "Certificate removed. HTTPS is now off on “{name}”; the app reaches the Shelly over plain HTTP at {ip} again.":
+    "Certificaat verwijderd. HTTPS is nu uit op “{name}”; de app bereikt de Shelly weer via gewoon HTTP op {ip}.",
   "Certificate removed. HTTPS is now off on “{name}”; the Shelly answers over plain HTTP at {ip}.":
     "Certificaat verwijderd. HTTPS staat nu uit op “{name}”; de Shelly antwoordt via gewoon HTTP op {ip}.",
   "Certificate removed. “{name}” fell back to its factory certificate and still answers over HTTPS only.":
@@ -413,6 +415,7 @@ export default {
   "Devices whose security state is not known: never read, settings not readable at the last check, not reachable, certificate not trusted, asleep or ignored (never checked).":
     "Apparaten waarvan de beveiligingsstatus niet bekend is: nooit uitgelezen, instellingen bij de laatste controle niet leesbaar, niet bereikbaar, certificaat niet vertrouwd, in slaap of genegeerd (nooit gecontroleerd).",
   "Devices with a beta version on offer (Settings → “Offer beta firmware”)": "Apparaten waarvoor een bètaversie beschikbaar is (Instellingen → “Bètafirmware aanbieden”)",
+  "Devices with a confirmed installation, until their next check": "Apparaten met een bevestigde installatie, tot hun volgende controle",
   "Devices with a new version that is not offered yet (Settings → Checks → “Offer updates only after”)": "Apparaten met een nieuwe versie die nog niet wordt aangeboden (Instellingen → Controles → “Updates pas aanbieden na”)",
   "Devices with an approved installation waiting for its time": "Apparaten met een goedgekeurde installatie die op het tijdstip wacht",
   "Devices with an error, an unconfirmed installation, a certificate to review or no usable address":
@@ -556,6 +559,7 @@ export default {
   "Gen1 devices whose password is changed keep their user name; Gen2+ devices always use “admin”.": "Gen1-apparaten waarvan het wachtwoord wordt gewijzigd, behouden hun gebruikersnaam; Gen2+-apparaten gebruiken altijd “admin”.",
   "Gen1 firmware is offered by Shelly only via plain HTTP and without a checksum – its integrity and origin cannot be verified. Install only if you accept this risk.": "Gen1-firmware wordt door Shelly alleen via gewoon HTTP en zonder controlesom aangeboden – integriteit en herkomst kunnen niet worden geverifieerd. Installeer alleen als je dit risico accepteert.",
   "Gen1 firmware is only available via plain HTTP without a checksum": "Gen1-firmware is alleen beschikbaar via gewoon HTTP zonder controlesom",
+  "Gen1 Shellys have no HTTPS": "Gen1-Shelly’s hebben geen HTTPS",
   "Gen1 updates are disabled in the settings": "Gen1-updates zijn uitgeschakeld in de instellingen",
   "Gen1: the password is stored in plain text in the app's private storage (needed for Basic Auth); 1–50 characters.": "Gen1: het wachtwoord wordt als platte tekst in de privéopslag van de app bewaard (nodig voor Basic Auth); 1–50 tekens.",
   "Gen2+: only a SHA-256 hash bound to each device is stored. Gen1: plain text in the app's private storage (1–50 characters).": "Gen2+: alleen een aan elk apparaat gebonden SHA-256-hash wordt opgeslagen. Gen1: platte tekst in de privéopslag van de app (1–50 tekens).",
@@ -586,13 +590,21 @@ export default {
   "Host port": "Hostpoort",
   "host, e.g. updates.shelly.cloud": "host, bijv. updates.shelly.cloud",
   "HTTP only": "Alleen HTTP",
+  "HTTPS": "HTTPS",
   "HTTPS certificate": "HTTPS-certificaat",
   "HTTPS is not switched off on this Shelly": "HTTPS is niet uitgeschakeld op deze Shelly",
-  "HTTPS is off. You confirm “Back to HTTP?”; the password of the Shelly then travels unencrypted in your network.":
-    "HTTPS staat uit. Je bevestigt “Terug naar HTTP?”; het wachtwoord van de Shelly gaat dan onversleuteld door je netwerk.",
+  "HTTPS is off; the app reaches the Shelly over HTTP again.": "HTTPS is uit; de app bereikt de Shelly weer via HTTP.",
   "HTTPS is switched off on the Shelly – decide on its own in the device's status":
     "HTTPS is uitgeschakeld op de Shelly – beslis afzonderlijk in de status van het apparaat",
   "HTTPS switched off": "HTTPS uitgeschakeld",
+  "HTTPS: not available – {reason}": "HTTPS: niet beschikbaar – {reason}",
+  "HTTPS: not set up – the Shelly is reached over HTTP": "HTTPS: niet ingesteld – de Shelly wordt via HTTP bereikt",
+  "HTTPS: on – the certificate changed, the app sends nothing until you trust it again":
+    "HTTPS: aan – het certificaat is gewijzigd, de app verstuurt niets totdat je het opnieuw vertrouwt",
+  "HTTPS: on – the certificate is not trusted yet, the app sends nothing until you trust it":
+    "HTTPS: aan – het certificaat is nog niet vertrouwd, de app verstuurt niets totdat je het vertrouwt",
+  "HTTPS: on – used by the app, certificate trusted": "HTTPS: aan – gebruikt door de app, certificaat vertrouwd",
+  "HTTPS: switched off on the Shelly – the app does not use it": "HTTPS: uitgeschakeld op de Shelly – de app gebruikt het niet",
   "I accept the risk of an open access point": "Ik accepteer het risico van een open toegangspunt",
   "I accept the risk of installing a file that Shelly has not confirmed": "Ik accepteer het risico van het installeren van een bestand dat Shelly niet heeft bevestigd",
   "I accept the risk of installing without the update server's verification": "Ik accepteer het risico van installeren zonder verificatie door de updateserver",
@@ -781,10 +793,12 @@ export default {
     "Verhuis je van een andere Home Assistant-instantie? Importeer eerst de geëxporteerde firmwareopslag en back-ups: de opgeslagen versies (ook oudere die Shelly niet meer aanbiedt), de uploads en de back-ups van de apparaatinstellingen zijn dan direct beschikbaar.",
   "Name": "Naam",
   "Needed later to replace or remove the default configuration.": "Later nodig om de standaardconfiguratie te vervangen of te verwijderen.",
+  "needs a Shelly of Gen2 or later with firmware 2.0 or later": "vereist een Shelly van Gen2 of nieuwer met firmware 2.0 of nieuwer",
   "Network and access": "Netwerk en toegang",
   "Network name (SSID)": "Netwerknaam (SSID)",
   "never": "nooit",
   "New": "Nieuw",
+  "New address – check started": "Nieuw adres – controle gestart",
   "New certificate": "Nieuw certificaat",
   "New fields": "Nieuwe velden",
   "New password for the default configuration": "Nieuw wachtwoord voor de standaardconfiguratie",
@@ -855,6 +869,7 @@ export default {
   "No stable offer": "Geen stabiel aanbod",
   "No stored version of {type} is older than the installed version {installed}. Older versions stay stored once newer ones were downloaded, or can be uploaded in the Firmware tab.": "Er is geen opgeslagen versie van {type} ouder dan de geïnstalleerde versie {installed}. Oudere versies blijven opgeslagen zodra nieuwere zijn gedownload, of kunnen worden geüpload op het tabblad Firmware.",
   "No usable address": "Geen bruikbaar adres",
+  "no usable address": "geen bruikbaar adres",
   "No usable local device address in the device registry": "Geen bruikbaar lokaal apparaatadres in het apparatenregister",
   "no version": "geen versie",
   "none": "geen",
@@ -881,6 +896,7 @@ export default {
   "Not enough space on the device – nothing was changed ({error})": "Niet genoeg ruimte op het apparaat – er is niets gewijzigd ({error})",
   "Not enough space on the device: the setup needs {needed}, the default configuration may take up to {limit}.":
     "Niet genoeg ruimte op het apparaat: de inrichting heeft {needed} nodig, de standaardconfiguratie mag hoogstens {limit} innemen.",
+  "not for battery devices": "niet voor apparaten op batterijen",
   "Not included in a run: ignored and removed devices, battery devices (usually asleep), devices without a Bluetooth switch (Gen1, firmware 2.0 and later).": "Niet opgenomen in een run: genegeerde en verwijderde apparaten, apparaten op batterijen (meestal in slaap), apparaten zonder Bluetooth-schakelaar (Gen1, firmware 2.0 en nieuwer).",
   "Not included in a run: ignored and removed devices, battery devices (usually asleep), devices without a cloud switch.": "Niet opgenomen in een run: genegeerde en verwijderde apparaten, apparaten op batterijen (meestal in slaap), apparaten zonder cloudschakelaar.",
   "Not included in a run: ignored and removed devices, battery devices (usually asleep).": "Niet opgenomen in een run: genegeerde en verwijderde apparaten, apparaten op batterijen (meestal in slaap).",
@@ -900,6 +916,7 @@ export default {
   "Not readable – {reason}": "Niet leesbaar – {reason}",
   "not restored": "niet teruggezet",
   "Not set": "Niet ingesteld",
+  "Not set up": "Niet ingesteld",
   "Not stored in this app.": "Niet in deze app opgeslagen.",
   "Not stored in this app: the manager can no longer access this device (checks, installations, settings) until the password is stored.": "Niet in deze app opgeslagen: de manager heeft geen toegang meer tot dit apparaat (controles, installaties, instellingen) totdat het wachtwoord is opgeslagen.",
   "Not stored yet": "Nog niet opgeslagen",
@@ -1036,6 +1053,8 @@ export default {
   "Reads the Shellys from Home Assistant and asks for new firmware. Nothing is installed.": "Leest de Shelly’s uit Home Assistant en vraagt naar nieuwe firmware. Er wordt niets geïnstalleerd.",
   "Ready": "Gereed",
   "Reason": "Reden",
+  "Recently Updated": "Onlangs bijgewerkt",
+  "Recently updated": "Onlangs bijgewerkt",
   "Reload device info": "Apparaatinfo opnieuw laden",
   "Reloading …": "Opnieuw laden …",
   "Remove": "Verwijderen",
@@ -1362,6 +1381,7 @@ export default {
   "The device is asleep. Its values can be read only while it is awake.": "Het apparaat slaapt. De waarden zijn alleen leesbaar zolang het wakker is.",
   "The device is checked again in 10 seconds; its status then shows whether the default configuration was stored.":
     "Het apparaat wordt over 10 seconden opnieuw gecontroleerd; de status toont dan of de standaardconfiguratie is opgeslagen.",
+  "the device is ignored": "het apparaat wordt genegeerd",
   "The device is in another network (VLAN, guest Wi-Fi) than Home Assistant.": "Het apparaat zit in een ander netwerk (VLAN, gastwifi) dan Home Assistant.",
   "The device is no longer in the device registry of Home Assistant": "Het apparaat staat niet meer in het apparatenregister van Home Assistant",
   "The device is no longer listed.": "Het apparaat wordt niet meer vermeld.",
@@ -1380,6 +1400,7 @@ export default {
   "The device stores its whole setup as it is right now: settings, Wi-Fi with its password, scripts, schedules and actions. Single settings cannot be chosen.":
     "Het apparaat slaat zijn volledige inrichting op zoals die nu is: instellingen, wifi met wachtwoord, scripts, schema’s en acties. Losse instellingen kunnen niet worden gekozen.",
   "The device was not reachable at the last check – check it first": "Het apparaat was bij de laatste controle niet bereikbaar – controleer het eerst",
+  "the device was removed from Home Assistant": "het apparaat is uit Home Assistant verwijderd",
   "The device will be unavailable for a few seconds.": "Het apparaat is enkele seconden niet beschikbaar.",
   "The devices restart during the installation – at the chosen time.": "De apparaten herstarten tijdens de installatie – op het gekozen tijdstip.",
   "The devices restart during the installation.": "De apparaten herstarten tijdens de installatie.",
@@ -1408,6 +1429,7 @@ export default {
   "The file is larger than the maximum import size ({max} MB). Raise “Max. import size” in the settings first.": "Het bestand is groter dan de maximale importgrootte ({max} MB). Verhoog eerst “Max. importgrootte” in de instellingen.",
   "The file is not part of the firmware store; it is deleted for good.": "Het bestand maakt geen deel uit van de firmwareopslag; het wordt definitief verwijderd.",
   "The file is sealed with this password. It is shown only here and stored nowhere – without it the file cannot be imported again.": "Het bestand is met dit wachtwoord verzegeld. Het wordt alleen hier getoond en nergens opgeslagen – zonder dit wachtwoord kan het bestand niet opnieuw worden geïmporteerd.",
+  "the firmware version is not known yet – check the Shelly first": "de firmwareversie is nog niet bekend – controleer eerst de Shelly",
   "The first {n} are shown.": "De eerste {n} worden getoond.",
   "The installed version of every device is stored.": "De geïnstalleerde versie van elk apparaat wordt bewaard.",
   "The IP address is not the LAN address of Home Assistant.": "Het IP-adres is niet het LAN-adres van Home Assistant.",
@@ -1455,6 +1477,7 @@ export default {
     "Het wachtwoord kon niet in deze app worden opgeslagen – bewaar het op een veilige plek.",
   "The password fits and the file was not changed since the download.": "Het wachtwoord klopt en het bestand is sinds de download niet gewijzigd.",
   "The password is stored encrypted in this app and used automatically.": "Het wachtwoord is versleuteld in deze app opgeslagen en wordt automatisch gebruikt.",
+  "The password of the Shelly then travels unencrypted in your network.": "Het wachtwoord van de Shelly gaat dan onversleuteld door je netwerk.",
   "The password seals the file: the import checks that no file and no entry was changed. It is not stored anywhere – the file cannot be imported without it.": "Het wachtwoord verzegelt het bestand: de import controleert dat geen bestand en geen item is gewijzigd. Het wordt nergens opgeslagen – zonder wachtwoord kan het bestand niet worden geïmporteerd.",
   "The password was not changed – the previous password still works": "Het wachtwoord is niet gewijzigd – het vorige wachtwoord werkt nog",
   "The password was not changed – the previous password still works ({error})": "Het wachtwoord is niet gewijzigd – het vorige wachtwoord werkt nog ({error})",
@@ -1494,6 +1517,8 @@ export default {
   "The Shelly is reached over HTTP – it has no certificate to review": "De Shelly wordt via HTTP bereikt – hij heeft geen certificaat om te beoordelen",
   "The Shelly is restarting": "De Shelly wordt herstart",
   "The Shelly is restarting – please try again in a moment": "De Shelly wordt herstart – probeer het zo meteen opnieuw",
+  "The Shelly keeps HTTP on: Home Assistant keeps using HTTP, only this app uses HTTPS with the trusted certificate.":
+    "De Shelly houdt HTTP aan: Home Assistant blijft HTTP gebruiken, alleen deze app gebruikt HTTPS met het vertrouwde certificaat.",
   "The Shelly may restart to apply the change.": "De Shelly kan herstarten om de wijziging toe te passen.",
   "The Shelly must restart before the next update – use Restart & install":
     "De Shelly moet vóór de volgende update herstarten – gebruik “Herstarten en installeren”",
@@ -1593,6 +1618,8 @@ export default {
   "Thu": "do",
   "Time": "Tijd",
   "Times in the time zone of Home Assistant": "Tijden in de tijdzone van Home Assistant",
+  "Tip: “Reconfigure” the Shelly integration with port 443 and “Verify SSL certificate” off – encrypted, no certificate check.":
+    "Tip: “Opnieuw configureren” van de Shelly-integratie met poort 443 en “SSL-certificaat verifiëren” uit – versleuteld, zonder certificaatcontrole.",
   "today": "vandaag",
   "Transfer interrupted": "Overdracht onderbroken",
   "Trust 1 certificate?": "1 certificaat vertrouwen?",
@@ -1623,8 +1650,7 @@ export default {
   "Unprotected": "Onbeveiligd",
   "Unread error entries in the log": "Ongelezen foutmeldingen in het log",
   "Unsaved changes": "Niet-opgeslagen wijzigingen",
-  "Until you confirm, nothing is checked, installed or backed up on this Shelly.":
-    "Tot je bevestigt, wordt er op deze Shelly niets gecontroleerd, geïnstalleerd of geback-upt.",
+  "Until you trust it, nothing is checked, installed or backed up.": "Totdat je het vertrouwt, wordt er niets gecontroleerd, geïnstalleerd of geback-upt.",
   "Unused": "Ongebruikt",
   "up to {size}": "tot {size}",
   "Up-To-Date": "Up-to-date",

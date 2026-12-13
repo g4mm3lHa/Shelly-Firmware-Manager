@@ -103,6 +103,9 @@ PENDING = (STATUS_READY, STATUS_INSTALLING)  # device holds a firmware file
 # Device list sections for the UI (see section_of), in the order they are shown; the
 # read-only list of other Shellys (Manager.others) follows them
 SECTION_UPDATES = "updates"
+# Confirmed installations (also beta versions) until the next check of the device; shown
+# between the stable updates and the beta updates
+SECTION_UPDATED = "updated"
 SECTION_BETA = "beta"  # provided beta versions: own section after the stable updates
 SECTION_ATTENTION = "attention"
 SECTION_NOT_CHECKED = "not_checked"
@@ -419,10 +422,12 @@ def cert_view(dev: Device, seen: dict[str, Any] | None = None) -> dict[str, Any]
 def section_of(dev: Device) -> str:
     """Section of the device list a device belongs to (SECTION_*): removed and ignored
     devices first by their marker; a running downgrade (marker downgrade) is no offered
-    update: the device stays in the section it had before (downgrade_from); then provided
-    updates (also a recent or failed installation that stays there until the next
-    check) – beta versions (marker beta) in their own section – unless the certificate of
-    the device needs a review (needs_review: attention first), devices that need attention
+    update: the device stays in the section it had before (downgrade_from); then a
+    confirmed installation (marker updated, also of a beta version) in the recently
+    updated section until the next check – an intermediate version (step_target) stays
+    with the updates –, provided updates (also an unconfirmed or failed installation that
+    stays there until the next check) – beta versions (marker beta) in their own section –
+    unless the certificate of the device needs a review (needs_review: attention first), devices that need attention
     (error, unconfirmed installation, no usable address), never checked devices
     (also Gen1 devices skipped while Gen1 updates are disabled), up to date devices
     and sleeping battery devices."""
@@ -435,6 +440,8 @@ def section_of(dev: Device) -> str:
         return str(dev.get("downgrade_from") or SECTION_UP_TO_DATE)
     if needs_review(dev):
         return SECTION_ATTENTION
+    if dev.get("updated") and status == STATUS_CURRENT and dev.get("step_target") is None:
+        return SECTION_UPDATED
     if status in (STATUS_AVAILABLE, *PENDING) or installed_recently(dev) or holds_file(dev):
         return SECTION_BETA if dev.get("beta") else SECTION_UPDATES
     if status in (STATUS_ERROR, STATUS_UNCLEAR) or dev.get("address_issue"):
@@ -447,8 +454,9 @@ def section_of(dev: Device) -> str:
 
 
 def installed_recently(dev: Device) -> bool:
-    """A confirmed or unconfirmed installation the device list keeps in the updates card
-    (marker updated) until the next full check or a check of the device."""
+    """A confirmed or unconfirmed installation the device list keeps (marker updated) until
+    the next full check or a check of the device: confirmed in the recently updated card,
+    unconfirmed or an intermediate version in the updates card (section_of)."""
     return bool(dev.get("updated")) and dev.get("status") in (STATUS_CURRENT, STATUS_UNCLEAR)
 
 
@@ -463,8 +471,8 @@ def shown_status(dev: Device, installing: bool) -> str | None:
     """Status the device list shows (installing: the device is in the installation queue
     or installs): "scheduled" for an approved installation waiting for its time,
     "queued" for an approved one waiting for its slot, "updated" for a confirmed
-    installation kept in the updates card, "downgrading" for a running downgrade,
-    else the status itself (None: never checked)."""
+    installation kept in the recently updated (intermediate version: updates) card,
+    "downgrading" for a running downgrade, else the status itself (None: never checked)."""
     status = dev.get("status")
     if dev.get("planned") and status == STATUS_READY and not installing:
         return "scheduled"
@@ -1903,12 +1911,12 @@ class ManagerCore:
         return BLOCKER_TEXTS[code]
 
     def keep_section(self, device_id: str) -> None:
-        """A check of the device starts: a device in the updates or beta section stays
-        there until its check ends (the check resets the markers that put it there:
-        "updated", a failed installation, the stored fallback, the beta mark); the
+        """A check of the device starts: a device in the updates, recently updated or beta
+        section stays there until its check ends (the check resets the markers that put it
+        there: "updated", a failed installation, the stored fallback, the beta mark); the
         result decides afterwards."""
         section = section_of(self.devices.get(device_id, {}))
-        if section in (SECTION_UPDATES, SECTION_BETA):
+        if section in (SECTION_UPDATES, SECTION_UPDATED, SECTION_BETA):
             self.kept_sections[device_id] = section
 
     def shown_section(self, device_id: str) -> str:

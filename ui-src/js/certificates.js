@@ -10,12 +10,13 @@
 // cert_offer (setup|manage|null) names what the app can do with the device's certificate,
 // cert_blocker why it cannot start now; the app-wide cert_job follows the one running action.
 import {
-  api, box, bulkResults, checkLine, checkbox, closeModal, confirmDialog, devUrl, el, icon, message, messageBody, modal, modalOpen, readFirst, section,
-  setTip, shaRow, t, table, tn, toast, ui, valueList, warnBox,
+  api, attachTip, box, bulkResults, checkLine, checkbox, closeModal, confirmDialog, devUrl, el, icon, message, messageBody, modal, modalOpen, readFirst,
+  section, setTip, shaRow, t, table, tn, toast, ui, valueList, warnBox,
 } from "./core.js";
 import {render} from "./main.js";
 import {follow} from "./backups.js";
 import {blockerText} from "./devices.js";
+import {featureStrip} from "./device-settings.js";
 import {serverText} from "./server-texts.js";
 
 // ---- State
@@ -229,6 +230,64 @@ export function certificateSection(d) {
   buttons.length ? box("div", "bk-more cert-btns", ...buttons) : null);
 }
 
+// ---- Action icon "HTTPS" and its popup
+// What HTTPS means for the device, derived from cert and cert_offer: on = reached over HTTPS with a
+// trusted certificate (the app uses it); review = reached over HTTPS, but the certificate is not
+// trusted yet, changed or HTTPS is switched off (the app sends nothing until it is decided);
+// setup = reached over HTTP and the app can set up a certificate (the rule of the button "Set up
+// HTTPS certificate"); none = not available (Gen1, firmware below 2.0, battery device, …).
+const HTTPS_LOOKS = {on: ["c-good", "good"], review: ["c-warn", "warn"], setup: ["c-plain", "neutral"], none: ["c-plain", "off"]};
+/** HTTPS state of a device for its action icon and popup: on | review | setup | none. */
+function httpsState(d) {
+  if (d.cert) return d.cert.state === "trusted" ? "on" : "review";
+  return d.cert_offer === "setup" ? "setup" : "none";
+}
+/** Why a device reached over HTTP cannot get a certificate from the app (cert_offer null). */
+function unavailableReason(d) {
+  if (d.gen === 1) return t("Gen1 Shellys have no HTTPS");
+  if (d.battery === true) return t("not for battery devices");
+  if (d.removed) return t("the device was removed from Home Assistant");
+  if (d.ignored) return t("the device is ignored");
+  if (d.address_issue || !d.ip) return t("no usable address");
+  if (d.install_blocker === "other_shelly") return blockerText("other_shelly", d);
+  if (!d.version) return t("the firmware version is not known yet – check the Shelly first");
+  return t("needs a Shelly of Gen2 or later with firmware 2.0 or later");
+}
+// Tooltip and accessible name of the action icon of a certificate to review, per cert.state
+const REVIEW_TEXTS = {untrusted: () => t("HTTPS: on – the certificate is not trusted yet, the app sends nothing until you trust it"),
+  changed: () => t("HTTPS: on – the certificate changed, the app sends nothing until you trust it again"),
+  https_off: () => t("HTTPS: switched off on the Shelly – the app does not use it")};
+/** Tooltip and accessible name of the action icon "HTTPS" of a device. */
+function httpsText(d) {
+  const state = httpsState(d);
+  if (state === "on") return t("HTTPS: on – used by the app, certificate trusted");
+  if (state === "review") return REVIEW_TEXTS[d.cert.state]();
+  if (state === "setup") return t("HTTPS: not set up – the Shelly is reached over HTTP");
+  return t("HTTPS: not available – {reason}", {reason: unavailableReason(d)});
+}
+// Pill of the status strip of the popup per state (a certificate to review shows its status pill instead)
+const HTTPS_PILLS = {on: () => t("Trusted"), setup: () => t("Not set up"), none: () => t("Not available")};
+/** Popup "HTTPS – <name>" of the action icon and the row menu entry: status strip (a certificate to
+ *  review: its pill, which opens the review dialog), for an unavailable device the reason, then the
+ *  section "HTTPS certificate" of the device details with its buttons (set up, replace, remove). */
+export function openHttps(d) {
+  const state = httpsState(d), strip = featureStrip("certificate", t("HTTPS"), HTTPS_LOOKS[state][1], state === "review" ? null : HTTPS_PILLS[state]());
+  if (state === "review") { const p = certPill(d); p.classList.add("fs-pill"); strip.append(p); }
+  modal(`${t("HTTPS")} – ${d.name}`, [strip, state === "none" ? el("p", httpsText(d), "hint") : null, certificateSection(d)].filter(Boolean));
+}
+/** Action icon "HTTPS" (certificate): green while the app uses HTTPS with a trusted certificate,
+ *  yellow while a certificate waits for a review, neutral while HTTPS is not set up, greyed out
+ *  (aria-disabled, the popup explains why) while not available. labeled = phone tile button. */
+export function httpsAction(d, labeled) {
+  const state = httpsState(d), text = httpsText(d);
+  const b = el("button", null, `act https ${HTTPS_LOOKS[state][0]}`); b.type = "button";
+  b.append(icon("certificate")); if (labeled) b.append(el("span", t("HTTPS")));
+  b.setAttribute("aria-label", text); attachTip(b, () => text);
+  if (state === "none") b.setAttribute("aria-disabled", "true");   // keeps hover/focus/tap for the explanation
+  b.onclick = () => openHttps(d);
+  return b;
+}
+
 // ---- Set up, replace, remove
 const SETUP_TITLE = () => t("Set up HTTPS certificate?");
 const REPLACE_TITLE = () => t("Replace HTTPS certificate?");
@@ -297,8 +356,11 @@ function openReplace(d) {
       send: () => api(`${devUrl(d)}/certificate/create`, {confirm: true, acknowledged: true, replace: true})});
   }}], "lock");
 }
+/** True while the device has a password: stored in the app or protection on at the last read. */
+const hasPassword = d => !!(d.password_set || d.auth_enabled);
 /** "Remove HTTPS certificate?" of a trusted device (red trash icon): what is removed, the
- *  current certificate and both ways it can end (factory certificate back, or HTTPS off); a
+ *  current certificate and both ways it can end (factory certificate back, or HTTPS off: the
+ *  app goes straight back to HTTP, the password line only for a device with a password); a
  *  device that presents its factory certificate gets the yellow warning that it likely changes nothing. */
 function openRemove(d) {
   modal(REMOVE_TITLE(), [
@@ -307,13 +369,13 @@ function openRemove(d) {
         {name: d.name, model: modelOf(d)}), t("The app no longer trusts the removed certificate.")].join(" ")),
     currentSection(d),
     section(t("Afterwards"), box("ul", "prechk cert-after",
-      checkLine("warn", t("Shelly with a factory certificate"),
-        t("It always falls back to its factory certificate. HTTPS stays on; you confirm the factory certificate in “Trust this certificate?”.")),
-      checkLine("warn", t("Shelly without a factory certificate"),
-        t("HTTPS is off. You confirm “Back to HTTP?”; the password of the Shelly then travels unencrypted in your network.")))),
+      checkLine("warn", t("Shelly with a factory certificate"), [
+        t("It always falls back to its factory certificate. HTTPS stays on; you confirm the factory certificate in “Trust this certificate?”."),
+        t("Until you trust it, nothing is checked, installed or backed up.")].join(" ")),
+      checkLine("warn", t("Shelly without a factory certificate"), [t("HTTPS is off; the app reaches the Shelly over HTTP again."),
+        hasPassword(d) ? t("The password of the Shelly then travels unencrypted in your network.") : null].filter(Boolean).join(" ")))),
     d.cert.origin === "factory" ? warnBox([[t("The Shelly presents its factory certificate now."),
-      t("Removing it changes nothing in the end: the Shelly restores it at the restart, and you have to trust it again.")].join(" ")]) : null,
-    el("p", t("Until you confirm, nothing is checked, installed or backed up on this Shelly."), "hint")].filter(Boolean),
+      t("Removing it changes nothing in the end: the Shelly restores it at the restart, and you have to trust it again.")].join(" ")]) : null].filter(Boolean),
   [{text: t("Cancel"), cancel: true}, {text: t("Continue"), kind: "primary", action: async () => {
     confirmStep(d, {kind: "remove", title: REMOVE_TITLE(), titleIcon: "delete",
       question: t("Remove the certificate from “{name}” now? The Shelly restarts and is not reachable for about a minute.", {name: d.name}),
@@ -405,8 +467,9 @@ const ERROR_HINTS = {
   remove: {[CERT_REMOVE_TIMEOUT]: () => [t("The removed certificate is no longer trusted."),
     t("Once the Shelly answers, its status asks you to trust its certificate or to go back to HTTP.")].join(" ")},
 };
-/** Result of a finished job: the new certificate (setup, replace), the way on after a removal
- *  (blue button to "Review certificate" or "Back to HTTP"), or the error with a hint. Every
+/** Result of a finished job: the new certificate (setup, replace) with the hint on Home Assistant,
+ *  the way on after a removal (blue button to "Review certificate"; back on HTTP: Close only;
+ *  "Back to HTTP" while the device still shows HTTPS switched off), or the error with a hint. Every
  *  way of closing forgets the job on the server. */
 function showResult(job, d) {
   const [title, titleIcon] = JOB_TITLES[job.kind] || JOB_TITLES.setup;
@@ -421,6 +484,13 @@ function showResult(job, d) {
   }
   if (job.kind === "remove") {
     const off = job.after === "http";
+    // HTTPS off and the same device over HTTP: the server went straight back to HTTP (the tick of the removal
+    // confirmed it). Only a device that still shows "HTTPS switched off" (it moved meanwhile) needs "Back to HTTP?".
+    if (off && !httpsOff(d)) {
+      modal(title(), [messageBody(t("Certificate removed. HTTPS is now off on “{name}”; the app reaches the Shelly over plain HTTP at {ip} again.",
+        {name: d.name, ip: d.ip || "–"}), "success")], [closeButton], titleIcon);
+      return;
+    }
     const text = off ? t("Certificate removed. HTTPS is now off on “{name}”; the Shelly answers over plain HTTP at {ip}.", {name: d.name, ip: d.ip || "–"})
       : t("Certificate removed. “{name}” fell back to its factory certificate and still answers over HTTPS only.", {name: d.name});
     const next = async () => { await closeJob(); if (d.id && d.cert) openCertificate(d); else closeModal(); };
@@ -435,7 +505,11 @@ function showResult(job, d) {
     section(t("Certificate"), valueList([[t("Device"), nameIp(d)],
       [t("Valid"), job.not_before && job.not_after ? t("{from} to {to}", {from: job.not_before, to: job.not_after}) : null],
       job.sha256 ? shaRow(job.sha256) : [null, null]])),
-    el("p", t("Your browser shows this fingerprint in the certificate details of the device page."), "hint")], [closeButton], titleIcon);
+    el("p", t("Your browser shows this fingerprint in the certificate details of the device page."), "hint"),
+    el("p", t("The Shelly keeps HTTP on: Home Assistant keeps using HTTP, only this app uses HTTPS with the trusted certificate."), "hint"),
+    el("p", t("Tip: “Reconfigure” the Shelly integration with port 443 and “Verify SSL certificate” off – encrypted, no certificate check."),
+      "hint")],
+  [closeButton], titleIcon);
 }
 /** Called with every new state, for the job this tab started (also before a reload): while its
  *  dialog is closed it opens again with the progress or the result (the page was loaded anew)

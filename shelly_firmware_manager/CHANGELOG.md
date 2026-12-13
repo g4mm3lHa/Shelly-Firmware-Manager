@@ -5,6 +5,28 @@
 Release candidate. The app can set up, replace and remove an HTTPS certificate on a
 Shelly (Gen2 or later, firmware 2.0 or later) and pins it without a trust dialog.
 
+Changes in rc2
+
+Added
+- Devices tab: new card "Recently Updated" below "Updates Available" for devices with a
+  confirmed installation; they stay there until their next check decides.
+- New HTTPS action (icon certificate) and row menu entry: a popup shows the HTTPS
+  details and the buttons set up, replace, remove. Green: in use; yellow: certificate
+  not trusted; white: not set up; dimmed: not available.
+
+Changed
+- Try again with a new address from Home Assistant starts the check of the device and
+  takes over the address. A single check of an unreachable device reads Home Assistant anew.
+- Update of a Gen2+ Shelly with "restart required" pending: the app restarts it before
+  the update command (own log line); if it is not back within 2 minutes, nothing is installed.
+- Remove without a factory certificate: the app goes straight back to HTTP (no "Back to
+  HTTP" step); the password sentence appears only for a device with a password. The
+  note "until you trust it, nothing is checked …" stands with the factory certificate only.
+- HTTPS not available for a Shelly whose firmware version is not known yet: the reason
+  says to check it first.
+- After Set up or Replace: hint that HTTP stays on, Home Assistant keeps using it, and
+  the tip to reconfigure the Shelly integration with port 443 and "Verify SSL certificate" off.
+
 Changes in rc1
 
 Added

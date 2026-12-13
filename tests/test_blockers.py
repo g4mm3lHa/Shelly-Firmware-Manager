@@ -193,15 +193,15 @@ async def test_install_api_follows_install_blocker(client, mgr):
 
 
 async def test_a_device_in_the_updates_card_stays_there_while_it_is_checked(mgr):
-    """The check resets the markers that put a device into the updates card (updated, a
-    failed installation …): the device stays there until its check ends."""
+    """The check resets the markers that put a device into the updates or recently updated card
+    (updated, a failed installation …): the device stays there until its check ends."""
     await mgr.scan()
     dev = mgr.devices[B]
-    dev["updated"] = True  # B was just updated: kept in "Updates available"
-    assert view(mgr, B)["section"] == "updates" and view(mgr, B)["status_shown"] == "updated"
+    dev["updated"] = True  # B was just updated: kept in "Recently updated"
+    assert view(mgr, B)["section"] == "updated" and view(mgr, B)["status_shown"] == "updated"
     mgr.reserve_check("device", B)
     dev.pop("updated")  # what the check does at its start
-    assert view(mgr, B)["section"] == "updates"
+    assert view(mgr, B)["section"] == "updated"
     mgr._end_device_check(B)
     assert view(mgr, B)["section"] == "up_to_date"
 
@@ -218,11 +218,11 @@ async def test_full_check_keeps_the_updates_card_until_it_ends(mgr):
 
     mgr._check_entry = spy
     await mgr.scan()
-    assert seen and set(seen) == {"updates"} and view(mgr, B)["section"] == "up_to_date"
+    assert seen and set(seen) == {"updated"} and view(mgr, B)["section"] == "up_to_date"
 
 
 async def test_downgrade_of_an_updated_device_keeps_the_updates_card(mgr, net, monkeypatch, quick_install):
-    """A device kept in the updates card after its update stays there while it downgrades."""
+    """A device kept in the recently updated card after its update stays there while it downgrades."""
     await mgr.scan()
     mgr.devices[B]["updated"] = True
     _name, sha = store(mgr, "Plus1", "1.4.0")
@@ -236,7 +236,7 @@ async def test_downgrade_of_an_updated_device_keeps_the_updates_card(mgr, net, m
 
     monkeypatch.setattr(shelly, "trigger_update", trigger)
     assert await mgr.install(B, sha, "alice", downgrade=True) is True
-    assert seen == [("updates", "downgrading", False)]
+    assert seen == [("updated", "downgrading", False)]
 
 
 async def test_bulk_steps_per_mode(mgr):

@@ -196,7 +196,7 @@ CERT_STEP_RESTART = "restart"  # Shelly.Reboot and the wait for the device
 CERT_STEP_VERIFY = "verify"  # the certificate presented after the restart compared with the new one
 # … what a device shows after the removal (field after) …
 CERT_AFTER_FACTORY = "factory"  # a certificate at port 443 (normally the factory one): kept as tls_seen
-CERT_AFTER_HTTP = "http"  # port 443 refuses, the same device answers over plain HTTP: marked https_off
+CERT_AFTER_HTTP = "http"  # port 443 refuses, the same device answers over plain HTTP: back to http at once
 # Polls in a row that must find port 443 refusing and the same device answering over HTTP before a
 # removal counts as "HTTPS off" (port 80 of a booting Shelly may answer a moment before port 443)
 CERT_HTTP_SEEN = 2
@@ -445,14 +445,19 @@ class Installs(Checks):
                 if restart_first:
                     entry["restarted"] = True  # the device was restarted before the installation
                 self.events.add("install", event="started", **entry)
-                ok, diagnosis = await self._install(device_id, dev, sha, restart_first)
+                try:
+                    ok, diagnosis = await self._install(device_id, dev, sha, restart_first)
+                finally:
+                    if (self.install_steps.get(device_id) or {}).get("restart_required"):
+                        entry["restart_required"] = True  # restarted because the device required it
                 if ok:
                     diagnosis = self._losses_text(device_id)  # success with connection losses: a hint line
                 if ok and downgrade:
                     self._after_downgrade(dev)
                 elif ok or dev.get("status") == STATUS_UNCLEAR:
-                    # Confirmed or unconfirmed update: stays in the "Updates available"
-                    # group until the next full check or a single check of this device
+                    # Confirmed update: "Recently Updated" (an intermediate version and an
+                    # unconfirmed update stay in "Updates Available") until the next full
+                    # check or a single check of this device
                     dev["updated"] = True
                     dev.pop("store_fallback", None)
                     if ok and dev.get("step_target") is not None:
@@ -538,8 +543,10 @@ class Installs(Checks):
         longer = late (default STEP_USUAL_S); give_up: when the app reports an error
         (None: no fixed limit). The Wi-Fi signal, the connection losses, a restart the
         app asked for but did not see and the second pass of a two-step update stay
-        with the installation, and so does a sign-in the device refused after the update
-        command (signin_refused: no further signed request)."""
+        with the installation, and so do a sign-in the device refused after the update
+        command (signin_refused: no further signed request) and a restart sent in this
+        installation (restarted: never a second one; restart_required: it was sent because
+        the device reported a pending restart)."""
         now = time.monotonic()
         before = self.install_steps.get(device_id) or {}
         self.install_steps[device_id] = {
@@ -554,6 +561,8 @@ class Installs(Checks):
             "restart_unseen": before.get("restart_unseen", False),
             "second_pass": before.get("second_pass", False),
             "signin_refused": before.get("signin_refused", False),
+            "restarted": before.get("restarted", False),
+            "restart_required": before.get("restart_required", False),
         }
 
     def _update_step(self, device_id: str, **fields: Any) -> None:
@@ -629,9 +638,9 @@ class Installs(Checks):
             return lambda _gen: None
         return self._auth_for(device_id)
 
-    async def _read_link(self, device_id: str, dev: Device, sent: bool = False) -> dict[str, int | None]:
-        """Running time and Wi-Fi signal of the device ({} if it cannot be read in
-        LINK_TIMEOUT_S – both are optional). A refused or blocked sign-in (AuthError)
+    async def _read_link(self, device_id: str, dev: Device, sent: bool = False) -> dict[str, int | bool | None]:
+        """Running time, Wi-Fi signal and pending restart of the device ({} if it cannot be read in
+        LINK_TIMEOUT_S – all three are optional). A refused or blocked sign-in (AuthError)
         before the update command (sent False) is raised: the command would be refused
         the same way, and one more signed request counts as one more failed attempt on
         the device. After the command (sent True) it is an unknown running time ({}): the
@@ -668,8 +677,14 @@ class Installs(Checks):
         tells a restart of the device (it runs shorter than the time since its last
         answer) from a lost connection: a restart stops the installation, a lost
         connection is counted for the hint line of the result. Only the pre-check is
-        bounded by the window; a command on its way is never cut off. Returns the OTA
-        event reader (Gen2+ WebSocket) or None (HTTP: the version is polled)."""
+        bounded by the window; a command on its way is never cut off.
+
+        A Gen2+ device that reports a pending restart in that same read
+        (sys.restart_required) is restarted before the update command, once per
+        installation (_restart_required, like Restart & install): the step "restart",
+        then the pre-check runs again with a new window. Not back within RESTART_WAIT_S:
+        nothing is installed. Returns the OTA event reader (Gen2+ WebSocket) or None
+        (HTTP: the version is polled)."""
         self._set_step(device_id, "precheck", give_up=PRECHECK_WINDOW_S)
         started = time.monotonic()
         last_alive = started  # last answer of the device (before the first one: the start of the step)
@@ -685,19 +700,12 @@ class Installs(Checks):
                     await self._verify_unchanged(device_id, dev)
                 answered = time.monotonic()
                 self._update_step(device_id, quiet=answered)
+                restart = False  # the device waits for a restart (read with the running time)
                 if missed or not linked:
-                    await self._after_answer(device_id, dev, last_alive if missed else None)
+                    restart = await self._after_answer(device_id, dev, last_alive if missed else None)
                 last_alive, missed, linked = answered, False, True
-                try:
-                    reader = await self._update_over_websocket(dev, url, auth, ota) if dev["gen"] >= 2 else None
-                    if reader is None:
-                        await self._update_over_http(dev, url, auth)
-                except shelly.DeviceError as err:
-                    if not self._not_committed(dev, err):
-                        raise
-                    log.info("%s: update command refused until the Shelly restarts (%s)", dev["name"], err)
-                    raise ShellyError(RESTART_BEFORE_UPDATE) from None
-                return reader
+                if not restart:
+                    return await self._send_update(dev, url, auth, ota)
             except (TimeoutError, aiohttp.ClientError, OSError) as err:
                 # No answer, or the command never left: try again while the window lasts
                 missed = True
@@ -712,6 +720,42 @@ class Installs(Checks):
                         f"{f' Wi-Fi signal: {weak} dBm (weak).' if weak is not None else ''}"
                     ) from None
                 await asyncio.sleep(PRECHECK_PAUSE_S)
+                continue
+            # Outside the retries: an error of the restart stops the installation (as Restart & install)
+            await self._restart_required(device_id, dev, auth)
+            self._set_step(device_id, "precheck", give_up=PRECHECK_WINDOW_S)
+            started = last_alive = time.monotonic()  # a new window for the pre-check after the restart
+            attempt = 0
+
+    async def _send_update(
+        self, dev: Device, url: str, auth: DeviceAuth | None, ota: dict[str, Any]
+    ) -> asyncio.Task[None] | None:
+        """The update command (see _command_update): over the device WebSocket (Gen2+),
+        else over HTTP. Returns the OTA event reader or None. A refusal until the Shelly
+        restarts (_not_committed) is raised as RESTART_BEFORE_UPDATE."""
+        try:
+            reader = await self._update_over_websocket(dev, url, auth, ota) if dev["gen"] >= 2 else None
+            if reader is None:
+                await self._update_over_http(dev, url, auth)
+        except shelly.DeviceError as err:
+            if not self._not_committed(dev, err):
+                raise
+            log.info("%s: update command refused until the Shelly restarts (%s)", dev["name"], err)
+            raise ShellyError(RESTART_BEFORE_UPDATE) from None
+        return reader
+
+    async def _restart_required(self, device_id: str, dev: Device, auth: DeviceAuth | None) -> None:
+        """The device reported a pending restart (sys.restart_required) before the update
+        command: restart it and wait until it answers again (_restart_and_wait; not back
+        within RESTART_WAIT_S: ShellyError, nothing is installed). Once the restart command
+        is sent, the activity log of the installation notes it (field restart_required,
+        apart from restarted of Restart & install)."""
+        log.info("%s: the Shelly requires a restart – restarting it before the update command", dev["name"])
+        try:
+            await self._restart_and_wait(device_id, dev, auth)
+        finally:
+            if (self.install_steps.get(device_id) or {}).get("restarted"):
+                self._update_step(device_id, restart_required=True)
 
     @staticmethod
     def _not_committed(dev: Device, err: shelly.DeviceError) -> bool:
@@ -719,31 +763,37 @@ class Installs(Checks):
         Shelly restarts: code UPDATE_NOT_COMMITTED with a message that names the commit."""
         return not dev.get("downgrade") and err.code == UPDATE_NOT_COMMITTED and "commit" in err.detail.lower()
 
-    async def _after_answer(self, device_id: str, dev: Device, last_alive: float | None) -> None:
+    async def _after_answer(self, device_id: str, dev: Device, last_alive: float | None) -> bool:
         """The device answered the pre-check: read its running time and Wi-Fi signal
         once, and after unanswered attempts (last_alive: time of its answer before them,
         or the start of the step) decide between a lost connection (counted) and a
         restart (ShellyError: nothing is installed) – it restarted if it runs shorter
         than the time since last_alive. Restart & install: a restart the app asked for
-        but did not see (the device kept answering) is the expected one, once."""
+        but did not see (the device kept answering) is the expected one, once.
+
+        Returns True if the same read reports a pending restart (Gen2+
+        sys.restart_required) and no restart was sent in this installation yet: the
+        caller restarts the device before the update command."""
         link = await self._read_link(device_id, dev)
         if link.get("rssi") is not None:
             self._update_step(device_id, rssi=link["rssi"])
-        if last_alive is None:
-            return
-        uptime = link.get("uptime")
         step = self.install_steps.get(device_id) or {}
+        required = link.get("restart_required") is True and not step.get("restarted")
+        if last_alive is None:
+            return required
+        uptime = link.get("uptime")
         if uptime is not None and uptime < time.monotonic() - last_alive:
             if step.get("restart_unseen"):
                 step["restart_unseen"] = False
                 log.info("%s: the restart before the installation happened now", dev["name"])
-                return
+                return required
             raise ShellyError(
                 f"The Shelly restarted unexpectedly before the update command (running for {uptime} s). "
                 "Nothing was installed."
             )
         if step:
             step["losses"] += 1
+        return required
 
     async def _update_over_http(self, dev: Device, url: str, auth: DeviceAuth | None) -> None:
         """Update command over HTTP (Gen1, or Gen2+ without a usable WebSocket). A
@@ -767,10 +817,12 @@ class Installs(Checks):
         restart was too short to see and the installation goes on. After it went
         down, /shelly is polled every RESTART_POLL_S; ShellyError if it does not
         answer within RESTART_WAIT_S after the restart command – nothing is
-        installed then."""
+        installed then. The installation is marked restarted once the command is
+        sent (never a second restart in it)."""
         dev["message"] = "Restarting the device before the installation"
         self._set_step(device_id, "restart", give_up=RESTART_WAIT_S)
         await shelly.restart(self.session, dev["gen"], dev["origin"], auth)
+        self._update_step(device_id, restarted=True)
         if not await self._back_after_restart(device_id, dev, time.monotonic()):
             raise ShellyError("The device did not answer within 2 minutes after its restart – nothing was installed")
 
@@ -1157,8 +1209,9 @@ class Installs(Checks):
         restart command on the pin is gone (origin stays https, no pin; saved, registry
         rebuilt, logged). Then the wait for the device (_after_removal): a certificate at
         443 is kept as tls_seen (after "factory": the existing trust dialog), port 443
-        refusing while the same device answers over plain HTTP marks https_off (after
-        "http": the existing "Back to HTTP" dialog), neither within RESTART_WAIT_S raises
+        refusing while the same device answers over plain HTTP switches the device straight
+        back to http (after "http", _removed_to_http: the removal confirms it, as "Back to
+        HTTP" does; no https_off left), neither within RESTART_WAIT_S raises
         CERT_REMOVE_TIMEOUT (after None). The removal is in the activity log either way.
         A restart command that is refused or never reaches the device raises
         CERT_REMOVE_NO_RESTART and keeps the pin (the device drops its certificate at its next
@@ -1208,15 +1261,35 @@ class Installs(Checks):
             )  # fmt: skip
         if after is None:
             raise ShellyError(CERT_REMOVE_TIMEOUT)
+        if after == CERT_AFTER_HTTP and self.devices.get(device_id) is dev and dev.get("origin") == origin:
+            self._removed_to_http(dev, user)
         job["ok"] = True
+
+    def _removed_to_http(self, dev: Device, user: str) -> None:
+        """After the removal HTTPS is off and the same device answers over plain HTTP at
+        its IP (_after_removal, CERT_AFTER_HTTP): straight back to http, exactly like "Back
+        to HTTP" (the removal is the user's confirmation) – the origin becomes
+        'http://<ip>:80', the pin (tls), tls_seen, https_off and new_ip are dropped, the pin
+        registry is rebuilt, saved and logged (back_to_http)."""
+        ip = shelly_net.origin_ip(str(dev.get("origin") or "")) or ""
+        host = f"[{ip}]" if ":" in ip else ip
+        dev["origin"] = f"http://{host}:80"
+        for key in ("tls", "tls_seen", "https_off", "new_ip"):
+            dev.pop(key, None)
+        self._rebuild_pins()
+        self.save()
+        name = dev.get("name")
+        log.info("%s: back to HTTP after the removal of the certificate by %s", name, user)
+        self.events.add("device", action="back_to_http", device=name, user=user)
 
     async def _after_removal(self, dev: Device, started: float, old: object = None) -> str | None:
         """What the device shows after the removal and its restart (started, monotonic):
         CERT_AFTER_FACTORY with the certificate it presents at 443 kept as tls_seen (any
         certificate read after the device was seen down or after RESTART_DOWN_S – before
         that it is the one from before the restart), CERT_AFTER_HTTP with https_off set
-        (port 443 refused and the same device answering GET /shelly over plain HTTP at its
-        IP, _http_same_device, CERT_HTTP_SEEN polls in a row), None if neither within
+        until the caller switches the device to http (port 443 refused and the same device
+        answering GET /shelly over plain HTTP at its IP, _http_same_device, CERT_HTTP_SEEN
+        polls in a row), None if neither within
         RESTART_WAIT_S. old: the dropped pin. Its certificate is never taken when it was made
         by this app or by another issuer (pin_origin "app" / "other"): removed with its key,
         it cannot come back, so a device that presents it has not restarted yet (a single

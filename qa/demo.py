@@ -562,8 +562,9 @@ if diagnosis:
                              "at": int(time.time()), "url": m.download_base}
         return m.connection_test
 
-    async def demo_probe(device_id):
-        """"Try again": address found, the port of the device's origin without answer."""
+    async def demo_probe(device_id, reserve=False):
+        """"Try again": address found (not moved: no check is reserved, reserve is ignored), the
+        port of the device's origin without answer."""
         await asyncio.sleep(1)
         origin = m.devices[device_id]["origin"]
         port = urlsplit(origin).port or (443 if origin.startswith("https://") else 80)
