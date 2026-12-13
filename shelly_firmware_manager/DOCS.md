@@ -328,7 +328,8 @@ follows its input (**Restore last state**, **Match input**; Gen1 **Restore last 
 green if the device is protected and its password is stored in the app, yellow if the
 password is not stored here. The **HTTPS** icon (certificate) is green while the app
 reaches the Shelly over HTTPS with a trusted certificate, yellow while the certificate
-is not trusted yet or changed or HTTPS is off on the Shelly, white while no certificate
+is not trusted yet or changed or HTTPS is off on the Shelly, yellow **Not used** while HTTPS is on
+at a Shelly that the app reaches over HTTP, white while no certificate
 is set up, and dimmed where HTTPS is not available (Gen1, battery devices, firmware below
 2.0). Its popup, like the row menu entry **HTTPS**, shows the section **HTTPS
 certificate** of the device details with **Set up**, **Replace** and **Remove**.
@@ -1653,7 +1654,9 @@ A Shelly with a factory certificate or none can get a certificate made by this a
 works for Gen2 or later with firmware 2.0 or later, not for battery devices. The buttons
 below the section **HTTPS certificate** are:
 
-- **Set up HTTPS certificate** (Shelly reached over HTTP): the app creates a self-signed
+- **Set up HTTPS certificate** (Shelly reached over HTTP): at each check the app tries a
+  TLS handshake on port 443 (3 s at most, nothing is sent); if it succeeds, the action shows
+  **Not used** and Set up replaces the present certificate. The app creates a self-signed
   certificate (EC P-256, valid for 10 years, issued for the IP address of the Shelly),
   sends it with its key to the Shelly (`Shelly.PutHTTPServerCert` and
   `Shelly.PutHTTPServerKey`), restarts it and reads the certificate over HTTPS. Only if it is

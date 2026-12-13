@@ -1177,8 +1177,8 @@ class Installs(Checks):
         its comparison. Pinned without the trust dialog only when the device presents
         exactly the new certificate and its entry still has the origin the job started with
         (else CERT_SKIP_UNKNOWN / CERT_STATE_MOVED): origin https://<ip>:443, pin {sha256,
-        since, at, issuer, created: true} (replacing a former one), tls_seen, https_off and
-        new_ip dropped, registry rebuilt, saved, logged (fingerprint shortened). Otherwise
+        since, at, issuer, created: true} (replacing a former one), tls_seen, https_off,
+        new_ip and https_on dropped, registry rebuilt, saved, logged (fingerprint shortened). Otherwise
         nothing is pinned and the origin stays (ShellyError CERT_REJECTED – no restart then –,
         CERT_TIMEOUT or CERT_MISMATCH; a replaced certificate that differs is kept as
         tls_seen)."""
@@ -1224,7 +1224,7 @@ class Installs(Checks):
         pin["created"] = True
         dev["origin"] = https_origin(origin)
         dev["tls"] = pin
-        for key in ("tls_seen", "https_off", "new_ip"):
+        for key in ("tls_seen", "https_off", "new_ip", "https_on"):
             dev.pop(key, None)
         self._rebuild_pins()
         self.save()
@@ -1358,12 +1358,12 @@ class Installs(Checks):
         """After the removal HTTPS is off and the same device answers over plain HTTP at
         its IP (_after_removal, CERT_AFTER_HTTP): straight back to http, exactly like "Back
         to HTTP" (the removal is the user's confirmation) – the origin becomes
-        'http://<ip>:80', the pin (tls), tls_seen, https_off and new_ip are dropped, the pin
+        'http://<ip>:80', the pin (tls), tls_seen, https_off, new_ip and https_on are dropped, the pin
         registry is rebuilt, saved and logged (back_to_http)."""
         ip = shelly_net.origin_ip(str(dev.get("origin") or "")) or ""
         host = f"[{ip}]" if ":" in ip else ip
         dev["origin"] = f"http://{host}:80"
-        for key in ("tls", "tls_seen", "https_off", "new_ip"):
+        for key in ("tls", "tls_seen", "https_off", "new_ip", "https_on"):
             dev.pop(key, None)
         self._rebuild_pins()
         self.save()

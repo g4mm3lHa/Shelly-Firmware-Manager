@@ -208,6 +208,21 @@ def valid_https_off(value: object) -> TypeGuard[dict[str, Any]]:
     )
 
 
+def valid_https_on(value: object) -> TypeGuard[dict[str, Any]]:
+    """Shape of the device field https_on: {"at": seconds, "sha256": 64 hex} (time port 443
+    of a Shelly reached over http last completed a TLS handshake, and the SHA-256 of the
+    certificate it presented then; see Checks._probe_https_on). Kept in state.json only."""
+    return (
+        isinstance(value, dict)
+        and set(value) == {"at", "sha256"}
+        and isinstance(value["at"], int)
+        and not isinstance(value["at"], bool)
+        and value["at"] >= 0
+        and isinstance(value["sha256"], str)
+        and SHA256_HEX_RE.fullmatch(value["sha256"]) is not None
+    )
+
+
 def valid_served(value: object) -> TypeGuard[dict[str, Any]]:
     """Shape of a recorded complete download (device field served_ok, state key
     last_download): {"at": seconds, "url": download base URL at that time, "port": host
@@ -1247,13 +1262,13 @@ class ManagerCore:
     @staticmethod
     def _check_certificates(dev: Device) -> None:
         """Drop a damaged certificate pin (tls), certificate of the last failed attempt
-        (tls_seen), marker of HTTPS switched off (https_off) or of a new IP (new_ip) of a
-        loaded device, with a warning (a state edited by hand); so is a damaged last complete
-        download (served_ok). A device with a valid pin at an http origin (a state of an
-        older version: a pinned device that moved and did not answer there) gets the https
-        address of its IP with the marker new_ip – no request with credentials goes to it
-        over http (see Checks._kept_https)."""
-        markers = (("https_off", valid_https_off), ("new_ip", valid_https_off))
+        (tls_seen), marker of HTTPS switched off (https_off), of a new IP (new_ip) or of HTTPS
+        on at a Shelly reached over http (https_on) of a loaded device, with a warning (a state
+        edited by hand); so is a damaged last complete download (served_ok). A device with a
+        valid pin at an http origin (a state of an older version: a pinned device that moved
+        and did not answer there) gets the https address of its IP with the marker new_ip –
+        no request with credentials goes to it over http (see Checks._kept_https)."""
+        markers = (("https_off", valid_https_off), ("new_ip", valid_https_off), ("https_on", valid_https_on))
         for key, valid in (("tls", valid_pin), ("tls_seen", valid_seen), *markers):
             if key in dev and not valid(dev[key]):
                 log.warning("%s: damaged certificate data (%s) dropped", plain(dev.get("name"), 64), key)

@@ -1429,6 +1429,8 @@ HTTPS_CASES = (("Office desk", "c-good", "Trusted", "t-good", ["Replace certific
                ("Wallbox meter", "c-warn", "Certificate changed", "t-warn", [], "HTTPS: on – the certificate changed"),
                ("Pool pump", "c-warn", "HTTPS switched off", "t-warn", [], "HTTPS: switched off on the Shelly"),
                ("Bedroom shutter", "c-plain", "Not set up", "t-neutral", ["Set up HTTPS certificate"], "HTTPS: not set up"),
+               ("Terrace", "c-warn", "Not used", "t-warn", ["Set up HTTPS certificate"],
+                "HTTPS: on on the Shelly – not used by the app, it is reached over HTTP"),
                ("Garden plug", "c-plain", "Not available", "t-off", [], "HTTPS: not available – Gen1 Shellys have no HTTPS"))
 # Section "HTTPS certificate" of the open popup: present, its buttons
 HTTPS_POPUP_JS = """() => { const s = [...document.querySelectorAll('#dlg .dsec')].find(x => x.querySelector('h3')?.textContent === 'HTTPS certificate');
@@ -1439,9 +1441,10 @@ HTTPS_POPUP_JS = """() => { const s = [...document.querySelectorAll('#dlg .dsec'
 
 def _https_action(c):
     """Action icon "HTTPS" (certificate) and the row menu entry "HTTPS": colour per state (green trusted,
-    yellow to review, neutral not set up, greyed out not available), tooltip per state; both open the
-    popup "HTTPS – <name>" with the status strip (a certificate to review: its pill as the button) and
-    only the section "HTTPS certificate" with its buttons, which open the existing dialogs."""
+    yellow to review or on on the Shelly but not used, neutral not set up, greyed out not available),
+    tooltip per state; both open the popup "HTTPS – <name>" with the status strip (a certificate to
+    review: its pill as the button) and only the section "HTTPS certificate" with its buttons, which
+    open the existing dialogs; Set up of a Shelly with HTTPS not used shows the yellow hint in step 1."""
     case, f, page, out, width = c.case, c.f, c.page, c.out, c.width
 
     def action(name):
@@ -1475,7 +1478,7 @@ def _https_action(c):
             sec = f.evaluate(HTTPS_POPUP_JS)
             check(f"{case}: HTTPS popup of {name} from the {way}", title == f"HTTPS – {name}" and strip and strip["name"] == "HTTPS"
                   and strip["pill"] == pill and tone in strip["tone"] and sec["section"] and sec["others"] == 1 and sec["buttons"] == buttons
-                  and sec["pillButton"] == (tone == "t-warn") and [b[0] for b in btns] == ["Close"]
+                  and sec["pillButton"] == (tone == "t-warn" and not buttons) and [b[0] for b in btns] == ["Close"]
                   and (pill != "Not available" or "Gen1 Shellys have no HTTPS" in body), f"{title} {strip} {sec} {body[:200]}")
             if way == "action" and name in ("Office desk", "Garden plug"):
                 check(f"{case}: no overflow (HTTPS popup)", f.evaluate(OVERFLOW_JS) <= 0)
@@ -1485,6 +1488,20 @@ def _https_action(c):
     _popup(f, action("Bedroom shutter"))
     f.locator("#dlg .cert-btns button", has_text="Set up HTTPS certificate").click()
     check(f"{case}: HTTPS popup – Set up opens “Set up HTTPS certificate?”", wait_until(lambda: dialog(f)["title"] == "Set up HTTPS certificate?"))
+    f.locator("#dlg-btns button", has_text="Cancel").click()
+    # HTTPS on on the Shelly but not used (demo: Terrace): Set up keeps its offer, step 1 has the yellow hint first
+    _popup(f, action("Terrace"))
+    f.locator("#dlg .cert-btns button", has_text="Set up HTTPS certificate").click()
+    wait_until(lambda: dialog(f)["title"] == "Set up HTTPS certificate?")
+    boxes = f.locator("#dlg-body .warnbox")
+    check(f"{case}: Set up of a Shelly with HTTPS not used – yellow hint first, no tick, Continue enabled", boxes.count() == 2
+          and boxes.first.inner_text().strip() == "HTTPS is already on on this Shelly. Setting up replaces its present certificate with one "
+          "created by the app." and "danger" not in (boxes.first.get_attribute("class") or "")
+          and f.locator("#dlg-body input[type=checkbox]").count() == 0
+          and f.locator("#dlg-btns button", has_text="Continue").is_enabled(), str(boxes.all_inner_texts()))
+    if width > 700:
+        check(f"{case}: no overflow (Set up with HTTPS not used)", f.evaluate(OVERFLOW_JS) <= 0)
+        page.screenshot(path=out / f"{case}-https-unused-setup.png")
     f.locator("#dlg-btns button", has_text="Cancel").click()
     _popup(f, action("Office desk"))
     f.locator("#dlg .cert-btns button", has_text="Remove certificate").click()

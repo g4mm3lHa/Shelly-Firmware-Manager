@@ -25,6 +25,7 @@ from manager_core import (
     installed_recently,
     is_https,
     shown_status,
+    valid_https_on,
     valid_served,
 )
 from manager_schedules import Schedules
@@ -161,6 +162,9 @@ class Manager(Schedules):
                     # Certificate of a device reached over HTTPS: state, pin (with its origin and issuer)
                     # and the one presented last
                     "cert": cert_view(dev),
+                    # HTTPS on at the Shelly while the app reaches it over http (port 443 completed a
+                    # TLS handshake at the last check that could tell, see Checks._probe_https_on)
+                    "https_unused": not is_https(origin) and valid_https_on(dev.get("https_on")),
                     # HTTPS certificate made by this app: what the device details offer ("setup",
                     # "manage" or None) and why it cannot start now (None: possible)
                     "cert_offer": self.cert_offer(key),
