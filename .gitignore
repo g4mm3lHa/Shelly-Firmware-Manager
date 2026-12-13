@@ -4,8 +4,9 @@ __pycache__/
 .pytest_cache/
 .mypy_cache/
 
-# Workspace: extracted wheels of tools/dev/run.sh
+# Workspace: extracted wheels and host-installed native packages of tools/dev/run.sh
 .devdeps/
+.devdeps-native/
 
 # Ad-hoc QA output (default output folder of the qa scripts; test results go into
 # the RC test report; the screenshot set of a release is kept outside the repository)

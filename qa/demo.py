@@ -417,6 +417,16 @@ if scenario == "features" and not diagnosis:
     m.devices[f"{4:032x}"].update(origin="https://192.168.1.14:443", status="error", error_level="error", message=HTTPS_GONE,
                                    tls={"sha256": hashlib.sha256(b"demo certificate of the pool pump").hexdigest(), "since": "2026-11-30"},
                                    https_off={"at": now - 1800})
+# HTTPS certificate made by this app (demo "features" without the diagnosis part): Bedroom
+# shutter (firmware 2.0.1, reached over HTTP, a Shelly in memory) takes a certificate – see
+# CertShelly below (its first setup presents another certificate after the restart);
+# Office desk (firmware 2.0.1, no Shelly in memory) is reached over HTTPS with
+# its trusted factory certificate (Replace / Remove with the yellow warnings, nothing is sent)
+if scenario == "features" and not diagnosis:
+    m.devices[f"{6:032x}"]["version"] = "2.0.1"
+    m.devices[f"{5:032x}"].update(version="2.0.1", origin="https://192.168.1.15:443", tls={
+        "sha256": hashlib.sha256(b"demo factory certificate of the office desk").hexdigest(), "since": "2026-11-30",
+        "at": now - 86400 * 12, "issuer": "CN=Shelly Device CA, O=Allterco Robotics"})
 m._rebuild_pins()
 # Complete downloads from the download server (demo "features"): Kitchen light two days ago,
 # Hall (the newest one of all) two hours ago – green line "Download server" of the installation dialog
@@ -435,6 +445,85 @@ async def demo_certificate(dev):
                                       "2026-12-02" if i == 23 else "2025-03-01", "2046-12-02" if i == 23 else "2045-03-01")
 
 m._presented_certificate = demo_certificate
+if scenario == "features" and not diagnosis:  # Bedroom shutter takes, replaces and removes a certificate made by the app
+    import base64
+
+    class CertShelly:
+        """HTTPS server certificate of a Shelly in memory (firmware 2.0+, no factory certificate):
+        Shelly.PutHTTPServerCert / Shelly.PutHTTPServerKey store the PEM texts (appended pieces;
+        "data": null removes both), restart_required once both are there; at the restart the
+        Shelly goes down for DOWN_S and then presents the stored certificate at port 443 – or
+        none (port 443 refused, plain HTTP answers). mismatch: the next restart presents another
+        certificate than the stored one (CERT_MISMATCH once: the demo's first setup)."""
+
+        DOWN_S = 1.5  # the Shelly does not answer this long after its restart
+
+        def __init__(self, fake, mac):
+            self.fake, self.mac = fake, mac
+            self.pem = {"Shelly.PutHTTPServerCert": "", "Shelly.PutHTTPServerKey": ""}
+            self.presented, self.down_until, self.mismatch = None, 0.0, True
+            restart = fake.restart
+
+            def restarted():
+                restart()
+                self.down_until = time.monotonic() + self.DOWN_S
+                cert = self.pem["Shelly.PutHTTPServerCert"]
+                body = "".join(line for line in cert.splitlines() if line and not line.startswith("-----"))
+                self.presented = hashlib.sha256(base64.b64decode(body)).digest() if cert and self.pem["Shelly.PutHTTPServerKey"] else None
+                if self.presented and self.mismatch:
+                    self.presented, self.mismatch = hashlib.sha256(b"another certificate").digest(), False
+
+            fake.restart = restarted
+
+        def put(self, method, params):
+            """Answer of Shelly.PutHTTPServerCert / Shelly.PutHTTPServerKey."""
+            data = params.get("data")
+            if data is None:
+                self.pem = dict.fromkeys(self.pem, "")
+                return {"restart_required": True}
+            self.pem[method] = (self.pem[method] if params.get("append") else "") + data
+            return {"len": len(self.pem[method]), "restart_required": all(self.pem.values())}
+
+        def certificate(self):
+            """What port 443 shows now: the certificate, or an OSError (down: timeout, else refused)."""
+            if time.monotonic() < self.down_until:
+                raise TimeoutError("timed out")
+            if self.presented is None:
+                raise ConnectionRefusedError("Connection refused")
+            return device_tls.CertificateInfo(self.presented, "CN=Shelly SNSW-001X16EU", time.strftime("%Y-%m-%d"),
+                                              time.strftime("%Y-%m-%d", time.localtime(now + 3650 * 86400)))
+
+    shutter = m.devices[f"{6:032x}"]
+    CERT_IP = shelly_net.origin_ip(shutter["origin"])
+    cert_shelly = CertShelly(fakes[shutter["origin"]], shutter["mac"])
+    for alias in (f"https://{CERT_IP}:443", f"http://{CERT_IP}:80"):   # the origins the device gets on the way
+        fakes[alias] = fakes[shutter["origin"]]
+    plain_rpc, plain_read, plain_mac = shelly._rpc, device_tls.read_certificate, shelly.plain_http_mac
+
+    async def cert_rpc(session, origin, method, params=None, auth=None, **options):
+        """The certificate methods of the Shelly in memory; every other request as before (with
+        the further options of shelly._rpc, e.g. once)."""
+        if method in cert_shelly.pem and shelly_net.origin_ip(origin) == CERT_IP:
+            await answering(origin)
+            return cert_shelly.put(method, params or {})
+        return await plain_rpc(session, origin, method, params, auth, **options)
+
+    async def cert_read(ip, port=443):
+        """Certificate at port 443 of the Shelly in memory; other addresses as before."""
+        if ip == CERT_IP:
+            await asyncio.sleep(0.1)
+            return cert_shelly.certificate()
+        return await plain_read(ip, port)
+
+    async def cert_mac(session, ip, port=80):
+        """GET /shelly over plain HTTP: the Shelly in memory answers while it is up."""
+        if ip == CERT_IP:
+            if time.monotonic() < cert_shelly.down_until:
+                raise TimeoutError
+            return cert_shelly.mac.upper()
+        return await plain_mac(session, ip, port)
+
+    shelly._rpc, device_tls.read_certificate, shelly.plain_http_mac = cert_rpc, cert_read, cert_mac
 if scenario == "public":  # an installation started before (device progress shown)
     ids = list(m.devices)
     m.devices[ids[7]].update(status="installing", ota_progress=55, message="The Shelly is downloading the firmware: 55 %")

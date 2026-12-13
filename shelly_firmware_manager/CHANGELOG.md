@@ -1,5 +1,30 @@
 # Changelog
 
+## 3.15.5
+
+Release candidate. The app can set up, replace and remove an HTTPS certificate on a
+Shelly (Gen2 or later, firmware 2.0 or later) and pins it without a trust dialog.
+
+Changes in rc1
+
+Added
+- Device details: new section "HTTPS certificate" (status, origin, SHA-256) replaces
+  the row "Certificate"; buttons set up, replace or remove a certificate of the app.
+- Set up on a Shelly reached over HTTP: the app creates a self-signed EC P-256
+  certificate for its IP address, sends it with its key (`Shelly.PutHTTPServerCert`,
+  `Shelly.PutHTTPServerKey`) and restarts the Shelly.
+- Replace and remove on a Shelly with a trusted certificate; after removal a factory
+  certificate is reviewed again, otherwise "Back to HTTP" follows.
+- Gen2 or later with firmware 2.0 or later, not battery devices; progress dialog with
+  four steps, result with the fingerprint, new activity log entries.
+
+Security
+- The private key exists only in memory while the action runs and is never stored or
+  logged; at setup it travels once unencrypted over HTTP (confirmed with a tick).
+- A certificate is pinned without the trust dialog only when the Shelly presents exactly
+  the one just created; otherwise nothing is pinned.
+- New package `cryptography` (with `cffi`, `pycparser`) makes the key and certificate.
+
 ## 3.15.4
 
 Released 2026-12-13. **Import backup** also takes a device backup (ZIP file) that a Shelly

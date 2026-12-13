@@ -1,4 +1,6 @@
-"""Manager, layer 6 of 9: checks – which firmware is installed, which one is provided.
+"""Manager, layer 6 of 9: checks – which firmware is installed, which one is provided –
+and the certificates of Shellys reached over HTTPS (review, trust, Back to HTTP, what the
+app may offer for a certificate it makes itself).
 
 Within a check up to CHECK_PARALLEL devices are queried at the same time; offers and
 firmware downloads are shared (single flight), so parallelism never duplicates a
@@ -60,6 +62,7 @@ from manager_core import (
     BLOCK_BACKUP_RUN,
     BLOCK_CHECKING,
     BLOCK_SCHEDULE,
+    BLOCK_STORE_IMPORT,
     BLOCKER_TEXTS,
     CERT_STATE_CHANGED,
     CERT_STATE_HTTPS_OFF,
@@ -67,6 +70,7 @@ from manager_core import (
     CERT_STATE_UNTRUSTED,
     CERT_TRUSTING,
     CERTIFICATE_ERRORS,
+    FIRST_START_BLOCK,
     SHA256_HEX_RE,
     SOURCE_DOWNLOAD,
     SOURCE_IMPORT,
@@ -86,6 +90,7 @@ from manager_core import (
     is_https,
     markdown_text,
     note_other_shelly,
+    other_shelly_found,
     own_shelly_answered,
     refuse_other,
     seen_entry,
@@ -142,6 +147,18 @@ HTTP_NOT_OFF = "HTTPS is not switched off on this Shelly"
 HTTPS_AGAIN = "The Shelly answers over HTTPS again – check it again"
 HTTP_NOT_SAME = "The Shelly did not answer over HTTP as the same device – nothing was changed"
 HTTP_CHECKED_MEANWHILE = "The Shelly was checked meanwhile – nothing was changed, look at its status again"
+# HTTPS certificate the app makes for a Shelly (cert_offer, cert_blocker; the job: manager_installs):
+# refusals of the set-up, replace and remove routes
+CERT_JOB_RUNNING = "Another certificate action is running – wait until it has ended"
+CERT_NOT_SUPPORTED = (
+    "This Shelly cannot take a certificate from the app (Gen2 or later with firmware 2.0 or later, no battery device)"
+)
+CERT_STATE_MOVED = "The certificate state of the Shelly changed meanwhile – open the dialog again"
+CERT_MIN_VERSION = (2, 0, 0)  # first firmware with Shelly.PutHTTPServerCert / Shelly.PutHTTPServerKey
+# What cert_offer offers: set up a certificate (device reached over HTTP), or replace / remove
+# the trusted one (device reached over HTTPS)
+CERT_OFFER_SETUP = "setup"
+CERT_OFFER_MANAGE = "manage"
 CERT_BULK_MAX = 200  # devices of one "Trust all"
 CERT_BULK_PARALLEL = 4  # certificates read at the same time by "Trust all"
 
@@ -259,6 +276,30 @@ def _kept_https(dev: Device, origin: str) -> str:
     if is_https(stored) and shelly_net.origin_ip(str(stored)) == shelly_net.origin_ip(origin):
         return str(stored)
     return origin
+
+
+def certificate_capable(dev: Device) -> bool:
+    """Whether the app may set up, replace or remove the HTTPS certificate of the device
+    (the rule of cert_offer besides the certificate state): an address and Gen2 or later,
+    installed firmware CERT_MIN_VERSION or later (shelly.parse_version of the reported
+    version), no battery device, not removed from Home Assistant, not ignored, no other
+    Shelly found at its address (other_shelly_found) and no address issue."""
+    if not dev.get("origin") or not certificate_firmware(dev.get("gen"), dev.get("version")):
+        return False
+    if dev.get("battery") is True or dev.get("removed") or dev.get("ignored") or dev.get("address_issue"):
+        return False
+    return not other_shelly_found(dev)
+
+
+def certificate_firmware(gen: object, version: object) -> bool:
+    """True if a device of generation gen with the firmware version takes a certificate
+    from the app: Gen2 or later with firmware CERT_MIN_VERSION or later (shelly.parse_version)."""
+    if not isinstance(gen, int) or isinstance(gen, bool) or gen < 2:
+        return False
+    try:
+        return shelly.parse_version(version)[:3] >= CERT_MIN_VERSION
+    except ShellyError:
+        return False
 
 
 def other_shellys(registry: list[dict[str, Any]], macs: Iterable[object] = ()) -> list[dict[str, Any]]:
@@ -1854,7 +1895,10 @@ class Checks(Backups):
             raise ValueError(CERT_UNCONFIRMED)
         replaced = isinstance(dev.get("tls"), dict)
         now = datetime.datetime.now(self.tz)
-        dev["tls"] = {"sha256": sha256, "since": now.date().isoformat(), "at": int(now.timestamp())}
+        trusted: dict[str, Any] = {"sha256": sha256, "since": now.date().isoformat(), "at": int(now.timestamp())}
+        if seen["issuer"]:
+            trusted["issuer"] = seen["issuer"]  # clipped to ISSUER_MAX by seen_entry; no "created": the user trusted it
+        dev["tls"] = trusted
         dev.pop("tls_seen", None)
         self._rebuild_pins()
         self.save()
@@ -1920,6 +1964,38 @@ class Checks(Backups):
         name = dev.get("name")
         log.info("%s: back to HTTP (HTTPS switched off on the Shelly) by %s", name, user)
         self.events.add("device", action="back_to_http", device=name, user=user)
+
+    def cert_offer(self, device_id: str) -> str | None:
+        """What the device details offer for the HTTPS certificate the app makes
+        (public_state "cert_offer"): CERT_OFFER_SETUP for a device reached over HTTP,
+        CERT_OFFER_MANAGE (replace, remove) for one reached over HTTPS with a trusted
+        certificate, each only while certificate_capable; None otherwise (also untrusted,
+        changed and HTTPS switched off: the existing review dialogs decide there)."""
+        dev = self.devices.get(device_id)
+        if dev is None or not certificate_capable(dev):
+            return None
+        if not is_https(dev.get("origin")):
+            return CERT_OFFER_SETUP
+        return CERT_OFFER_MANAGE if cert_state(dev) == CERT_STATE_TRUSTED else None
+
+    def cert_blocker(self, device_id: str) -> str | None:
+        """Why the offered certificate action (cert_offer) cannot start now, as text, else
+        None (also None when nothing is offered): another certificate job runs
+        (CERT_JOB_RUNNING), the first-start question is open, a store or backup import
+        stores its files, or the rule of trusting a certificate (_certificate_blocker with
+        trust: the full check, work on the device – check, installation, restore, reload,
+        restart –, a password action, a trust of its certificate, a backup run, a schedule
+        run)."""
+        if self.cert_offer(device_id) is None:
+            return None
+        job = self.cert_job
+        if job is not None and not job["finished"]:
+            return CERT_JOB_RUNNING
+        if self.first_start_open:
+            return FIRST_START_BLOCK
+        if self._import_storing:
+            return BLOCKER_TEXTS[BLOCK_STORE_IMPORT]
+        return self._certificate_blocker(device_id, trust=True)
 
     async def trust_certificates(self, entries: object, user: str = "unknown") -> list[dict[str, Any]]:
         """"Trust all": trust the certificates of several devices whose certificate is

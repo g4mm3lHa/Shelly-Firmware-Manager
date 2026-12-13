@@ -872,3 +872,85 @@ async def test_trust_all_certificates(client, mgr, net):
     mgr.reloading.discard(e)
     await wait_idle(mgr)
     assert mgr.devices[B]["status"] == "up-to-date"
+
+
+# ---------------------------------------------------------------- HTTPS certificate made by the app
+
+
+async def cert_ready(mgr, net):
+    """Kitchen (A) on firmware 2.0.0 reached over HTTP: "Set up HTTPS certificate" is offered."""
+    net.devices[A] = ("Kitchen", "192.168.1.10", "2.0.0", "2.0.0")
+    await mgr.scan()
+    assert mgr.cert_offer(A) == manager_checks.CERT_OFFER_SETUP
+
+
+async def wait_cert_job(mgr):
+    """Wait until the certificate job finished."""
+    for _ in range(300):
+        if mgr.cert_job is not None and mgr.cert_job["finished"]:
+            return mgr.cert_job
+        await asyncio.sleep(0.01)
+    raise AssertionError("certificate job did not finish")
+
+
+async def test_certificate_setup_route_runs_the_job(client, mgr, net, shelly_certs):
+    """POST create with confirm, acknowledged and replace false: {"started": true}, the job runs
+    in the background; the state shows cert_offer, cert_blocker, cert.origin and cert_job (no
+    user); close drops the finished job ({"closed": true})."""
+    await cert_ready(mgr, net)
+    view = next(d for d in (await (await client.get("/api/state")).json())["devices"] if d["id"] == A)
+    assert view["cert_offer"] == "setup" and view["cert_blocker"] is None and view["cert"] is None
+    r = await client.post(f"/api/devices/{A}/certificate/create", json={"confirm": True, "acknowledged": True,
+                                                                       "replace": False}, headers=hdr(client))
+    assert r.status == 200 and await r.json() == {"started": True} and r.headers["Cache-Control"] == "no-store"
+    await wait_cert_job(mgr)
+    state = await (await client.get("/api/state")).json()
+    job = state["cert_job"]
+    assert job["ok"] is True and job["kind"] == "setup" and job["device"] == "Kitchen" and "user" not in job
+    view = next(d for d in state["devices"] if d["id"] == A)
+    assert view["cert"]["origin"] == "app" and view["cert"]["state"] == "trusted" and view["cert_offer"] == "manage"
+    assert mgr.events.entries[-1]["action"] == "certificate_created"
+    r = await client.post("/api/devices/certificate/close", json={}, headers=hdr(client))
+    assert r.status == 200 and await r.json() == {"closed": True}
+    assert (await (await client.get("/api/state")).json())["cert_job"] is None
+
+
+async def test_certificate_routes_refuse_what_does_not_fit(client, mgr, net, shelly_certs):
+    """409 with the text: replace on an http device and remove on it (CERT_STATE_MOVED), a device
+    that cannot take one (CERT_NOT_SUPPORTED), another job running (CERT_JOB_RUNNING), a busy
+    device (its blocker); close while the job runs leaves it."""
+    await cert_ready(mgr, net)
+    full = {"confirm": True, "acknowledged": True}
+    for url, body in ((f"/api/devices/{A}/certificate/create", {**full, "replace": True}),
+                      (f"/api/devices/{A}/certificate/remove", full)):
+        r = await client.post(url, json=body, headers=hdr(client))
+        assert r.status == 409 and await r.text() == manager_checks.CERT_STATE_MOVED
+    r = await client.post(f"/api/devices/{B}/certificate/create", json={**full, "replace": False}, headers=hdr(client))
+    assert r.status == 409 and await r.text() == manager_checks.CERT_NOT_SUPPORTED  # firmware 1.5.0
+    mgr.password_actions[A] = 1
+    r = await client.post(f"/api/devices/{A}/certificate/create", json={**full, "replace": False}, headers=hdr(client))
+    assert r.status == 409 and await r.text() == manager_checks.CERT_PASSWORD_RUNNING
+    del mgr.password_actions[A]
+    mgr.reserve_certificate(A, manager_installs.CERT_SETUP, "u")  # running (not started here)
+    r = await client.post(f"/api/devices/{A}/certificate/create", json={**full, "replace": False}, headers=hdr(client))
+    assert r.status == 409 and await r.text() == manager_checks.CERT_JOB_RUNNING
+    assert (await client.post("/api/devices/certificate/close", json={}, headers=hdr(client))).status == 200
+    assert mgr.cert_job is not None and not mgr.cert_job["finished"]
+    await mgr.run_certificate_job()
+
+
+async def test_certificate_remove_route(client, mgr, net, shelly_certs):
+    """POST remove on a trusted https device: started; afterwards the device shows the factory
+    certificate for review (after "factory")."""
+    net.https[B] = bytes(range(32))
+    net.devices[B] = ("Hall", "192.168.1.11", "2.0.0", "2.0.0")
+    await mgr.scan()
+    await mgr.trust_certificate(B, bytes(range(32)).hex(), user="u")
+    await mgr.check_device(B)
+    r = await client.post(f"/api/devices/{B}/certificate/remove", json={"confirm": True, "acknowledged": True},
+                          headers=hdr(client))
+    assert r.status == 200 and await r.json() == {"started": True}
+    job = await wait_cert_job(mgr)
+    assert job["ok"] is True and job["after"] == "factory"
+    view = next(d for d in (await (await client.get("/api/state")).json())["devices"] if d["id"] == B)
+    assert view["cert"]["state"] == "untrusted" and view["cert_offer"] is None

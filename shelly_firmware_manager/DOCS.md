@@ -1291,6 +1291,14 @@ Gen2+ firmware is downloaded over HTTPS only.
 | HTTPS is not switched off on this Shelly (Back to HTTP) | The Shelly is no longer in the state **HTTPS switched off**, e.g. a check found it answering over HTTPS again. Reload the page |
 | The Shelly answers over HTTPS again – check it again (Back to HTTP) | When you confirmed, the Shelly accepted the encrypted connection again. Nothing was changed. Run **Check for updates** in its row menu ⋮ |
 | The Shelly did not answer over HTTP as the same device – nothing was changed (Back to HTTP) | When you confirmed, no Shelly with the same MAC address answered over plain HTTP at its address (or port 443 did not answer at all). Check that the device is on and has not changed its address, then try again |
+| Another certificate action is running – wait until it has ended | Only one certificate action runs at a time in the app. |
+| This Shelly cannot take a certificate from the app (Gen2 or later with firmware 2.0 or later, no battery device) | The buttons of the section **HTTPS certificate** need Gen2 or later with firmware 2.0 or later; update the Shelly first. |
+| The certificate state of the Shelly changed meanwhile – open the dialog again | A check or another browser changed the state (e.g. the certificate was trusted or removed). Open the dialog again. |
+| The Shelly did not accept the certificate and key (…) – nothing was pinned | The Shelly refused the upload (the device text is in the brackets), was not restarted and keeps its old setup. Check the password and try again. |
+| The Shelly did not answer over HTTPS after its restart – nothing was pinned; check it again later | The Shelly did not come back within the time limit. Check it again later; a Shelly that answers over HTTPS then asks for the normal certificate review. |
+| The Shelly presents a different certificate than the one just created – nothing was pinned | After the restart another certificate than the created one answered; the app pins nothing. Check the Shelly and try again. |
+| The Shelly did not accept the removal of the certificate (…) | The Shelly refused to remove it; nothing changed. |
+| The Shelly did not answer after its restart – check it again later | After the removal the Shelly answered neither over HTTPS nor over HTTP in time. Check it again later. |
 | The Shelly is reached over HTTP – it has no certificate to review | The app reaches this Shelly over plain HTTP now, e.g. after its address changed in Home Assistant. There is no certificate to trust; reload the page |
 | Unknown device (Trust n certificates, Device passwords) | The Shelly left the list while the dialog was open, e.g. it was removed from the list or merged with another entry of the same Shelly. Reload the page and open the dialog again |
 | The Shelly answered with a redirect (HTTP …) – redirects are not followed | Something at the device address sends the request elsewhere, e.g. another web server or a proxy. The app never follows a redirect: check the address of the device in the Shelly integration |
@@ -1527,6 +1535,8 @@ in the firmware store and **Allow downgrades** is switched on (see
   that only accept HTTPS (see [Certificate pinning](#certificate-pinning)).
 - HTTPS is used on port 443 only, like the Home Assistant Shelly integration does. An
   HTTPS address with another port in the Shelly integration counts as no usable address.
+- The app sets up, replaces and removes the certificate of Gen2 or later with firmware 2.0 or
+  later only, not of battery devices; the key travels once unencrypted at setup.
 - A Shelly reached over HTTPS still downloads its firmware from the app's download
   server, which serves plain HTTP only, like every other Shelly. This was tested on a
   real device with Enhanced Security switched on.
@@ -1608,10 +1618,49 @@ accepts only that exact certificate for that device (pinned by its SHA-256 finge
   certificate again, the state ends by itself; if it redirects to HTTPS again later, it
   is treated like a new HTTPS device.
 
-The device details show the row **Certificate** (trusted since a date, not trusted yet,
-changed or HTTPS switched off) for every Shelly reached over HTTPS. Each trusted certificate is recorded
+The device details show the section **HTTPS certificate** with **Status** (none for a
+Shelly reached over HTTP; for HTTPS trusted since a date, not trusted yet, changed or HTTPS
+switched off), **Origin** and the pinned **SHA-256** fingerprint. **Origin** says
+**Created by this app**, **Factory certificate (Shelly)** or names the issuer; it is
+missing for a certificate you trusted with an older version. Each trusted certificate is recorded
 in the activity log with a shortened fingerprint. Certificate checks cannot be switched
 off.
+
+#### Set up, replace or remove a certificate
+
+A Shelly with a factory certificate or none can get a certificate made by this app. It
+works for Gen2 or later with firmware 2.0 or later, not for battery devices. The buttons
+below the section **HTTPS certificate** are:
+
+- **Set up HTTPS certificate** (Shelly reached over HTTP): the app creates a self-signed
+  certificate (EC P-256, valid for 10 years, issued for the IP address of the Shelly),
+  sends it with its key to the Shelly (`Shelly.PutHTTPServerCert` and
+  `Shelly.PutHTTPServerKey`), restarts it and reads the certificate over HTTPS. Only if it is
+  exactly the one just created, the app pins it – without the trust dialog, as your
+  tick in the set-up dialog is the confirmation. Otherwise nothing is pinned.
+- **Replace certificate** and **Remove certificate** (Shelly with a trusted certificate):
+  replace sends a new certificate over the pinned HTTPS connection. Remove deletes
+  certificate and key from the Shelly and restarts it. A Shelly with a factory
+  certificate falls back to it and the app asks you to trust it (**Review certificate**);
+  any other Shelly switches HTTPS off (**Back to HTTP**).
+
+Please note:
+
+- At setup the private key travels **once unencrypted** over HTTP, because the Shelly
+  speaks nothing else until then. Anyone who can read along in your network at that moment
+  can copy it. Set up a certificate only in a network you trust. Replace sends the key over
+  the pinned, encrypted connection.
+- The key exists only in the memory of the app while the action runs. It is never
+  stored, logged, exported or shown.
+- Replacing or removing a factory certificate makes browsers, apps and other Shellys that
+  trust it stop doing so. **Remove certificate** brings it back.
+- The Shelly restarts and is not reachable for about a minute. You can close the progress
+  dialog; a message reports the end. Nothing is checked, installed or backed up on that
+  Shelly meanwhile, and only one certificate action runs at a time.
+- Home Assistant may keep using plain HTTP: port 80 keeps answering unless Enhanced
+  Security is on, which redirects it to HTTPS. Then check the device again in the app.
+- The way back: **Remove certificate**, or the web UI of the Shelly (**Settings**, TLS
+  configuration). The app then asks you to review the certificate or to go back to HTTP.
 
 ## Privacy and network connections
 
@@ -1725,7 +1774,9 @@ the app. The app does not connect there and nothing about your system is sent.
   password – not at a new address, and after HTTPS was switched off only once you chose
   **Back to HTTP**.
   Certificates are read only from devices at private addresses, like every device
-  request, and their fingerprints are kept in the state file.
+  request, and their fingerprints are kept in the state file. A certificate the app
+  makes goes to the Shelly only after your confirmation; its private key stays in memory
+  for that action, is never stored or logged and is sent over plain HTTP once at setup.
 - A known device is compared with the Shelly that answers at its address before any
   password is sent: another MAC address (of Home Assistant's device registry, else the
   one stored) or another generation ends the check, the reload, the password dialog,
@@ -1839,10 +1890,13 @@ the following open-source components:
 | [aiohappyeyeballs](https://github.com/aio-libs/aiohappyeyeballs) | PSF-2.0 |
 | [aiosignal](https://github.com/aio-libs/aiosignal) | Apache-2.0 |
 | [attrs](https://github.com/python-attrs/attrs) | MIT |
+| [cffi](https://github.com/python-cffi/cffi) | MIT-0 |
+| [cryptography](https://github.com/pyca/cryptography) (with a statically linked OpenSSL, Apache-2.0) | Apache-2.0 OR BSD-3-Clause |
 | [frozenlist](https://github.com/aio-libs/frozenlist) | Apache-2.0 |
 | [idna](https://github.com/kjd/idna) | BSD-3-Clause |
 | [multidict](https://github.com/aio-libs/multidict) | Apache-2.0 |
 | [propcache](https://github.com/aio-libs/propcache) | Apache-2.0 |
+| [pycparser](https://github.com/eliben/pycparser) | BSD-3-Clause |
 | [typing-extensions](https://github.com/python/typing_extensions) | PSF-2.0 |
 | [yarl](https://github.com/aio-libs/yarl) | Apache-2.0 |
 | [Material Design Icons](https://pictogrammers.com/library/mdi/) (inlined icons) | Apache-2.0 |

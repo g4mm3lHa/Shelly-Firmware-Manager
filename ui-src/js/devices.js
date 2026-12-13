@@ -13,7 +13,7 @@ import {load, render} from "./main.js";
 import {openDeviceBackups, reasonLabel} from "./backups.js";
 import {defaultConfigLine, defaultConfigPill, manageable, openDefaultConfig} from "./default-config.js";
 import {afterUpdateNote, gettingStartedCard, openComparison, openReport, unreachableBlock} from "./diagnosis.js";
-import {certLabel, certPill, certificateLine, certificateState, httpsOff, httpsOffLine, needsReview} from "./certificates.js";
+import {certLabel, certPill, certificateLine, certificateSection, httpsOff, httpsOffLine, needsReview} from "./certificates.js";
 import {SECURITY_ITEMS, anyArea, areaFilterNode, areaMatch, saveCsv, securityStrip, syncAreaFilter} from "./overview.js";
 
 // ---------------------------------------------------------------- Devices
@@ -268,7 +268,7 @@ function healthSection(d) {
 /** "Device details" popup: message left, status right on one line (a device that did not
  *  answer: "Not reachable", the causes and "Try again" below), then the sections Device health
  *  (not for a device not reachable at the last check), Firmware,
- *  Device (model, generation, firmware ID, NTP), History and Backups; "Details for a bug
+ *  Device (model, generation, firmware ID, NTP), HTTPS certificate, History and Backups; "Details for a bug
  *  ticket" bottom left. */
 function showStatus(d) {
   const key = shownStatus(d), bad = ["error", "unconfirmed"].includes(d.status), unreachable = !!d.unreachable && !asleep(d);
@@ -286,8 +286,9 @@ function showStatus(d) {
       [t("Build date"), held(d) ? d.hold.built : d.offer_version ? d.offer_date : null],
       [t("Previous version"), d.way_back ? (d.way_back.stored ? t("{version} is stored", {version: d.way_back.version}) : t("{version} is not stored", {version: d.way_back.version})) : null],
       [t("Source"), provided ? OFFER_SOURCES[d.offer_source] : null]])),
-    section(t("Device"), valueList([[t("Model"), modelGen(d)], [t("Firmware ID"), d.type], ["NTP", d.ntp], [t("Certificate"), certificateState(d)],
+    section(t("Device"), valueList([[t("Model"), modelGen(d)], [t("Firmware ID"), d.type], ["NTP", d.ntp],
       [t("Default configuration"), defaultConfigLine(d)]])),
+    certificateSection(d),
     section(t("History"), valueList([[t("Last check"), fmt(d.last_check)], [t("Last success"), fmt(d.last_success)],
       [t("Last update"), fmt(d.last_update)]])),
     backupsSection(d)].filter(Boolean),
@@ -528,7 +529,7 @@ function detailsCell(d) {
   const fill = () => {
     const controls = box("div", "detail-actions", actionStrip(d, true));
     const list = valueList([...(anyArea(ui.state.devices) ? [[t("Area"), d.area || "–"]] : []), [t("Model"), modelGen(d)], [t("Firmware ID"), d.type],
-      ...(ui.state.host_names ? [[t("Host name"), d.host_name]] : []), ["NTP", d.ntp], [t("Certificate"), certificateState(d)],
+      ...(ui.state.host_names ? [[t("Host name"), d.host_name]] : []), ["NTP", d.ntp],
       [t("Last check"), fmt(d.last_check)], [t("Last success"), fmt(d.last_success)],
       [t("Last update"), fmt(d.last_update)]], "tile-kv");
     det.replaceChildren(det.firstChild, box("div", "detail-body", controls, list));

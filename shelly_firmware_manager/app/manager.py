@@ -158,8 +158,13 @@ class Manager(Schedules):
                     "password_set": self.credentials.has_device_password(key),  # flag only
                     "ip": shelly_net.origin_ip(origin) if origin else None,
                     "web_url": web_url(dev),
-                    # Certificate of a device reached over HTTPS: state, pin and the one presented last
+                    # Certificate of a device reached over HTTPS: state, pin (with its origin and issuer)
+                    # and the one presented last
                     "cert": cert_view(dev),
+                    # HTTPS certificate made by this app: what the device details offer ("setup",
+                    # "manage" or None) and why it cannot start now (None: possible)
+                    "cert_offer": self.cert_offer(key),
+                    "cert_blocker": self.cert_blocker(key),
                     # Last complete download of this device's file during its installation (seconds)
                     # while it was made with the current download base URL, else None
                     "served_ok": self.current_download(dev.get("served_ok")),
@@ -207,6 +212,8 @@ class Manager(Schedules):
             "default_config_manage": self.default_config_managed,
             "default_config_passwords_store": self.default_config_passwords_kept,
             "default_config_job": self.default_config_job_view(),
+            # The running or last certificate job (set up, replace, remove) until its dialog closes it
+            "cert_job": self.cert_job_view(),
             "restore": self.restore_view(),
             "schedule": {
                 "days": self.check_days,
