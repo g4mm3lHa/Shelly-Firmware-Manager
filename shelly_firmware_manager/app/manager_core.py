@@ -131,6 +131,15 @@ CERTIFICATE_ERRORS = (CertificateUntrustedError, CertificateChangedError)
 SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")  # a stored certificate fingerprint (lower-case hex)
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")  # a stored date (YYYY-MM-DD)
 ISSUER_MAX = 200  # characters of a stored certificate issuer
+PIN_FIELDS = frozenset({"sha256", "since", "at", "issuer", "created"})  # fields a stored pin may have (valid_pin)
+# Origin of a pinned certificate (pin_origin, public_state cert.origin): made by this app, a
+# factory certificate of the Shelly, a certificate of another issuer
+PIN_ORIGIN_APP = "app"
+PIN_ORIGIN_FACTORY = "factory"
+PIN_ORIGIN_OTHER = "other"
+# Issuer of a factory certificate: names Allterco anywhere, or Shelly in its organization (O=); a
+# certificate this app makes carries only CN "Shelly <model>" (device_cert), so it never matches
+FACTORY_ISSUER_RE = re.compile(r"allterco|\bO=[^,]*shelly", re.IGNORECASE)
 
 
 def is_https(origin: object) -> bool:
@@ -147,19 +156,41 @@ def https_origin(origin: str) -> str:
 
 def valid_pin(value: object) -> TypeGuard[dict[str, Any]]:
     """Shape of a stored certificate pin (device field tls): {"sha256": 64 hex, "since": date}
-    and optionally "at" (time it was trusted, seconds; a pin stored without it ranks as 0)."""
+    and optionally "at" (time it was trusted, seconds; a pin stored without it ranks as 0),
+    "issuer" (issuer of the pinned certificate as read then, text of at most ISSUER_MAX
+    characters or None) and "created" (True only: the app made the certificate itself, see
+    device_cert). A pin without them stays valid."""
+    if not isinstance(value, dict) or not {"sha256", "since"} <= set(value) <= PIN_FIELDS:
+        return False
+    at, issuer = value.get("at", 0), value.get("issuer")
     return (
-        isinstance(value, dict)
-        and set(value) in ({"sha256", "since"}, {"sha256", "since", "at"})
-        and isinstance(value["sha256"], str)
+        isinstance(value["sha256"], str)
         and SHA256_HEX_RE.fullmatch(value["sha256"]) is not None
         and isinstance(value["since"], str)
         and DATE_RE.fullmatch(value["since"]) is not None
-        and (
-            "at" not in value
-            or (isinstance(value["at"], int) and not isinstance(value["at"], bool) and value["at"] >= 0)
-        )
+        and isinstance(at, int)
+        and not isinstance(at, bool)
+        and at >= 0
+        and (issuer is None or (isinstance(issuer, str) and len(issuer) <= ISSUER_MAX))
+        and value.get("created", True) is True
     )
+
+
+def pin_origin(pin: dict[str, Any] | None) -> str | None:
+    """Where a pinned certificate comes from (PIN_ORIGIN_*): made by this app (the pin's
+    "created"), a factory certificate (FACTORY_ISSUER_RE: its stored issuer names Allterco,
+    or Shelly as its organization, any case), another issuer, or None when the pin has no
+    stored issuer or there is no pin. A certificate of this app trusted through the trust
+    dialog (no "created": e.g. after a timeout of its job, or after a restore) has the issuer
+    "CN=Shelly <model>" without an organization: "other", never "factory"."""
+    if pin is None:
+        return None
+    if pin.get("created") is True:
+        return PIN_ORIGIN_APP
+    issuer = pin.get("issuer")
+    if not isinstance(issuer, str):
+        return None
+    return PIN_ORIGIN_FACTORY if FACTORY_ISSUER_RE.search(issuer) else PIN_ORIGIN_OTHER
 
 
 def valid_https_off(value: object) -> TypeGuard[dict[str, Any]]:
@@ -360,7 +391,8 @@ def short_fingerprint(sha256_hex: str) -> str:
 
 def cert_view(dev: Device, seen: dict[str, Any] | None = None) -> dict[str, Any] | None:
     """Certificate of a device for the UI (public_state "cert"): None for an http origin,
-    else {"state", "sha256" (pinned, "AB:CD:…") or None, "since" or None, "seen"
+    else {"state", "sha256" (pinned, "AB:CD:…") or None, "since" or None, "origin" of the
+    pin (pin_origin: "app", "factory", "other" or None), "issuer" of the pin or None, "seen"
     {"sha256", "issuer", "not_before", "not_after"} or None}. seen: a certificate read now,
     shown instead of the stored one of the last failed attempt."""
     state = cert_state(dev)
@@ -373,6 +405,8 @@ def cert_view(dev: Device, seen: dict[str, Any] | None = None) -> dict[str, Any]
         "state": state,
         "sha256": fingerprint(pin["sha256"]) if pin else None,
         "since": pin["since"] if pin else None,
+        "origin": pin_origin(pin),
+        "issuer": pin.get("issuer") if pin else None,
         "seen": None if seen is None else {
             "sha256": fingerprint(seen["sha256"]),
             "issuer": seen["issuer"],
@@ -998,6 +1032,10 @@ class ManagerCore:
         self._default_password: str | None = None
         self._default_typed = False  # the password of the running one was typed (stored after success)
         self._default_removing: set[str] = set()  # devices whose default configuration is being removed
+        # Setting up, replacing or removing the HTTPS certificate of a Shelly (one job app-wide)
+        # for its dialog: device, kind, step, result (memory only; the private key of a new
+        # certificate lives only inside the running job, see Installs.run_certificate_job)
+        self.cert_job: dict[str, Any] | None = None
         # Devices held by the check after a failed default configuration (reserved, waiting or
         # running): a scheduled check waits for them (Checks.scan) instead of being cancelled
         self._rechecks: set[str] = set()
@@ -1904,11 +1942,16 @@ class ManagerCore:
 
     async def restart_end(self, device_id: str) -> None:
         """Wait until a restart of the device from the app has ended (restarting, ended by
-        Installs.watch_restart, here at most RESTART_END_S): a check reaches the device only then."""
+        Installs.watch_restart, here at most RESTART_END_S): a check reaches the device only then.
+        The hold of a running certificate job (cert_job) is waited for without that cap: the job
+        always ends it and its own time limits bound it, and it may last longer than
+        RESTART_END_S (identity, upload, restart, the wait for the certificate)."""
         ended = self.restarting.get(device_id)
         if ended is not None:
+            job = self.cert_job
+            limit = None if job is not None and job["id"] == device_id and not job["finished"] else RESTART_END_S
             with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(ended.wait(), RESTART_END_S)
+                await asyncio.wait_for(ended.wait(), limit)
 
     def edit_blocker(self, device_id: str) -> str | None:
         """Why the settings of the device cannot be read or changed now (BLOCK_* code;

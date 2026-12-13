@@ -1,6 +1,7 @@
 """Firmware store suite, devices area: device list, action popups and icons, name tips, battery, layout
 (demo "features" on 8805)."""
 
+import json
 import re
 
 from playwright.sync_api import Error as PlaywrightError
@@ -12,6 +13,7 @@ from features.base import (
     dialog,
     filter_entries,
     menu_items,
+    open_page,
     pick_filter,
     refresh_state,
     tip_text,
@@ -878,7 +880,7 @@ def _layout(c):
       right: r(p).left >= r(m).right, title: document.getElementById('dlg-title').textContent,
       sections: [...document.querySelectorAll('#dlg .dsec h3')].map(h => h.textContent)}; }""")
     check(f"{case}: status dialog – message left, status right, sections", pos["right"] and pos["title"] == "Fridge"
-          and pos["sections"] == ["Device health", "Firmware", "Device", "History", "Backups"], str(pos))
+          and pos["sections"] == ["Device health", "Firmware", "Device", "HTTPS certificate", "History", "Backups"], str(pos))
     page.screenshot(path=out / f"{case}-status-failed.png")
     f.locator("#dlg-x").click()
     tip_after_tap = None
@@ -1254,8 +1256,8 @@ def _certificates(c):
     f.locator("#dlg .dstatus").wait_for()
     d = dialog(f)
     head = f.locator("#dlg .dstatus .pill")
-    check(f"{case}: device details – certificate pill and row", "p-cert-untrusted" in (head.get_attribute("class") or "")
-          and "Certificate\nNot trusted yet" in d["body"] and "Install update" not in str(d["buttons"]), d["body"][:400])
+    check(f"{case}: device details – certificate pill and section", "p-cert-untrusted" in (head.get_attribute("class") or "")
+          and "HTTPS CERTIFICATE\nStatus\nNot trusted yet" in d["body"] and "Install update" not in str(d["buttons"]), d["body"][:400])
     f.locator("#dlg-btns button", has_text="Close").click()
     # Not reachable (state faked): four common causes, the port of the origin (Hall: https with a trusted certificate)
     def state(route):
@@ -1282,12 +1284,393 @@ def _certificates(c):
             f.locator("#dlg-btns button", has_text="Close").click()
     causes, note, body = notes["Hall"]
     check(f"{case}: not reachable – four causes, the gateway ping last", len(causes) == 4 and causes[-1] == GATEWAY_CAUSE, str(causes))
-    check(f"{case}: not reachable – port 443 for HTTPS, row Certificate", note.startswith("Checks the address, port 443 and the answer time")
-          and "Certificate\nTrusted since 2026-11-30" in body, f"{note} {body[:300]}")
-    check(f"{case}: not reachable – port 80 for HTTP, no row Certificate", notes["Kitchen light"][1].startswith("Checks the address, port 80 ")
-          and "Certificate\n" not in notes["Kitchen light"][2], notes["Kitchen light"][1])
+    check(f"{case}: not reachable – port 443 for HTTPS, certificate trusted", note.startswith("Checks the address, port 443 and the answer time")
+          and "HTTPS CERTIFICATE\nStatus\nTrusted since 2026-11-30" in body, f"{note} {body[:300]}")
+    check(f"{case}: not reachable – port 80 for HTTP, no certificate", notes["Kitchen light"][1].startswith("Checks the address, port 80 ")
+          and "HTTPS CERTIFICATE\nStatus\nNone – the Shelly is reached over HTTP" in notes["Kitchen light"][2], notes["Kitchen light"][1])
     page.unroute("**/api/state")
     refresh_state(page, f)
+
+
+# Section "HTTPS certificate" of the device details: headings of the dialog, its rows and buttons
+CERT_SECTION_JS = """() => { const s = [...document.querySelectorAll('#dlg .dsec')].find(x => x.querySelector('h3')?.textContent === 'HTTPS certificate');
+  const heads = [...document.querySelectorAll('#dlg .dsec>h3')].map(h => h.textContent);
+  if (!s) return {heads, section: null};
+  return {heads, rows: s.querySelector('dl').innerText, mono: !!s.querySelector('dd.mono.sha'),
+    buttons: [...s.querySelectorAll('.cert-btns button')].map(b => [b.textContent, b.disabled, b.dataset.tip || ''])}; }"""
+# Title icon of the open dialog (class ti-<name>)
+TITLE_ICON_JS = "() => [...(document.querySelector('#dlg-title svg')?.classList || [])].find(c => c.startsWith('ti-')) || null"
+# Lines of the progress dialog: [state class, title]
+STEPS_JS = "() => [...document.querySelectorAll('#dlg .prechk>li')].map(li => [li.className, li.querySelector('strong').textContent])"
+
+
+def _cert_details(f, name):
+    """Open the device details of name; returns the section "HTTPS certificate" (CERT_SECTION_JS). A list
+    drawn anew meanwhile (a new state after a job) is waited for once."""
+    try:
+        menu_items(f, name)
+    except PlaywrightError:
+        getattr(f, "page", f).wait_for_timeout(500)
+        menu_items(f, name)
+    f.locator("#rowmenu button", has_text="Device details").click()
+    f.locator("#dlg .dstatus").wait_for()
+    return f.evaluate(CERT_SECTION_JS)
+
+
+def _cert_open(f, name, button, title):
+    """Open the device details of name and click a button of its section; returns the dialog once it shows title."""
+    _cert_details(f, name)
+    f.locator("#dlg .cert-btns button", has_text=button).click()
+    wait_until(lambda: dialog(f)["title"] == title)
+    return dialog(f)
+
+
+def _cert_job(c, name, button, title, tick, go):
+    """Start a certificate job of name through both steps (button of the section, Continue, tick,
+    the red button); returns once the progress dialog shows its steps."""
+    f = c.f
+    _cert_open(f, name, button, title)
+    f.locator("#dlg-btns button", has_text="Continue").click()
+    wait_until(lambda: tick in dialog(f)["body"])
+    f.locator("#dlg-body input[type=checkbox]").check()
+    f.locator("#dlg-btns button", has_text=go).click()
+    wait_until(lambda: len(f.evaluate(STEPS_JS)) >= 2 and [b[0] for b in dialog(f)["buttons"]] == ["Close"])
+
+
+def _cert_result(f, timeout=25):
+    """Wait until the progress dialog shows its result (no check list any more); returns the dialog."""
+    wait_until(lambda: not f.evaluate(STEPS_JS) and dialog(f)["title"], timeout=timeout)
+    return dialog(f)
+
+
+# Server text of a blocker of the certificate actions (manager_checks.CERT_JOB_RUNNING) and its German translation
+CERT_JOB_RUNNING = "Another certificate action is running – wait until it has ended"
+CERT_JOB_RUNNING_DE = "Eine andere Zertifikatsaktion läuft – warte, bis sie beendet ist"
+# Server texts of a failed certificate job (manager_installs)
+CERT_MISMATCH = "The Shelly presents a different certificate than the one just created – nothing was pinned"
+CERT_TIMEOUT = "The Shelly did not answer over HTTPS after its restart – nothing was pinned; check it again later"
+# Browser storage key of the language choice (i18n.js)
+LANGUAGE_KEY = "shelly-firmware-manager:language"
+# Browser storage key of the certificate job a tab started (certificates.js JOB_KEY, sessionStorage)
+CERT_JOB_KEY = "shelly-firmware-manager:cert-job"
+# Toast shown now (null while hidden)
+TOAST_JS = "() => { const t = document.getElementById('toast'); return !t.hidden && t.textContent || null; }"
+
+
+def _cert_blocked(route):
+    """State with the server's blocker text in cert_blocker of Office desk."""
+    headers = {k: v for k, v in route.request.headers.items() if k.lower() != "if-none-match"}
+    s = route.fetch(headers=headers).json()
+    for dev in s["devices"]:
+        if dev["name"] == "Office desk":
+            dev["cert_blocker"] = CERT_JOB_RUNNING
+    try:
+        route.fulfill(json=s)
+    except PlaywrightError:   # unrouted (or the poll dropped) while it was fetched
+        pass
+
+
+def _cert_blocked_german(c):
+    """The blocker tooltip of the certificate buttons in German (own page with the stored language choice)."""
+    script = f"localStorage.setItem({json.dumps(LANGUAGE_KEY)}, {json.dumps(json.dumps('de'))})"
+    ctx, page, f, _errors = open_page(c.page.context.browser, FEATURES, c.width, "light", False, ignore=("/health",), init=script)
+    page.route("**/api/state", _cert_blocked)
+    refresh_state(page, f)
+    button = f.locator('button[aria-label="Aktionen für Office desk"]').first
+    button.scroll_into_view_if_needed()
+    page.wait_for_timeout(300)
+    button.click()
+    f.locator("#rowmenu button", has_text="Gerätedetails").click()
+    f.locator("#dlg .cert-btns button").first.wait_for()
+    tips = [b.get_attribute("data-tip") for b in f.locator("#dlg .cert-btns button").all()]
+    check(f"{c.case}: certificate blocker translated (German)", tips and all(t == f"Nicht verfügbar – {CERT_JOB_RUNNING_DE}" for t in tips), str(tips))
+    ctx.close()
+
+
+def _cert_faked(c):
+    """Certificate jobs on a faked server (every viewport; the demo's devices are not changed): the
+    start routes answer {"started": true}, the state carries the faked cert_job, the close route
+    is counted. A setup closed before the state named the job still ends with the error toast
+    and the close; a replacement survives a reload of the page (the progress opens again by
+    itself) and fails with the device named first and the hint of a replacement; a setup that
+    timed out shows its hint; a removal shows two steps and, with a factory certificate
+    afterwards, the blue "Review certificate" that opens "Trust this certificate?"."""
+    case, f, page, out = c.case, c.f, c.page, c.out
+    fake = {"job": None}
+    closed = []
+
+    def state(route):
+        headers = {k: v for k, v in route.request.headers.items() if k.lower() != "if-none-match"}
+        s = route.fetch(headers=headers).json()
+        s["cert_job"] = dict(fake["job"]) if fake["job"] else None
+        try:
+            route.fulfill(json=s)
+        except PlaywrightError:   # unrouted (or the poll dropped) while it was fetched
+            pass
+
+    def close(route):
+        closed.append(route.request.url)
+        fake["job"] = fake["job"] if fake["job"] and not fake["job"]["finished"] else None
+        route.fulfill(json={"closed": True})
+
+    ids = f.evaluate("async () => Object.fromEntries((await (await fetch('api/state')).json()).devices.map(d => [d.name, d.id]))")
+    page.route("**/api/state", state)
+    page.route("**/certificate/create", lambda r: r.fulfill(json={"started": True}))
+    page.route("**/certificate/remove", lambda r: r.fulfill(json={"started": True}))
+    page.route("**/certificate/close", close)
+    page.route("**/certificate/probe", lambda r: r.fulfill(json={"state": "untrusted", "seen": {
+        "sha256": ":".join(["AB"] * 32), "issuer": "CN=Shelly Device CA, O=Allterco Robotics", "not_before": "2026-01-01", "not_after": "2036-01-01"}}))
+
+    def job(name, kind, **fields):
+        return {"id": ids[name], "device": name, "kind": kind, "step": "send", "finished": False, "ok": False, "error": None, "sha256": None,
+                "not_before": None, "not_after": None, "after": None, **fields}
+
+    try:
+        # Setup closed before the state named the job: the toast still comes at its end, then the job is closed
+        _cert_job(c, "Bedroom shutter", "Set up HTTPS certificate", "Set up HTTPS certificate?", "I understand that the key", "Set up certificate")
+        f.locator("#dlg-btns button", has_text="Close").click()
+        stored = wait_until(lambda: f.evaluate(f"() => JSON.parse(sessionStorage.getItem({json.dumps(CERT_JOB_KEY)}))"), timeout=5)
+        check(f"{case}: job closed before the state named it – remembered by the device ID", stored == {"id": ids["Bedroom shutter"], "toast": True},
+              str(stored))
+        fake["job"] = job("Bedroom shutter", "setup", step="restart")
+        refresh_state(page, f)
+        fake["job"] = job("Bedroom shutter", "setup", step="restart", finished=True, error=CERT_TIMEOUT)
+        refresh_state(page, f)
+        toast = wait_until(lambda: f.evaluate(TOAST_JS), timeout=5)
+        check(f"{case}: closed early – error toast at the end, job closed", toast == f"Bedroom shutter: certificate action failed – {CERT_TIMEOUT}"
+              and wait_until(lambda: len(closed) == 1, timeout=5), f"{toast} {closed}")
+        # Replace, the page loaded anew while it runs: the progress opens again by itself, then the error with the device first
+        fake["job"] = None
+        _cert_job(c, "Office desk", "Replace certificate", "Replace HTTPS certificate?", "Replace the existing certificate", "Replace certificate")
+        fake["job"] = job("Office desk", "replace", step="send")
+        with f.expect_navigation():
+            f.evaluate("() => { setTimeout(() => location.reload(), 0); }")
+        f.wait_for_selector("#dev-cards table")
+        reopened = wait_until(lambda: dialog(f)["title"] == "Replace HTTPS certificate?" and len(f.evaluate(STEPS_JS)) == 4, timeout=10)
+        steps = f.evaluate(STEPS_JS)
+        check(f"{case}: reload while the job runs – the progress opens again", reopened and steps[1] == ["run", "Send both to the Shelly"]
+              and "Over HTTPS to" in dialog(f)["body"], str(steps))
+        check(f"{case}: no overflow (certificate progress)", f.evaluate(OVERFLOW_JS) <= 0)
+        page.screenshot(path=out / f"{case}-cert-progress-faked.png")
+        fake["job"] = job("Office desk", "replace", step="verify", finished=True, error=CERT_MISMATCH)
+        d = _cert_result(f, timeout=10)
+        check(f"{case}: replace failed – device named first, hint of a replacement", d["title"] == "Replace HTTPS certificate?"
+              and f"“Office desk”: {CERT_MISMATCH}" in d["body"]
+              and "The Shelly now presents another certificate; review it in its status (“Certificate changed”)." in d["body"]
+              and "TLS configuration" not in d["body"], d["body"])
+        page.screenshot(path=out / f"{case}-cert-replace-failed.png")
+        with page.expect_request("**/certificate/close"):
+            f.locator("#dlg-btns button", has_text="Close").click()
+        # Setup that timed out: its hint
+        _cert_job(c, "Bedroom shutter", "Set up HTTPS certificate", "Set up HTTPS certificate?", "I understand that the key", "Set up certificate")
+        fake["job"] = job("Bedroom shutter", "setup", step="restart", finished=True, error=CERT_TIMEOUT)
+        d = _cert_result(f, timeout=10)
+        check(f"{case}: setup timed out – device named first and its hint", f"“Bedroom shutter”: {CERT_TIMEOUT}" in d["body"]
+              and "if it answers over HTTPS, the app asks you to trust its certificate." in d["body"], d["body"])
+        with page.expect_request("**/certificate/close"):
+            f.locator("#dlg-btns button", has_text="Close").click()
+        # Removal: two steps; a factory certificate afterwards – blue "Review certificate" opens "Trust this certificate?"
+        _cert_job(c, "Office desk", "Remove certificate", "Remove HTTPS certificate?", "Remove the certificate and no longer trust it",
+                  "Remove certificate")
+        fake["job"] = job("Office desk", "remove", step="restart")
+        steps = wait_until(lambda: (s := f.evaluate(STEPS_JS)) and s[1][0] == "run" and s, timeout=10)
+        check(f"{case}: remove – two steps, the restart running", steps
+              and [s[1] for s in steps] == ["Remove the certificate from the Shelly", "Restart the Shelly"] and steps[0][0] == "ok"
+              and "Then read what it presents: its factory certificate or plain HTTP" in dialog(f)["body"], str(steps))
+        page.screenshot(path=out / f"{case}-cert-remove-progress.png")
+        fake["job"] = job("Office desk", "remove", step="restart", finished=True, ok=True, after="factory")
+        d = _cert_result(f, timeout=10)
+        check(f"{case}: remove – factory certificate afterwards, blue Review certificate",
+              "Certificate removed. “Office desk” fell back to its factory certificate" in d["body"]
+              and [b[0] for b in d["buttons"]] == ["Close", "Review certificate"]
+              and "primary" in f.locator("#dlg-btns button").last.get_attribute("class") and f.evaluate(TITLE_ICON_JS) == "ti-delete", str(d))
+        page.screenshot(path=out / f"{case}-cert-removed-factory.png")
+        with page.expect_request("**/certificate/close"):
+            f.locator("#dlg-btns button", has_text="Review certificate").click()
+        check(f"{case}: Review certificate opens Trust this certificate?", wait_until(lambda: dialog(f)["title"] == "Trust this certificate?"
+              and "Trust certificate" in [b[0] for b in dialog(f)["buttons"]], timeout=10), str(dialog(f)))
+        f.locator("#dlg-x").click()
+        check(f"{case}: certificate jobs forgotten in the tab", f.evaluate(f"() => sessionStorage.getItem({json.dumps(CERT_JOB_KEY)})") is None)
+    finally:
+        fake["job"] = None
+        for url in ("**/certificate/create", "**/certificate/remove", "**/certificate/close", "**/certificate/probe"):
+            page.unroute(url)
+        page.unroute("**/api/state")
+        refresh_state(page, f)
+
+
+def _cert_actions(c):
+    """HTTPS certificate made by the app (demo: Bedroom shutter over HTTP with firmware 2.0.1 and
+    a Shelly in memory, Office desk over HTTPS with its trusted factory certificate): the section
+    "HTTPS certificate" after "Device" (no row "Certificate" there; HTTP: none, HTTPS: status,
+    origin, SHA-256 and the buttons), greyed out with the reason as tooltip while cert_blocker names
+    one (state faked); "Set up HTTPS certificate?", "Replace HTTPS certificate?" (factory: yellow
+    warning, no hint about an unencrypted key) and "Remove HTTPS certificate?" (red trash icon,
+    "Afterwards", factory warning): step 1 blue Continue, step 2 the required tick and the red
+    button, Back returns. The last viewport runs the jobs on the demo's backend: the first setup
+    ends with "different certificate" (error and hint), the second one with the new certificate,
+    a replacement closed while it runs ends with a toast, the removal shows "HTTPS is off" with
+    "Back to HTTP", which opens the existing dialog and brings the device back to HTTP."""
+    case, f, page, out = c.case, c.f, c.page, c.out
+    # Device reached over HTTP: status "None", the setup button; no row "Certificate" in "Device"
+    sec = _cert_details(f, "Bedroom shutter")
+    body = dialog(f)["body"]
+    check(f"{case}: certificate section after Device, HTTP: none and the setup button",
+          sec["heads"][-4:] == ["Device", "HTTPS certificate", "History", "Backups"]
+          and sec["rows"] == "Status\nNone – the Shelly is reached over HTTP" and sec["buttons"] == [["Set up HTTPS certificate", False, ""]]
+          and "Certificate\n" not in body.split("HTTPS CERTIFICATE")[0], str(sec))
+    page.screenshot(path=out / f"{case}-cert-section-http.png")
+    f.locator("#dlg .cert-btns button").click()
+    wait_until(lambda: dialog(f)["title"] == "Set up HTTPS certificate?")
+    d = dialog(f)
+    check(f"{case}: Set up – step 1: lock, explanation, new certificate, yellow key hint, blue Continue",
+          f.evaluate(TITLE_ICON_JS) == "ti-lock" and all(x in d["body"] for x in (
+              "The app creates a certificate for “Bedroom shutter” (SNSW-001X16EU), stores it on the Shelly and restarts it.",
+              "NEW CERTIFICATE", "Bedroom shutter · 192.168.1.16", "Self-signed, EC P-256", "IP address 192.168.1.16", "10 years",
+              "The private key is sent to the Shelly once without encryption", "The app never stores or logs it.",
+              "nothing is trusted and the Shelly stays on HTTP"))
+          and f.locator("#dlg .warnbox").count() == 1 and [b[0] for b in d["buttons"]] == ["Cancel", "Continue"]
+          and "primary" in f.locator("#dlg-btns button").last.get_attribute("class"), d["body"][:600])
+    check(f"{case}: no overflow (Set up HTTPS certificate)", f.evaluate(OVERFLOW_JS) <= 0)
+    page.screenshot(path=out / f"{case}-cert-setup-1.png")
+    f.locator("#dlg-btns button", has_text="Continue").click()
+    wait_until(lambda: "I understand that the key is sent unencrypted once" in dialog(f)["body"])
+    d = dialog(f)
+    go = f.locator("#dlg-btns button").last
+    check(f"{case}: Set up – step 2: question, required tick, Back and red button", "Set up the certificate on “Bedroom shutter” now?" in d["body"]
+          and [b[0] for b in d["buttons"]] == ["Back", "Set up certificate"] and d["buttons"][-1][1] and "danger" in go.get_attribute("class"),
+          str(d))
+    check(f"{case}: Set up – step 2: the required tick inside its label", f.locator("#dlg-body label.check input[type=checkbox]").count() == 1)
+    f.locator("#dlg-body input[type=checkbox]").check()
+    check(f"{case}: Set up – enabled after the tick", go.is_enabled())
+    page.screenshot(path=out / f"{case}-cert-setup-2.png")
+    f.locator("#dlg-btns button", has_text="Back").click()
+    check(f"{case}: Set up – Back returns to step 1", wait_until(lambda: "NEW CERTIFICATE" in dialog(f)["body"]))
+    f.locator("#dlg-btns button", has_text="Continue").click()
+    wait_until(lambda: "I understand that the key is sent unencrypted once" in dialog(f)["body"])
+    f.locator("#dlg-x").click()
+    check(f"{case}: Set up – the X of step 2 returns to step 1", wait_until(lambda: "NEW CERTIFICATE" in dialog(f)["body"])
+          and dialog(f)["title"] == "Set up HTTPS certificate?")
+    f.locator("#dlg-btns button", has_text="Cancel").click()
+    # Trusted factory certificate: status, origin, fingerprint, Replace and Remove
+    sec = _cert_details(f, "Office desk")
+    check(f"{case}: certificate section – trusted factory certificate with Replace and Remove", sec["rows"].startswith(
+        "Status\nTrusted since 2026-11-30\nOrigin\nFactory certificate (Shelly)\nSHA-256\n1D:4C:51:F8") and sec["mono"]
+          and [b[:2] for b in sec["buttons"]] == [["Replace certificate", False], ["Remove certificate", False]], str(sec))
+    page.screenshot(path=out / f"{case}-cert-section-https.png")
+    f.locator("#dlg .cert-btns button", has_text="Replace certificate").click()
+    wait_until(lambda: dialog(f)["title"] == "Replace HTTPS certificate?")
+    d = dialog(f)
+    check(f"{case}: Replace – step 1: current and new certificate, factory warning, no key hint", all(x in d["body"] for x in (
+        "CURRENT CERTIFICATE", "Issued by\nCN=Shelly Device CA, O=Allterco Robotics", "Trusted since\n2026-11-30", "NEW CERTIFICATE",
+        "This is the factory certificate of the Shelly.", "“Remove certificate” brings it back.", "sent over the trusted HTTPS connection"))
+          and "without encryption" not in d["body"] and [b[0] for b in d["buttons"]] == ["Cancel", "Continue"], d["body"][:700])
+    page.screenshot(path=out / f"{case}-cert-replace-1.png")
+    f.locator("#dlg-btns button", has_text="Continue").click()
+    wait_until(lambda: "Replace the existing certificate" in dialog(f)["body"])
+    d = dialog(f)
+    check(f"{case}: Replace – step 2: tick, red Replace certificate", "The certificate trusted since 2026-11-30 is no longer accepted afterwards." in d["body"]
+          and [b[0] for b in d["buttons"]] == ["Back", "Replace certificate"] and d["buttons"][-1][1], str(d))
+    page.screenshot(path=out / f"{case}-cert-replace-2.png")
+    f.locator("#dlg-btns button", has_text="Back").click()
+    wait_until(lambda: "CURRENT CERTIFICATE" in dialog(f)["body"])
+    f.locator("#dlg-btns button", has_text="Cancel").click()
+    d = _cert_open(f, "Office desk", "Remove certificate", "Remove HTTPS certificate?")
+    after = f.locator("#dlg ul.cert-after > li.warn").all_inner_texts()
+    check(f"{case}: Remove – step 1: trash icon, both outcomes, factory warning", f.evaluate(TITLE_ICON_JS) == "ti-delete"
+          and len(after) == 2 and after[0].startswith("Shelly with a factory certificate") and after[1].startswith("Shelly without a factory certificate")
+          and "Removing it changes nothing in the end" in d["body"] and "Until you confirm, nothing is checked" in d["body"], f"{after} {d['body'][:300]}")
+    check(f"{case}: no overflow (Remove HTTPS certificate)", f.evaluate(OVERFLOW_JS) <= 0)
+    page.screenshot(path=out / f"{case}-cert-remove-1.png")
+    f.locator("#dlg-btns button", has_text="Continue").click()
+    wait_until(lambda: "Remove the certificate and no longer trust it" in dialog(f)["body"])
+    d = dialog(f)
+    check(f"{case}: Remove – step 2: tick, red Remove certificate", "This cannot be undone." in d["body"]
+          and [b[0] for b in d["buttons"]] == ["Back", "Remove certificate"] and d["buttons"][-1][1]
+          and f.evaluate(TITLE_ICON_JS) == "ti-delete", str(d))
+    page.screenshot(path=out / f"{case}-cert-remove-2.png")
+    f.locator("#dlg-btns button", has_text="Back").click()
+    wait_until(lambda: "AFTERWARDS" in dialog(f)["body"])
+    f.locator("#dlg-btns button", has_text="Cancel").click()
+
+    # cert_blocker (state faked: a server text, translated through serverText): the buttons are greyed out with the reason as tooltip
+    page.route("**/api/state", _cert_blocked)
+    refresh_state(page, f)
+    sec = _cert_details(f, "Office desk")
+    check(f"{case}: certificate buttons greyed out with the server's reason", [b[1] for b in sec["buttons"]] == [True, True]
+          and all(b[2] == f"Not available – {CERT_JOB_RUNNING}" for b in sec["buttons"]), str(sec["buttons"]))
+    with page.expect_response("**/api/state"):   # closing reloads the state: answered before the route goes
+        f.locator("#dlg-btns button", has_text="Close").click()
+    page.unroute("**/api/state")
+    refresh_state(page, f)
+    if c.index == 0:
+        _cert_blocked_german(c)
+    if c.width < 700:   # phone tile: its details show no certificate rows (the section is in the dialog only)
+        row = f.locator("#dev-cards tr", has_text="Office desk").first
+        row.locator("td.c-details summary").click()
+        text = wait_until(lambda: row.locator("td.c-details details[open]").count() and row.locator("td.c-details").inner_text())
+        check(f"{case}: phone tile details without certificate rows", text and "Certificate\n" not in text and "SHA-256" not in text
+              and "HTTPS certificate" not in text, str(text)[:300])
+        row.locator("td.c-details summary").click()
+    _cert_faked(c)
+    if not c.last:
+        return
+    # The jobs on the demo's backend. First setup: the Shelly presents another certificate after its restart
+    _cert_job(c, "Bedroom shutter", "Set up HTTPS certificate", "Set up HTTPS certificate?", "I understand that the key", "Set up certificate")
+    steps = f.evaluate(STEPS_JS)
+    check(f"{case}: progress – four steps, the running one with a spinner", [s[1] for s in steps] == [
+        "Create key and certificate", "Send both to the Shelly", "Restart the Shelly", "Read the certificate over HTTPS and compare it"]
+          and any(s[0] == "run" for s in steps) and "Over HTTP to 192.168.1.16" in dialog(f)["body"], str(steps))
+    wait_until(lambda: any(s == ["run", "Restart the Shelly"] for s in f.evaluate(STEPS_JS)), timeout=10)
+    page.screenshot(path=out / f"{case}-cert-progress.png")
+    d = _cert_result(f)
+    check(f"{case}: setup – different certificate: error and hint, nothing pinned", d["title"] == "Set up HTTPS certificate?"
+          and "The Shelly presents a different certificate than the one just created – nothing was pinned" in d["body"]
+          and "Settings → TLS configuration" in d["body"] and [b[0] for b in d["buttons"]] == ["Close"], str(d))
+    page.screenshot(path=out / f"{case}-cert-mismatch.png")
+    with page.expect_response("**/certificate/close"):
+        f.locator("#dlg-btns button", has_text="Close").click()
+    # Second setup: the certificate just created, pinned without the trust dialog
+    _cert_job(c, "Bedroom shutter", "Set up HTTPS certificate", "Set up HTTPS certificate?", "I understand that the key", "Set up certificate")
+    d = _cert_result(f)
+    check(f"{case}: setup – result with the new certificate", "“Bedroom shutter” now answers over HTTPS. The app trusts its new certificate." in d["body"]
+          and "Bedroom shutter · 192.168.1.16" in d["body"] and re.search(r"Valid\n\d{4}-\d\d-\d\d to \d{4}-\d\d-\d\d", d["body"])
+          and re.search(r"SHA-256\n([0-9A-F]{2}:){31}[0-9A-F]{2}", d["body"]), d["body"])
+    page.screenshot(path=out / f"{case}-cert-result.png")
+    with page.expect_response("**/certificate/close"):
+        f.locator("#dlg-btns button", has_text="Close").click()
+    sec = _cert_details(f, "Bedroom shutter")
+    check(f"{case}: section after the setup – trusted, created by this app, Replace and Remove",
+          sec["rows"].startswith("Status\nTrusted since ") and "Origin\nCreated by this app\nSHA-256\n" in sec["rows"]
+          and [b[0] for b in sec["buttons"]] == ["Replace certificate", "Remove certificate"], str(sec))
+    f.locator("#dlg-btns button", has_text="Close").click()
+    # Replace, the dialog closed while it runs: a toast at its end, the job is closed
+    _cert_job(c, "Bedroom shutter", "Replace certificate", "Replace HTTPS certificate?", "Replace the existing certificate", "Replace certificate")
+    check(f"{case}: replace – sent over HTTPS", "Over HTTPS to 192.168.1.16" in dialog(f)["body"], dialog(f)["body"][:300])
+    f.locator("#dlg-btns button", has_text="Close").click()
+    toast = wait_until(lambda: f.evaluate("() => { const t = document.getElementById('toast'); return !t.hidden && t.textContent; }"), timeout=25)
+    job = wait_until(lambda: f.evaluate("async () => (await (await fetch('api/state')).json()).cert_job") is None, timeout=5)
+    check(f"{case}: replace closed while running – toast at its end, job closed", toast == "Bedroom shutter: certificate replaced" and job, str(toast))
+    # Remove: no factory certificate below it – HTTPS is off, "Back to HTTP" opens the existing dialog
+    _cert_job(c, "Bedroom shutter", "Remove certificate", "Remove HTTPS certificate?", "Remove the certificate and no longer trust it",
+              "Remove certificate")
+    check(f"{case}: remove – two steps, the restart reads what the Shelly presents", [s[1] for s in f.evaluate(STEPS_JS)] == [
+        "Remove the certificate from the Shelly", "Restart the Shelly"]
+          and "Then read what it presents: its factory certificate or plain HTTP" in dialog(f)["body"], str(f.evaluate(STEPS_JS)))
+    d = _cert_result(f, timeout=30)
+    check(f"{case}: remove – HTTPS off, Close and blue Back to HTTP", "Certificate removed. HTTPS is now off on “Bedroom shutter”" in d["body"]
+          and [b[0] for b in d["buttons"]] == ["Close", "Back to HTTP"] and "primary" in f.locator("#dlg-btns button").last.get_attribute("class")
+          and f.evaluate(TITLE_ICON_JS) == "ti-delete", str(d))
+    page.screenshot(path=out / f"{case}-cert-removed.png")
+    f.locator("#dlg-btns button", has_text="Back to HTTP").click()
+    wait_until(lambda: dialog(f)["title"] == "Back to HTTP?")
+    f.locator("#dlg-body input[type=checkbox]").check()
+    f.locator("#dlg-btns button", has_text="Back to HTTP").click()
+    toast = wait_until(lambda: f.evaluate("() => !document.getElementById('dlg').open && document.getElementById('toast').textContent"), timeout=10)
+    sec = _cert_details(f, "Bedroom shutter")
+    check(f"{case}: back to HTTP after the removal – the device offers the setup again", toast == "Bedroom shutter: back to HTTP"
+          and sec["rows"] == "Status\nNone – the Shelly is reached over HTTP", f"{toast} {sec}")
+    f.locator("#dlg-btns button", has_text="Close").click()
 
 
 HEALTH_JS = """() => { const s = document.querySelector('#dlg .health'); if (!s) return null;
@@ -1374,7 +1757,10 @@ def _device_health(c):
         for dev in s["devices"]:
             if dev["name"] == "Terrace":
                 dev["edit_blocker"] = "checking"
-        route.fulfill(json=s)
+        try:
+            route.fulfill(json=s)
+        except PlaywrightError:   # unrouted (or the poll dropped) while it was fetched
+            pass
 
     page.route("**/api/state", state)
     refresh_state(page, f)

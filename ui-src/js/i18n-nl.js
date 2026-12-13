@@ -31,6 +31,7 @@ export default {
   "1 Shelly only accepts HTTPS and has no trusted certificate yet.": "1 Shelly accepteert alleen HTTPS en heeft nog geen vertrouwd certificaat.",
   "1 update": "1 update",
   "1 value differs from before the update.": "1 waarde wijkt af van vóór de update.",
+  "10 years": "10 jaar",
   "100–3000": "100–3000",
   "1–20; further approvals wait": "1–20; verdere goedkeuringen wachten",
   "1–30 days": "1–30 dagen",
@@ -84,6 +85,7 @@ export default {
   "After the restart the Shelly still reports {version} – the update was not applied": "Na de herstart meldt de Shelly nog steeds {version} – de update is niet toegepast",
   "After the restart the Shelly still reports {version}. The update to {target} can run in two steps, but the second step did not finish within {seconds} s – start the update again": "Na de herstart meldt de Shelly nog steeds {version}. De update naar {target} kan in twee stappen verlopen, maar de tweede stap is niet binnen {seconds} s voltooid – start de update opnieuw",
   "After the restart the Shelly still reports {version}. The update to {target} can run in two steps, but the second step did not start within {seconds} s – start the update again": "Na de herstart meldt de Shelly nog steeds {version}. De update naar {target} kan in twee stappen verlopen, maar de tweede stap is niet binnen {seconds} s begonnen – start de update opnieuw",
+  "Afterwards": "Daarna",
   "All": "Alle",
   "All areas": "Alle gebieden",
   "All at once": "Allemaal tegelijk",
@@ -116,6 +118,7 @@ export default {
   "An uploaded version is used when the Shelly update server offers exactly this version, or for a manual installation while the server cannot be reached; an older one allows a downgrade. Use files from a source you trust.": "Een geüploade versie wordt gebruikt als de Shelly-updateserver precies deze versie aanbiedt, of voor een handmatige installatie als de server onbereikbaar is; een oudere versie maakt een downgrade mogelijk. Gebruik alleen bestanden uit een bron die je vertrouwt.",
   "and choose “Changelog” next to the version.": "en kies “Changelog” naast de versie.",
   "and {n} more": "en {n} meer",
+  "Another certificate action is running – wait until it has ended": "Er loopt al een andere certificaatactie – wacht tot die klaar is",
   "Another device": "Ander apparaat",
   "Another device answers at the address of this device – run “Check now”, then choose the device again": "Op het adres van dit apparaat antwoordt een ander apparaat – voer “Nu controleren” uit en kies het apparaat daarna opnieuw",
   "Another device of the same model": "Een ander apparaat van hetzelfde model",
@@ -125,6 +128,7 @@ export default {
   "Another Shelly loaded from the server on {date}.": "Een andere Shelly heeft op {date} van de server geladen.",
   "Another web server answered at {url} (HTTP {status}) – check the IP address and the port": "Op {url} antwoordde een andere webserver (HTTP {status}) – controleer het IP-adres en de poort",
   "answers · {s} s": "antwoordt · {s} s",
+  "Anyone able to read along in your network at that moment can copy the key.": "Wie op dat moment in je netwerk kan meelezen, kan de sleutel kopiëren.",
   "Anyone who can read the data of this app can decrypt the keys, and with a backup file read the whole device backup, including the Wi-Fi password.": "Wie de gegevens van deze app kan lezen, kan de sleutels ontsleutelen en met een back-upbestand de hele apparaatback-up lezen, inclusief het wifi-wachtwoord.",
   "Anyone who can read the data of this app can decrypt the stored passwords.":
     "Wie de gegevens van deze app kan lezen, kan de opgeslagen wachtwoorden ontsleutelen.",
@@ -223,6 +227,10 @@ export default {
   "Bluetooth off": "Bluetooth uit",
   "Bluetooth on": "Bluetooth aan",
   "brick the Shelly": "de Shelly onbruikbaar maken (“bricken”)",
+  "Browsers show a warning for a self-signed certificate. If something goes wrong, nothing is trusted and the Shelly stays on HTTP.":
+    "Browsers tonen een waarschuwing bij een zelfondertekend certificaat. Als er iets misgaat, wordt niets vertrouwd en blijft de Shelly op HTTP.",
+  "Browsers, apps and other Shellys that trust Shelly's certificates do not trust the new self-signed one.":
+    "Browsers, apps en andere Shellys die de certificaten van Shelly vertrouwen, vertrouwen het nieuwe zelfondertekende niet.",
   "Build date": "Builddatum",
   "busy or not reachable – try again later": "bezet of niet bereikbaar – probeer het later opnieuw",
   "Can be changed at any time with the setting “Store passwords of default configurations”.":
@@ -236,6 +244,10 @@ export default {
   "cannot be read on the device now": "kan nu niet op het apparaat worden gelezen",
   "Certificate": "Certificaat",
   "Certificate changed": "Certificaat gewijzigd",
+  "Certificate removed. HTTPS is now off on “{name}”; the Shelly answers over plain HTTP at {ip}.":
+    "Certificaat verwijderd. HTTPS staat nu uit op “{name}”; de Shelly antwoordt via gewoon HTTP op {ip}.",
+  "Certificate removed. “{name}” fell back to its factory certificate and still answers over HTTPS only.":
+    "Certificaat verwijderd. “{name}” is teruggevallen op zijn fabriekscertificaat en antwoordt nog steeds alleen via HTTPS.",
   "Certificate trusted": "Certificaat vertrouwd",
   "Change password": "Wachtwoord wijzigen",
   "change password": "wachtwoord wijzigen",
@@ -252,6 +264,10 @@ export default {
   "Check in progress": "Controle bezig",
   "Check in progress – please try again afterwards": "Controle bezig – probeer het daarna opnieuw",
   "Check now": "Nu controleren",
+  "Check the Shelly, then use “Check for updates”: if it answers over HTTPS, the app asks you to trust its certificate.":
+    "Controleer de Shelly en gebruik dan “Op updates controleren”: antwoordt hij via HTTPS, dan vraagt de app je zijn certificaat te vertrouwen.",
+  "Check the Shelly, then use “Check for updates”: if it presents the new certificate, review it in its status (“Certificate changed”).":
+    "Controleer de Shelly en gebruik dan “Op updates controleren”: toont hij het nieuwe certificaat, beoordeel het in zijn status (“Certificaat gewijzigd”).",
   "Check time": "Controletijd",
   "Checking devices": "Apparaten controleren",
   "checking devices": "apparaten controleren",
@@ -306,8 +322,11 @@ export default {
   "Copying is not possible here – select the text and copy it.": "Kopiëren is hier niet mogelijk – selecteer de tekst en kopieer hem.",
   "Could not be read from Home Assistant – change it in the Configuration tab of the app (Network).": "Niet uit Home Assistant te lezen – wijzig hem op het tabblad “Configuratie” van de app (Netwerk).",
   "Could not be stored: {error} – details in the app log": "Kon niet worden opgeslagen: {error} – details in het app-logboek",
+  "Create key and certificate": "Sleutel en certificaat maken",
+  "Created by this app": "Gemaakt door deze app",
   "Creating the backup on the device": "Back-up wordt op het apparaat gemaakt",
   "Current": "Huidig",
+  "Current certificate": "Huidig certificaat",
   "Daily": "Dagelijks",
   "data added to 1 stored file": "gegevens toegevoegd aan 1 opgeslagen bestand",
   "data added to {n} stored files": "gegevens toegevoegd aan {n} opgeslagen bestanden",
@@ -483,6 +502,7 @@ export default {
   "Export password": "Exportwachtwoord",
   "Export password (generated, shown only now)": "Exportwachtwoord (gegenereerd, alleen nu zichtbaar)",
   "Exported": "Geëxporteerd",
+  "Factory certificate (Shelly)": "Fabriekscertificaat (Shelly)",
   "Failed: {error}": "Mislukt: {error}",
   "fair": "redelijk",
   "Fetch by a Shelly": "Ophalen door een Shelly",
@@ -526,6 +546,8 @@ export default {
   "From now on the key of every device backup is stored encrypted in this app, like the device passwords. Device backups can then also run in schedules, and “Show key” shows a key again.": "Vanaf nu wordt de sleutel van elke apparaatback-up versleuteld in deze app opgeslagen, net als de apparaatwachtwoorden. Apparaatback-ups kunnen dan ook in schema’s lopen, en “Sleutel tonen” toont een sleutel opnieuw.",
   "From now on the passwords of default configurations are stored encrypted in this app, like the device passwords.":
     "Vanaf nu worden de wachtwoorden van standaardconfiguraties versleuteld in deze app opgeslagen, net als de apparaatwachtwoorden.",
+  "From then on the app reaches this Shelly over HTTPS only and accepts exactly this certificate.":
+    "Vanaf dan bereikt de app deze Shelly alleen via HTTPS en accepteert precies dit certificaat.",
   "Gen 1 devices cannot make a device backup.": "Gen 1-apparaten kunnen geen apparaatback-up maken.",
   "Gen 1 devices cannot run the test. The test address is valid for this one test and only for the chosen device.": "Gen1-apparaten kunnen de test niet uitvoeren. Het testadres is geldig voor deze ene test en alleen voor het gekozen apparaat.",
   "Gen1": "Gen1",
@@ -564,7 +586,10 @@ export default {
   "Host port": "Hostpoort",
   "host, e.g. updates.shelly.cloud": "host, bijv. updates.shelly.cloud",
   "HTTP only": "Alleen HTTP",
+  "HTTPS certificate": "HTTPS-certificaat",
   "HTTPS is not switched off on this Shelly": "HTTPS is niet uitgeschakeld op deze Shelly",
+  "HTTPS is off. You confirm “Back to HTTP?”; the password of the Shelly then travels unencrypted in your network.":
+    "HTTPS staat uit. Je bevestigt “Terug naar HTTP?”; het wachtwoord van de Shelly gaat dan onversleuteld door je netwerk.",
   "HTTPS is switched off on the Shelly – decide on its own in the device's status":
     "HTTPS is uitgeschakeld op de Shelly – beslis afzonderlijk in de status van het apparaat",
   "HTTPS switched off": "HTTPS uitgeschakeld",
@@ -586,6 +611,7 @@ export default {
   "I understand that the device can become unreachable if the network settings no longer fit.": "Ik begrijp dat het apparaat onbereikbaar kan worden als de netwerkinstellingen niet meer kloppen.",
   "I understand that the device restarts now and that a factory reset no longer empties it":
     "Ik begrijp dat het apparaat nu herstart en dat een fabrieksreset het niet meer leegmaakt",
+  "I understand that the key is sent unencrypted once": "Ik begrijp dat de sleutel één keer onversleuteld wordt verzonden",
   "I understand that the password of this Shelly is then sent unencrypted in my network":
     "Ik begrijp dat het wachtwoord van deze Shelly dan onversleuteld door mijn netwerk gaat",
   "I understand that this file cannot be restored by the app": "Ik begrijp dat dit bestand niet door de app kan worden teruggezet",
@@ -620,6 +646,7 @@ export default {
   "Imported with a firmware store – not confirmed by the Shelly update server yet": "Geïmporteerd met een firmwareopslag – nog niet bevestigd door de Shelly-updateserver",
   "In the backup": "In de back-up",
   "In the firmware folder, not part of the store – delete them when they are not needed": "In de firmwaremap, maar geen onderdeel van de opslag – verwijder ze als ze niet nodig zijn",
+  "In this app, in memory only": "In deze app, alleen in het geheugen",
   "Incomplete authentication request from the Shelly": "Onvolledig aanmeldverzoek van de Shelly",
   "Incomplete device information from the Shelly": "Onvolledige apparaatinformatie van de Shelly",
   "Install": "Installeren",
@@ -667,9 +694,13 @@ export default {
   "Invalid firmware ID reported by the device": "Het apparaat meldt een ongeldige firmware-ID",
   "Invalid response from the device": "Ongeldig antwoord van het apparaat",
   "Invalid value for {key} in the answer": "Ongeldige waarde voor {key} in het antwoord",
+  "IP address {ip}": "IP-adres {ip}",
   "is removed": "wordt verwijderd",
   "Issued by": "Uitgegeven door",
+  "Issued for": "Uitgegeven voor",
   "It also cannot be verified whether the device needs an intermediate version first; if it does, the device rejects the firmware.": "Ook kan niet worden gecontroleerd of het apparaat eerst een tussenversie nodig heeft; zo ja, dan weigert het apparaat de firmware.",
+  "It always falls back to its factory certificate. HTTPS stays on; you confirm the factory certificate in “Trust this certificate?”.":
+    "Hij valt altijd terug op zijn fabriekscertificaat. HTTPS blijft aan; je bevestigt het fabriekscertificaat in “Dit certificaat vertrouwen?”.",
   "It is not backed up any more, cannot be ignored and “Install at” is not possible. “Check now” only tests whether it still answers.": "Er wordt geen back-up meer van gemaakt, het kan niet worden genegeerd en “Installeren om” is niet mogelijk. “Nu controleren” test alleen of het nog antwoordt.",
   "It is not stored in this app.": "Het wordt niet in deze app opgeslagen.",
   "It is protected by its own password. Without that password only holding the button on the device itself for 30 seconds removes the default configuration.":
@@ -754,6 +785,7 @@ export default {
   "Network name (SSID)": "Netwerknaam (SSID)",
   "never": "nooit",
   "New": "Nieuw",
+  "New certificate": "Nieuw certificaat",
   "New fields": "Nieuwe velden",
   "New password for the default configuration": "Nieuw wachtwoord voor de standaardconfiguratie",
   "New with the firmware": "Nieuw door de firmware",
@@ -827,6 +859,7 @@ export default {
   "no version": "geen versie",
   "none": "geen",
   "none active": "geen actief",
+  "None – the Shelly is reached over HTTP": "Geen – de Shelly wordt via HTTP bereikt",
   "Not accepted: the address must not contain a query (?…) or a fragment (#…).": "Niet geaccepteerd: het adres mag geen query (?…) of fragment (#…) bevatten.",
   "Not accepted: the address must not contain a user name or password.": "Niet geaccepteerd: het adres mag geen gebruikersnaam of wachtwoord bevatten.",
   "Not accepted: this IP address is not in a private network (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, fc00::/7). Use the LAN IP of Home Assistant.": "Niet geaccepteerd: dit IP-adres ligt niet in een privénetwerk (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, fc00::/7). Gebruik het LAN-IP van Home Assistant.",
@@ -857,7 +890,6 @@ export default {
   "Not known yet whether this device can make a device backup – check it first.":
     "Nog niet bekend of dit apparaat een apparaatback-up kan maken – controleer het eerst.",
   "Not listed": "Niet vermeld",
-  "Not needed for a device backup.": "Niet nodig voor een apparaatback-up.",
   "Not possible now – {error}": "Nu niet mogelijk – {error}",
   "Not protected": "Niet beveiligd",
   "not protected": "niet beveiligd",
@@ -880,6 +912,10 @@ export default {
   "Not tested yet": "Nog niet getest",
   "Not trusted yet": "Nog niet vertrouwd",
   "Nothing changed.": "Niets gewijzigd.",
+  "Nothing is checked, installed or backed up until you confirm the way back to HTTP.":
+    "Tot je de weg terug naar HTTP bevestigt, wordt er niets gecontroleerd, geïnstalleerd of geback-upt.",
+  "Nothing is checked, installed or backed up until you trust the factory certificate.":
+    "Tot je het fabriekscertificaat vertrouwt, wordt er niets gecontroleerd, geïnstalleerd of geback-upt.",
   "Nothing was changed and the device was not restarted.": "Er is niets gewijzigd en het apparaat is niet herstart.",
   "Nothing was changed and the device was not restarted. Scripts usually take the most space: remove what is not needed and try again.":
     "Er is niets gewijzigd en het apparaat is niet herstart. Scripts nemen meestal de meeste ruimte in: verwijder wat niet nodig is en probeer het opnieuw.",
@@ -903,6 +939,8 @@ export default {
   "On weekdays": "Op werkdagen",
   "On · open": "Aan · open",
   "On · password": "Aan · wachtwoord",
+  "Once the Shelly answers, its status asks you to trust its certificate or to go back to HTTP.":
+    "Zodra de Shelly antwoordt, vraagt zijn status je zijn certificaat te vertrouwen of terug te gaan naar HTTP.",
   "Only for Gen2+ devices known to this app and stable versions.": "Alleen voor Gen2+-apparaten die deze app kent en stabiele versies.",
   "Only for Gen2+ devices known to this app, stable versions and beta versions (“Offer beta firmware” is on).": "Alleen voor Gen2+-apparaten die deze app kent, stabiele versies en bètaversies (“Bètafirmware aanbieden” staat aan).",
   "only on the device": "alleen op het apparaat",
@@ -921,10 +959,13 @@ export default {
   "Optional: stored with the backup, so the restore uses it. Only the device can check it, at the restore – keep the key safe anyway.":
     "Optioneel: wordt met de back-up opgeslagen, zodat het herstel hem gebruikt. Alleen het apparaat kan hem controleren, bij het herstellen – bewaar de sleutel toch veilig.",
   "Orange": "Oranje",
+  "Origin": "Herkomst",
   "other devices reach your network through this Shelly": "andere apparaten bereiken je netwerk via deze Shelly",
   "Other model": "Ander model",
   "Other Shellys": "Overige Shelly’s",
   "Output": "Uitgang",
+  "Over HTTP to {ip}": "Via HTTP naar {ip}",
+  "Over HTTPS to {ip}": "Via HTTPS naar {ip}",
   "Password": "Wachtwoord",
   "Password (every selected device gets it)": "Wachtwoord (elk geselecteerd apparaat krijgt het)",
   "Password (user “{user}”)": "Wachtwoord (gebruiker “{user}”)",
@@ -982,6 +1023,7 @@ export default {
   "Reachable · tested with {device}": "Bereikbaar · getest met {device}",
   "Read again": "Opnieuw lezen",
   "Read from the file: {type} · {version} – please check.": "Uit het bestand gelezen: {type} · {version} – controleer dit.",
+  "Read the certificate over HTTPS and compare it": "Certificaat via HTTPS lezen en vergelijken",
   "Read {time}": "Gelezen {time}",
   "Read: {time}": "Uitgelezen: {time}",
   "Reading current values from the Shelly …": "Actuele waarden van de Shelly lezen …",
@@ -997,11 +1039,19 @@ export default {
   "Reload device info": "Apparaatinfo opnieuw laden",
   "Reloading …": "Opnieuw laden …",
   "Remove": "Verwijderen",
+  "Remove certificate": "Certificaat verwijderen",
   "Remove default configuration?": "Standaardconfiguratie verwijderen?",
   "Remove entry": "Item verwijderen",
   "Remove from list": "Uit lijst verwijderen",
   "Remove from list?": "Uit lijst verwijderen?",
+  "Remove HTTPS certificate?": "HTTPS-certificaat verwijderen?",
   "Remove protection": "Beveiliging verwijderen",
+  "Remove the certificate and no longer trust it": "Certificaat verwijderen en niet meer vertrouwen",
+  "Remove the certificate from the Shelly": "Certificaat van de Shelly verwijderen",
+  "Remove the certificate from “{name}” now? The Shelly restarts and is not reachable for about a minute.":
+    "Het certificaat nu van “{name}” verwijderen? De Shelly herstart en is ongeveer een minuut niet bereikbaar.",
+  "Remove the certificate in the web UI of the Shelly (Settings → TLS configuration) or try again.":
+    "Verwijder het certificaat in de webinterface van de Shelly (Settings → TLS configuration) of probeer het opnieuw.",
   "Remove …": "Verwijderen …",
   "Removed": "Verwijderd",
   "Removed fields": "Verwijderde velden",
@@ -1014,10 +1064,17 @@ export default {
   "Removed from Home Assistant – not backed up any more.": "Uit Home Assistant verwijderd – wordt niet meer geback-upt.",
   "Removed with the firmware": "Verwijderd door de firmware",
   "Removes the password from the device. The stored password is deleted only after the device confirms.": "Verwijdert het wachtwoord van het apparaat. Het opgeslagen wachtwoord wordt pas verwijderd nadat het apparaat dit bevestigt.",
+  "Removing it changes nothing in the end: the Shelly restores it at the restart, and you have to trust it again.":
+    "Verwijderen verandert uiteindelijk niets: de Shelly zet het bij de herstart terug en je moet het opnieuw vertrouwen.",
   "Repeat": "Herhalen",
   "Repeat password": "Wachtwoord herhalen",
   "Repeat the password": "Herhaal het wachtwoord",
   "Replace": "Vervangen",
+  "Replace certificate": "Certificaat vervangen",
+  "Replace HTTPS certificate?": "HTTPS-certificaat vervangen?",
+  "Replace the certificate of “{name}” now? The Shelly restarts and is not reachable for about a minute.":
+    "Het certificaat van “{name}” nu vervangen? De Shelly herstart en is ongeveer een minuut niet bereikbaar.",
+  "Replace the existing certificate": "Bestaand certificaat vervangen",
   "Replace with the current setup": "Vervangen door de huidige inrichting",
   "Replaces the password on the device. The stored password is kept until the new one is verified.": "Vervangt het wachtwoord op het apparaat. Het opgeslagen wachtwoord blijft bewaard tot het nieuwe is geverifieerd.",
   "Replacing or removing a default configuration then uses its stored password automatically.":
@@ -1033,6 +1090,7 @@ export default {
   "Restart and factory reset not acknowledged": "Herstart en fabrieksreset niet bevestigd",
   "Restart now": "Nu herstarten",
   "Restart the device first": "Herstart eerst het apparaat",
+  "Restart the Shelly": "Shelly herstarten",
   "Restart {name}": "{name} herstarten",
   "Restarting": "Herstarten",
   "Restarting the device (the backup is made while it starts)": "Apparaat herstart (de back-up wordt bij het opstarten gemaakt)",
@@ -1053,6 +1111,7 @@ export default {
   "Resume device": "Apparaat hervatten",
   "Review": "Beoordelen",
   "Review & install ({n})": "Controleren en installeren ({n})",
+  "Review certificate": "Certificaat beoordelen",
   "Run now": "Nu uitvoeren",
   "Run schedule now?": "Schema nu uitvoeren?",
   "Run “{name}” now": "“{name}” nu uitvoeren",
@@ -1102,6 +1161,8 @@ export default {
   "Select all installable updates": "Alle installeerbare updates selecteren",
   "Select {name}": "{name} selecteren",
   "Selected devices": "Geselecteerde apparaten",
+  "Self-signed, EC P-256": "Zelfondertekend, EC P-256",
+  "Send both to the Shelly": "Beide naar de Shelly sturen",
   "Sent to the Shelly, but the new value could not be read back – please check the device.": "Naar de Shelly verzonden, maar de nieuwe waarde kon niet worden teruggelezen – controleer het apparaat.",
   "Serve downloads only to known Shellys": "Downloads alleen aan bekende Shelly’s leveren",
   "Session expired – reload the page": "Sessie verlopen – laad de pagina opnieuw",
@@ -1114,6 +1175,11 @@ export default {
   "Set the current setup as default": "Huidige inrichting als standaard instellen",
   "Set the download address": "Downloadadres instellen",
   "Set the password on {count}?": "Wachtwoord instellen op {count}?",
+  "Set up certificate": "Certificaat instellen",
+  "Set up HTTPS certificate": "HTTPS-certificaat instellen",
+  "Set up HTTPS certificate?": "HTTPS-certificaat instellen?",
+  "Set up the certificate on “{name}” now? The Shelly restarts and is not reachable for about a minute.":
+    "Het certificaat nu op “{name}” instellen? De Shelly herstart en is ongeveer een minuut niet bereikbaar.",
   "Set up the cloud connection, Bluetooth pairings and Matter again on this device.": "Stel de cloudverbinding, Bluetooth-koppelingen en Matter op dit apparaat opnieuw in.",
   "Sets a password on the device (user “admin”).": "Stelt een wachtwoord in op het apparaat (gebruiker “admin”).",
   "Sets a user name and a password on the device.": "Stelt een gebruikersnaam en een wachtwoord in op het apparaat.",
@@ -1133,6 +1199,8 @@ export default {
   "Shelly server …": "Shelly-server …",
   "Shelly update server": "Shelly-updateserver",
   "Shelly update server: {error}": "Shelly-updateserver: {error}",
+  "Shelly with a factory certificate": "Shelly met fabriekscertificaat",
+  "Shelly without a factory certificate": "Shelly zonder fabriekscertificaat",
   "Shelly's firmware list could not be loaded.": "De firmwarelijst van Shelly kon niet worden geladen.",
   "Shellys not listed": "Niet vermelde Shelly’s",
   "Shellys of other integrations (Bluetooth, Zigbee, Matter) are shown under “Other Shellys”.": "Shelly’s van andere integraties (Bluetooth, Zigbee, Matter) staan onder “Overige Shelly’s”.",
@@ -1224,13 +1292,21 @@ export default {
   "Text copied": "Tekst gekopieerd",
   "The actions could not be read on this device.": "De acties konden op dit apparaat niet worden gelezen.",
   "The address in Home Assistant is outdated (new IP from the router).": "Het adres in Home Assistant is verouderd (nieuw IP-adres van de router).",
+  "The app creates a certificate for “{name}” ({model}), stores it on the Shelly and restarts it.":
+    "De app maakt een certificaat voor “{name}” ({model}), slaat het op de Shelly op en herstart hem.",
+  "The app creates a new certificate for “{name}” ({model}), replaces the one on the Shelly and restarts it.":
+    "De app maakt een nieuw certificaat voor “{name}” ({model}), vervangt dat op de Shelly en herstart hem.",
   "The app did not answer – check the downloads of your browser.": "De app heeft niet geantwoord – controleer de downloads van je browser.",
   "The app gives up after {limit} s": "De app geeft het na {limit} s op",
   "The app is restarting …": "De app wordt herstart …",
+  "The app no longer trusts the removed certificate.": "De app vertrouwt het verwijderde certificaat niet meer.",
+  "The app removes the certificate from “{name}” ({model}), together with its key and the CA bundle for client certificates, and restarts the Shelly.":
+    "De app verwijdert het certificaat van “{name}” ({model}), samen met de sleutel en de CA-bundel voor clientcertificaten, en herstart de Shelly.",
   "The app restarts the Shelly, waits until it answers again and then starts the installation.": "De app herstart de Shelly, wacht tot hij weer antwoordt en start dan de installatie.",
   "The app restarts to apply the settings; this page reconnects automatically.": "De app herstart om de instellingen toe te passen; deze pagina verbindt automatisch opnieuw.",
   "The app restarts with port {port}. Before that it checks that no other program on the Home Assistant host uses this port. If the app does not come back, reset the port in the Configuration tab of the app (Network).": "De app herstart met poort {port}. Eerst controleert ze dat geen ander programma op de Home Assistant-host deze poort gebruikt. Komt de app niet terug, zet de poort dan terug op het tabblad “Configuratie” van de app (Netwerk).",
   "The app stopped during the restore – check the device": "De app stopte tijdens het terugzetten – controleer het apparaat",
+  "The app then accepts only the new certificate.": "Daarna accepteert de app alleen het nieuwe certificaat.",
   "The app then accepts only this certificate for this device. Anyone able to answer in your network while you confirm could present a different one: compare the fingerprint in your browser (padlock, certificate details of the device page) if you want to be sure.":
     "De app accepteert dan alleen nog dit certificaat voor dit apparaat. Wie in je netwerk kan antwoorden terwijl je bevestigt, kan een ander tonen: vergelijk de vingerafdruk in je browser (hangslot, certificaatgegevens van de apparaatpagina) als je zeker wilt zijn.",
   "The backup cannot be compared or restored: its content is damaged": "De back-up kan niet worden vergeleken of hersteld: de inhoud is beschadigd",
@@ -1252,6 +1328,11 @@ export default {
   "The certificate of the Shelly needs your review": "Het certificaat van de Shelly moet door jou worden beoordeeld",
   "The certificate of this Shelly is being trusted – please try again in a moment":
     "Het certificaat van deze Shelly wordt nu vertrouwd – probeer het zo opnieuw",
+  "The certificate state of the Shelly changed meanwhile – open the dialog again":
+    "De certificaatstatus van de Shelly is intussen veranderd – open het venster opnieuw",
+  "The certificate trusted now is no longer accepted afterwards.": "Het nu vertrouwde certificaat wordt daarna niet meer geaccepteerd.",
+  "The certificate trusted since {date} is no longer accepted afterwards.": "Het sinds {date} vertrouwde certificaat wordt daarna niet meer geaccepteerd.",
+  "The certificate was not changed.": "Het certificaat is niet gewijzigd.",
   "The comparison could not be made: {error}": "De vergelijking was niet mogelijk: {error}",
   "The connection was not tested yet. If it fails, the installation stops.": "De verbinding is nog niet getest. Als ze mislukt, stopt de installatie.",
   "The current settings are needed for the comparison – nothing can be restored while the device does not answer.": "De huidige instellingen zijn nodig voor de vergelijking – er kan niets worden teruggezet zolang het apparaat niet antwoordt.",
@@ -1311,6 +1392,8 @@ export default {
   "The export is being created – your browser downloads it in a moment. Damaged backups are left out (see the log).":
     "De export wordt gemaakt – je browser downloadt hem zo meteen. Beschadigde back-ups worden weggelaten (zie het log).",
   "The export is being created – your browser downloads it in a moment. Damaged stored files are left out (see the log).": "De export wordt gemaakt – je browser downloadt hem zo meteen. Beschadigde opgeslagen bestanden worden weggelaten (zie het log).",
+  "The factory certificate is not lost: “Remove certificate” brings it back.":
+    "Het fabriekscertificaat gaat niet verloren: “Certificaat verwijderen” brengt het terug.",
   "The file also holds 1 backup (export of an earlier version). It is not imported here – use “Import backups” in the card “Backups”.":
     "Het bestand bevat ook 1 back-up (export van een eerdere versie). Die wordt hier niet geïmporteerd – gebruik “Back-ups importeren” in de kaart “Back-ups”.",
   "The file also holds 1 firmware file (export of an earlier version). It is not imported here – use “Import firmware” in the card “Firmware & Storage”.":
@@ -1328,6 +1411,8 @@ export default {
   "The first {n} are shown.": "De eerste {n} worden getoond.",
   "The installed version of every device is stored.": "De geïnstalleerde versie van elk apparaat wordt bewaard.",
   "The IP address is not the LAN address of Home Assistant.": "Het IP-adres is niet het LAN-adres van Home Assistant.",
+  "The key is made for this Shelly only. The app never stores or logs it.":
+    "De sleutel wordt alleen voor deze Shelly gemaakt. De app slaat hem nooit op en logt hem nooit.",
   "The key is not written to the log.": "De sleutel wordt niet in het logboek geschreven.",
   "The key is shown after the backup until you confirm that you saved it, and it is not stored. Without it the backup cannot be restored – keep it safe.":
     "De sleutel wordt na de back-up getoond tot je bevestigt dat je hem hebt bewaard, en niet opgeslagen. Zonder sleutel kan de back-up niet worden teruggezet – bewaar hem goed.",
@@ -1352,6 +1437,8 @@ export default {
     "Het model van de apparaatback-up of van het apparaat is niet bekend – er is niets teruggezet",
   "The model of the device backup or of this device is not known. A device backup can only be imported for a device of the same model.":
     "Het model van de apparaatback-up of van dit apparaat is niet bekend. Een apparaatback-up kan alleen worden geïmporteerd voor een apparaat van hetzelfde model.",
+  "The new key is sent over the trusted HTTPS connection. If something goes wrong, the app keeps the certificate it trusts now.":
+    "De nieuwe sleutel wordt via de vertrouwde HTTPS-verbinding verzonden. Als er iets misgaat, houdt de app het certificaat dat ze nu vertrouwt.",
   "The new password could not be confirmed – the previously stored password was kept": "Het nieuwe wachtwoord kon niet worden bevestigd – het eerder opgeslagen wachtwoord is behouden",
   "The new password could not be confirmed – the previously stored password was kept ({error})": "Het nieuwe wachtwoord kon niet worden bevestigd – het eerder opgeslagen wachtwoord is behouden ({error})",
   "The newest backups of each device are kept, older ones are removed automatically; a backup marked “Kept” stays. 1–50, default 10": "De nieuwste back-ups van elk apparaat blijven bewaard, oudere worden automatisch verwijderd; een back-up gemarkeerd als “Bewaard” blijft staan. 1–50, standaard 10",
@@ -1372,7 +1459,11 @@ export default {
   "The password was not changed – the previous password still works": "Het wachtwoord is niet gewijzigd – het vorige wachtwoord werkt nog",
   "The password was not changed – the previous password still works ({error})": "Het wachtwoord is niet gewijzigd – het vorige wachtwoord werkt nog ({error})",
   "The passwords do not match.": "De wachtwoorden komen niet overeen.",
+  "The private key is sent to the Shelly once without encryption, because the Shelly only speaks HTTP until then.":
+    "De privésleutel wordt één keer onversleuteld naar de Shelly gestuurd, omdat de Shelly tot dan alleen HTTP spreekt.",
+  "The private key travels through your network once without encryption.": "De privésleutel gaat één keer onversleuteld door je netwerk.",
   "The protection could not be read ({error}): only the password stored in this app can be deleted.": "De beveiliging kon niet worden uitgelezen ({error}): alleen het in deze app opgeslagen wachtwoord kan worden verwijderd.",
+  "The removed certificate is no longer trusted.": "Het verwijderde certificaat wordt niet meer vertrouwd.",
   "The request reached the download server from {ips}, not from the device address {ip} – switch off the option “Serve downloads only to known Shellys” or check the network (NAT)": "Het verzoek bereikte de downloadserver vanaf {ips}, niet vanaf het apparaatadres {ip} – schakel de optie “Downloads alleen aan bekende Shelly’s leveren” uit of controleer het netwerk (NAT)",
   "The restore command did not reach the device.": "De herstelopdracht heeft het apparaat niet bereikt.",
   "The restore ended without a result.": "Het terugzetten eindigde zonder resultaat.",
@@ -1388,8 +1479,14 @@ export default {
   "The Shelly answers over HTTPS again – check it again": "De Shelly antwoordt weer via HTTPS – controleer hem opnieuw",
   "The Shelly applied the update but did not restart within {seconds} s": "De Shelly heeft de update toegepast, maar is niet binnen {seconds} s herstart",
   "The Shelly cannot reach the download server. An installation would fail like this.": "De Shelly bereikt de downloadserver niet. Een installatie zou zo mislukken.",
+  "The Shelly did not accept the certificate and key ({error}) – nothing was pinned":
+    "De Shelly heeft certificaat en sleutel niet geaccepteerd ({error}) – er is niets vastgelegd",
+  "The Shelly did not accept the removal of the certificate ({error})": "De Shelly heeft het verwijderen van het certificaat niet geaccepteerd ({error})",
+  "The Shelly did not answer after its restart – check it again later": "De Shelly heeft na zijn herstart niet geantwoord – controleer hem later opnieuw",
   "The Shelly did not answer over HTTP as the same device – nothing was changed":
     "De Shelly antwoordde via HTTP niet als hetzelfde apparaat – er is niets gewijzigd",
+  "The Shelly did not answer over HTTPS after its restart – nothing was pinned; check it again later":
+    "De Shelly heeft na zijn herstart niet via HTTPS geantwoord – er is niets vastgelegd; controleer hem later opnieuw",
   "The Shelly downloaded the firmware but still reports {version} – check the device log or the Shelly's web interface and try again with enabled websocket debugging": "De Shelly heeft de firmware gedownload, maar meldt nog steeds {version} – kijk in het apparaatlogboek of de webinterface van de Shelly en probeer het opnieuw met ingeschakelde websocket-debugging",
   "the Shelly downloads and writes the firmware": "de Shelly downloadt en schrijft de firmware",
   "the Shelly installs the update a second time (two-step update)": "de Shelly installeert de update een tweede keer (update in twee stappen)",
@@ -1403,10 +1500,15 @@ export default {
   "The Shelly never requested the firmware – is {url} reachable from the Shelly (IP of Home Assistant, port from the Network section)?": "De Shelly heeft de firmware nooit opgevraagd – is {url} bereikbaar vanaf de Shelly (IP van Home Assistant, poort uit de sectie Netwerk)?",
   "The Shelly no longer answers over HTTPS – nothing is sent over HTTP until you decide":
     "De Shelly antwoordt niet meer via HTTPS – er wordt niets via HTTP verzonden totdat je beslist",
+  "The Shelly now presents another certificate; review it in its status (“Certificate changed”).":
+    "De Shelly toont nu een ander certificaat; beoordeel het in zijn status (“Certificaat gewijzigd”).",
   "The Shelly only accepts HTTPS and its certificate is not trusted yet – review it in the device's status":
     "De Shelly accepteert alleen HTTPS en zijn certificaat wordt nog niet vertrouwd – beoordeel het in de status van het apparaat",
+  "The Shelly presents a different certificate than the one just created – nothing was pinned":
+    "De Shelly toont een ander certificaat dan het zojuist gemaakte – er is niets vastgelegd",
   "The Shelly presents a different certificate than the one you trusted – nothing is checked, installed or backed up until you decide":
     "De Shelly toont een ander certificaat dan het certificaat dat je vertrouwde – er wordt niets gecontroleerd, geïnstalleerd of geback-upt totdat je beslist",
+  "The Shelly presents its factory certificate now.": "De Shelly toont nu zijn fabriekscertificaat.",
   "The Shelly presents the trusted certificate again.": "De Shelly toont weer het vertrouwde certificaat.",
   "The Shelly refused or blocked the sign-in during the installation – settings not read again": "De Shelly heeft de aanmelding tijdens de installatie geweigerd of geblokkeerd – instellingen niet opnieuw gelezen",
   "The Shelly refused these access point settings as invalid (device answer: {error})": "De Shelly heeft deze instellingen van het toegangspunt als ongeldig geweigerd (antwoord van het apparaat: {error})",
@@ -1422,11 +1524,15 @@ export default {
     "De Shelly vereist HTTPS – controleer het apparaat opnieuw zodat de app overschakelt naar HTTPS",
   "The Shelly restarted unexpectedly before the update command (running for {seconds} s). Nothing was installed.": "De Shelly is onverwacht herstart vóór de updateopdracht (draait sinds {seconds} s). Er is niets geïnstalleerd.",
   "The Shelly restarts": "De Shelly herstart",
+  "The Shelly restarts once. This takes about a minute; you can close this dialog, the work goes on.":
+    "De Shelly herstart één keer. Dat duurt ongeveer een minuut; je kunt dit venster sluiten, het werk gaat door.",
   "the Shelly restarts with the new firmware": "de Shelly herstart met de nieuwe firmware",
   "The Shelly started the update": "De Shelly heeft de update gestart",
   "The Shelly still reports {version}. The update to {target} can run in two steps, but the second step did not finish – check the device, then install again": "De Shelly meldt nog steeds {version}. De update naar {target} kan in twee stappen verlopen, maar de tweede stap is niet voltooid – controleer het apparaat en installeer daarna opnieuw",
   "The Shelly streams its debug log over a websocket; the Diagnostics page of the Shelly web UI shows it live. Turn it off afterwards: the log may contain network and configuration details, and streaming uses device resources.": "De Shelly streamt zijn debuglog via een websocket; de pagina Diagnostiek van de Shelly-webinterface toont het live. Schakel het daarna uit: het log kan netwerk- en configuratiegegevens bevatten en streamen gebruikt apparaatresources.",
   "The Shelly temporarily blocks sign-ins (too many attempts) – wait a few minutes and try again": "De Shelly blokkeert aanmeldingen tijdelijk (te veel pogingen) – wacht een paar minuten en probeer het opnieuw",
+  "The Shelly took the removal but did not restart ({error}) – the certificate changes at its next restart":
+    "De Shelly heeft het verwijderen aangenomen maar is niet herstart ({error}) – het certificaat verandert bij zijn volgende herstart",
   "The Shelly update server could not be asked.": "De Shelly-updateserver kon niet worden bevraagd.",
   "The Shelly update server could not be asked. This stored version is offered for a manual installation at your own risk: it cannot be verified whether the device needs an intermediate version first. If it does, the device rejects the firmware.": "De Shelly-updateserver kon niet worden bevraagd. Deze opgeslagen versie wordt aangeboden voor een handmatige installatie op eigen risico: er kan niet worden gecontroleerd of het apparaat eerst een tussenversie nodig heeft. Zo ja, dan weigert het apparaat de firmware.",
   "The Shelly was checked meanwhile – nothing was changed, look at its status again":
@@ -1441,6 +1547,7 @@ export default {
   "The update stopped at {progress} %: no progress from the Shelly for {seconds} s": "De update is gestopt bij {progress} %: al {seconds} s geen voortgang van de Shelly",
   "The update stopped: no progress from the Shelly for {seconds} s": "De update is gestopt: al {seconds} s geen voortgang van de Shelly",
   "The user name must have 1–50 characters: letters, digits and symbols without spaces or colons": "De gebruikersnaam moet 1–50 tekens hebben: letters, cijfers en symbolen zonder spaties of dubbele punten",
+  "Then read what it presents: its factory certificate or plain HTTP": "Daarna lezen wat hij toont: zijn fabriekscertificaat of gewoon HTTP",
   "These keys stay in this app only until you confirm below that you saved them – they are not stored anywhere and are lost when the app restarts. Without its key a device backup cannot be restored.":
     "Deze sleutels blijven alleen in deze app tot je hieronder bevestigt dat je ze hebt bewaard – ze worden nergens opgeslagen en zijn weg na een herstart van de app. Zonder sleutel kan een apparaatback-up niet worden teruggezet.",
   "This app does not store it; storing can be turned on in Settings (“Store passwords of default configurations”).":
@@ -1448,6 +1555,9 @@ export default {
   "This backup is in the list already – there is nothing to import.": "Deze back-up staat al in de lijst – er valt niets te importeren.",
   "This backup is no longer in the app – it is added to the list with its original date.": "Deze back-up staat niet meer in de app – hij wordt met zijn oorspronkelijke datum aan de lijst toegevoegd.",
   "This backup was made on another device (MAC {mac}, model {model}); the device now has MAC {own}. A backup can only be restored to the device it was made on.": "Deze back-up is op een ander apparaat gemaakt (MAC {mac}, model {model}); het apparaat heeft nu MAC {own}. Een back-up kan alleen worden teruggezet op het apparaat waarop hij is gemaakt.",
+  "This cannot be undone. A Shelly with a factory certificate falls back to it; any other Shelly switches HTTPS off.":
+    "Dit kan niet ongedaan worden gemaakt. Een Shelly met fabriekscertificaat valt daarop terug; elke andere Shelly zet HTTPS uit.",
+  "This device backup is not in the list yet – it is added to it.": "Deze apparaatback-up staat nog niet in de lijst – hij wordt toegevoegd.",
   "This device backup was made on a {model}; the device now is a {own}. A device backup can only be restored to a device of the same model.": "Deze apparaatback-up is gemaakt op een {model}; het apparaat is nu een {own}. Een apparaatback-up kan alleen worden teruggezet op een apparaat van hetzelfde model.",
   "This device backup was made on a {model}; this device is a {own}. A device backup can only be imported for a device of the same model.":
     "Deze apparaatback-up is gemaakt op een {model}; dit apparaat is een {own}. Een apparaatback-up kan alleen worden geïmporteerd voor een apparaat van hetzelfde model.",
@@ -1470,10 +1580,13 @@ export default {
   "This file was made on another device (MAC {mac}, model {model}); this device has MAC {own}. A backup can only be imported for the device it was made on.": "Dit bestand is op een ander apparaat gemaakt (MAC {mac}, model {model}); dit apparaat heeft MAC {own}. Een back-up kan alleen worden geïmporteerd voor het apparaat waarop hij is gemaakt.",
   "This host is not in your local network. The Shellys download the firmware from this URL – use the LAN IP of Home Assistant.": "Deze host staat niet in je lokale netwerk. De Shelly’s downloaden de firmware van deze URL – gebruik het LAN-IP van Home Assistant.",
   "This is the device's own backup file, encrypted with the device key – not with a password of this app.": "Dit is het eigen back-upbestand van het apparaat, versleuteld met de apparaatsleutel – niet met een wachtwoord van deze app.",
+  "This is the factory certificate of the Shelly.": "Dit is het fabriekscertificaat van de Shelly.",
   "This key stays in this app only until you confirm below that you saved it – it is not stored anywhere and is lost when the app restarts. Without it the device backup cannot be restored.":
     "Deze sleutel blijft alleen in deze app tot je hieronder bevestigt dat je hem hebt bewaard – hij wordt nergens opgeslagen en is weg na een herstart van de app. Zonder sleutel kan de apparaatback-up niet worden teruggezet.",
   "This model": "Dit model",
   "This Shelly cannot keep a default configuration": "Deze Shelly kan geen standaardconfiguratie bewaren",
+  "This Shelly cannot take a certificate from the app (Gen2 or later with firmware 2.0 or later, no battery device)":
+    "Deze Shelly kan geen certificaat van de app overnemen (Gen2 of nieuwer met firmware 2.0 of nieuwer, geen batterijapparaat)",
   "This Shelly loaded from the server on {date}.": "Deze Shelly heeft op {date} van de server geladen.",
   "This stored version comes from an imported firmware store and Shelly has not confirmed it – it is only as trustworthy as the export you imported. It is offered for a manual installation at your own risk.": "Deze opgeslagen versie komt uit een geïmporteerde firmwareopslag en Shelly heeft hem niet bevestigd – hij is maar zo betrouwbaar als de geïmporteerde export. Hij wordt aangeboden voor een handmatige installatie op eigen risico.",
   "This text holds what a bug ticket on GitHub or a question in the forum needs. Names, IP addresses and MAC addresses are masked, passwords are never included.": "Deze tekst bevat wat een bugmelding op GitHub of een vraag op het forum nodig heeft. Namen, IP-adressen en MAC-adressen zijn onherkenbaar gemaakt, wachtwoorden zitten er nooit in.",
@@ -1489,6 +1602,8 @@ export default {
   "Trust this certificate?": "Dit certificaat vertrouwen?",
   "Trust {n} certificates?": "{n} certificaten vertrouwen?",
   "Trusted": "Vertrouwd",
+  "Trusted only if it is the one just created": "Alleen vertrouwd als het het zojuist gemaakte is",
+  "Trusted since": "Vertrouwd sinds",
   "Trusted since {date}": "Vertrouwd sinds {date}",
   "Try again": "Opnieuw proberen",
   "Tue": "di",
@@ -1508,6 +1623,8 @@ export default {
   "Unprotected": "Onbeveiligd",
   "Unread error entries in the log": "Ongelezen foutmeldingen in het log",
   "Unsaved changes": "Niet-opgeslagen wijzigingen",
+  "Until you confirm, nothing is checked, installed or backed up on this Shelly.":
+    "Tot je bevestigt, wordt er op deze Shelly niets gecontroleerd, geïnstalleerd of geback-upt.",
   "Unused": "Ongebruikt",
   "up to {size}": "tot {size}",
   "Up-To-Date": "Up-to-date",
@@ -1585,6 +1702,8 @@ export default {
   "Your approval is stored for this file (SHA-256).": "Je goedkeuring is voor dit bestand (SHA-256) opgeslagen.",
   "Your browser downloads the file …": "Je browser downloadt het bestand …",
   "Your browser downloads {file} in a moment.": "Je browser downloadt {file} zo meteen.",
+  "Your browser shows this fingerprint in the certificate details of the device page.":
+    "Je browser toont deze vingerafdruk in de certificaatdetails van de apparaatpagina.",
   "{action} for {name}?": "{action} voor {name}?",
   "{again} of {before} run again.": "{again} van {before} draaien weer.",
   "{done} done · {failed} failed · {skipped} skipped": "{done} gereed · {failed} mislukt · {skipped} overgeslagen",
@@ -1623,6 +1742,9 @@ export default {
   "{name}: backup of {time} restored – {n} points need attention.": "{name}: back-up van {time} teruggezet – {n} punten vragen aandacht.",
   "{name}: backup of {time} restored.": "{name}: back-up van {time} teruggezet.",
   "{name}: backup of {time} written, but the result could not be read back.": "{name}: back-up van {time} geschreven, maar het resultaat kon niet worden teruggelezen.",
+  "{name}: certificate action failed – {error}": "{name}: certificaatactie mislukt – {error}",
+  "{name}: certificate removed": "{name}: certificaat verwijderd",
+  "{name}: certificate replaced": "{name}: certificaat vervangen",
   "{name}: certificate trusted": "{name}: certificaat vertrouwd",
   "{name}: default configuration replaced. A factory reset restores today's setup.":
     "{name}: standaardconfiguratie vervangen. Een fabrieksreset herstelt de inrichting van vandaag.",
@@ -1634,6 +1756,7 @@ export default {
     "{name}: apparaatback-up van {time} verzonden, maar er is geen herstart van het apparaat gedetecteerd – controleer het apparaat.",
   "{name}: device backup of {time} written, but the device did not answer again.": "{name}: apparaatback-up van {time} geschreven, maar het apparaat antwoordde niet meer.",
   "{name}: device info reloaded": "{name}: apparaatinfo opnieuw geladen",
+  "{name}: HTTPS certificate set up": "{name}: HTTPS-certificaat ingesteld",
   "{name}: removed from the list": "{name}: uit de lijst verwijderd",
   "{name}: restoring the backup has finished.": "{name}: het terugzetten van de back-up is voltooid.",
   "{name}: the installation of {version} at {time} is cancelled. The update stays provided and can be installed or scheduled again.": "{name}: de installatie van {version} om {time} is geannuleerd. De update blijft aangeboden en kan opnieuw worden geïnstalleerd of gepland.",
@@ -1738,9 +1861,13 @@ export default {
   "“{name}” ({model}) only accepts encrypted connections (HTTPS). Its certificate is not trusted yet, so the app cannot check or update it.":
     "“{name}” ({model}) accepteert alleen versleutelde verbindingen (HTTPS). Zijn certificaat wordt nog niet vertrouwd, dus de app kan hem niet controleren of bijwerken.",
   "“{name}” is running": "“{name}” loopt",
+  "“{name}” now answers over HTTPS. The app trusts its new certificate.": "“{name}” antwoordt nu via HTTPS. De app vertrouwt zijn nieuwe certificaat.",
+  "“{name}” now presents its new certificate. The app trusts only the new one.":
+    "“{name}” toont nu zijn nieuwe certificaat. De app vertrouwt alleen nog het nieuwe.",
   "“{name}” presents a different certificate than the one you trusted. Nothing is checked, installed or backed up until you decide.":
     "“{name}” toont een ander certificaat dan het certificaat dat je vertrouwde. Er wordt niets gecontroleerd, geïnstalleerd of geback-upt tot je beslist.",
   "“{name}” refuses HTTPS, but the same Shelly answers over plain HTTP at {ip}. Nothing is checked, installed or backed up until you decide.":
     "“{name}” weigert HTTPS, maar dezelfde Shelly antwoordt via gewoon HTTP op {ip}. Er wordt niets gecontroleerd, geïnstalleerd of geback-upt tot je beslist.",
-  "“{name}” runs now: {action} on {devices}.": "“{name}” wordt nu uitgevoerd: {action} op {devices}."
+  "“{name}” runs now: {action} on {devices}.": "“{name}” wordt nu uitgevoerd: {action} op {devices}.",
+  "“{name}”: {error}": "“{name}”: {error}"
 };

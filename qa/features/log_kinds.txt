@@ -1615,6 +1615,94 @@ div.log key=000000000044
 | Pool pump: back to HTTP – HTTPS is switched off on the Shelly, its certificate is no longer trusted
 | demo
 ## entry
+div.log key=0000000000a0
+  span.num.sub
+    "04:10"
+  span.tag
+    "Device"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Bedroom shutter: certificate created by this app and trusted (SHA-256 C3:71:0D:A8)"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 04:10
+| Device
+| Success
+| Bedroom shutter: certificate created by this app and trusted (SHA-256 C3:71:0D:A8)
+| demo
+## entry
+div.log key=0000000000a1
+  span.num.sub
+    "04:08"
+  span.tag
+    "Device"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Hall: certificate replaced by a new one created by this app and trusted (SHA-256 8E:15:B0:4C)"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 04:08
+| Device
+| Success
+| Hall: certificate replaced by a new one created by this app and trusted (SHA-256 8E:15:B0:4C)
+| demo
+## entry
+div.log key=0000000000a2
+  span.num.sub
+    "04:06"
+  span.tag
+    "Device"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "Hall: certificate (SHA-256 8E:15:B0:4C) removed, no longer trusted – HTTPS is switched off on the Shelly"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 04:06
+| Device
+| Success
+| Hall: certificate (SHA-256 8E:15:B0:4C) removed, no longer trusted – HTTPS is switched off on the Shelly
+| demo
+## entry
+div.log key=0000000000a3
+  span.num.sub
+    "04:05"
+  span.tag
+    "Device"
+  div.log-body
+    span.tag.sev-warning
+      "Warning"
+    div
+      div
+        "Office desk: certificate removed, no longer trusted – the Shelly did not answer after its restart"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 04:05
+| Device
+| Warning
+| Office desk: certificate removed, no longer trusted – the Shelly did not answer after its restart
+| demo
+## entry
 div.log key=000000000045
   span.num.sub
     "04:04"
@@ -4474,6 +4562,102 @@ div.log-m key=000000000044
 | Device
 | Warning
 | Pool pump: back to HTTP – HTTPS is switched off on the Shelly, its certificate is no longer trusted
+| demo
+## entry
+div.log-m key=0000000000a0
+  div.log-head
+    span.num.sub
+      "04:10"
+    span.tag
+      "Device"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  div.log-sum
+    div.first
+      span
+        "Bedroom shutter: certificate created by this app and trusted (SHA-256 C3:71:0D:A8)"
+      span.user
+        "demo"
+-- text
+| 04:10
+| Device
+| Success
+| Bedroom shutter: certificate created by this app and trusted (SHA-256 C3:71:0D:A8)
+| demo
+## entry
+div.log-m key=0000000000a1
+  div.log-head
+    span.num.sub
+      "04:08"
+    span.tag
+      "Device"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  div.log-sum
+    div.first
+      span
+        "Hall: certificate replaced by a new one created by this app and trusted (SHA-256 8E:15:B0:4C)"
+      span.user
+        "demo"
+-- text
+| 04:08
+| Device
+| Success
+| Hall: certificate replaced by a new one created by this app and trusted (SHA-256 8E:15:B0:4C)
+| demo
+## entry
+div.log-m key=0000000000a2
+  div.log-head
+    span.num.sub
+      "04:06"
+    span.tag
+      "Device"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  div.log-sum
+    div.first
+      span
+        "Hall: certificate (SHA-256 8E:15:B0:4C) removed, no longer trusted – HTTPS is switched off on the Shelly"
+      span.user
+        "demo"
+-- text
+| 04:06
+| Device
+| Success
+| Hall: certificate (SHA-256 8E:15:B0:4C) removed, no longer trusted – HTTPS is switched off on the Shelly
+| demo
+## entry
+div.log-m key=0000000000a3
+  div.log-head
+    span.num.sub
+      "04:05"
+    span.tag
+      "Device"
+    span.tag.sev-warning
+      "Warning"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  div.log-sum
+    div.first
+      span
+        "Office desk: certificate removed, no longer trusted – the Shelly did not answer after its restart"
+      span.user
+        "demo"
+-- text
+| 04:05
+| Device
+| Warning
+| Office desk: certificate removed, no longer trusted – the Shelly did not answer after its restart
 | demo
 ## entry
 div.log-m key=000000000045

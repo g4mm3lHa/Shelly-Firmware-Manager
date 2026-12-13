@@ -671,7 +671,7 @@ async def test_device_that_requires_https_switches_to_https(mgr, net, monkeypatc
     assert entry["severity"] == "error" and entry["errors"] == 1
     view = next(d for d in mgr.public_state()["devices"] if d["id"] == B)
     assert view["cert"] == {
-        "state": "untrusted", "sha256": None, "since": None,
+        "state": "untrusted", "sha256": None, "since": None, "origin": None, "issuer": None,
         "seen": {"sha256": ":".join(f"{b:02X}" for b in CERT_ONE), "issuer": "CN=shelly, O=Allterco",
                  "not_before": "2025-01-01", "not_after": "2035-01-01"},
     }

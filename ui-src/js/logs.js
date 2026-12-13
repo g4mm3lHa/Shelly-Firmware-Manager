@@ -26,14 +26,23 @@ const LOG_FILTERS = {all: [t("All"), () => true], checks: [t("Checks"), e => e.k
 const logFilter = filterControl(Object.entries(LOG_FILTERS).map(([key, [label]]) => [key, label]),
   key => { ui.logFilter = key; render(true); });
 $("log-filter").replaceWith(logFilter.node);
+// What a Shelly shows after its certificate was removed (after of the entry; none: it did not answer after its restart)
+const REMOVED_AFTER = {factory: "the Shelly presents its factory certificate", http: "HTTPS is switched off on the Shelly",
+  none: "the Shelly did not answer after its restart"};
 /** Device entry: removed from the list, a held-back update offered now, a provided beta
  *  version withdrawn at the start (beta firmware switched off), a device certificate
- *  trusted (fingerprint shortened; replaced: it took the place of a former one), or a device
- *  that switched HTTPS off reached over HTTP again (the user's decision). */
+ *  trusted (fingerprint shortened; replaced: it took the place of a former one), a device
+ *  that switched HTTPS off reached over HTTP again (the user's decision), a certificate created
+ *  by this app and trusted (replaced: it took the place of a former one) or removed from the Shelly. */
 const deviceAction = e => e.action === "offered_now" ? `${e.device}: held update ${e.version || ""} offered now`
   : e.action === "beta_withdrawn" ? `${e.device}: beta version ${e.version || ""} withdrawn – beta firmware is switched off`
   : e.action === "certificate_trusted" ? `${e.device}: ${e.replaced ? "changed certificate" : "certificate"} trusted (SHA-256 ${e.fingerprint || "?"})`
   : e.action === "back_to_http" ? `${e.device}: back to HTTP – HTTPS is switched off on the Shelly, its certificate is no longer trusted`
+  : e.action === "certificate_created"
+    ? `${e.device}: ${e.replaced ? "certificate replaced by a new one" : "certificate"} created by this app and trusted (SHA-256 ${e.fingerprint || "?"})`
+  : e.action === "certificate_removed"
+    ? `${e.device}: certificate${e.fingerprint ? ` (SHA-256 ${e.fingerprint})` : ""} removed, no longer trusted – ${
+      REMOVED_AFTER[e.after] || REMOVED_AFTER.none}`
   : `${e.device}: removed from the list`;
 /** Firmware files read back from the disk after the store lost its list (kind "store"). */
 const adoptedCount = e => (e.adopted || []).length;
@@ -56,7 +65,8 @@ const SCHEDULE_EVENTS = {created: "created", changed: "changed", deleted: "delet
 const RUN_RESULTS = {ok: "okc", unreachable: "bad", refused: "bad"};
 // Backups of the device settings: one entry per stored, failed, removed, restored,
 // downloaded or imported backup, and one per run of "Back up now" over several devices
-const BACKUP_REASONS = {manual: "manual", update: "before update", downgrade: "before downgrade", schedule: "schedule", restore: "before restore"};
+const BACKUP_REASONS = {manual: "manual", update: "before update", downgrade: "before downgrade", schedule: "schedule", restore: "before restore",
+  uploaded: "uploaded"};
 const BACKUP_EVENTS = {stored: "stored", failed: "failed", pruned: "removed", deleted: "deleted", restored: "restored",
   restore_failed: "restore failed", downloaded: "downloaded", imported: "imported", run: "run",
   compared: "compared after the update", key_shown: "key shown", keys_shown: "keys shown", keys_deleted: "keys deleted",

@@ -1,30 +1,44 @@
 # Changelog
 
-## 3.15.4
+## 3.15.5
 
-Release candidate. **Import backup** also takes a device backup (ZIP file) that a Shelly
-of the same model made itself.
+Release candidate. The app can set up, replace and remove an HTTPS certificate on a
+Shelly (Gen2 or later, firmware 2.0 or later) and pins it without a trust dialog.
 
 Changes in rc1
 
 Added
-- Backups dialog of a device: **Import backup** takes a device backup (`.zip`) without a
-  password; it must be encrypted and its manifest must name the model of the device.
-- An imported device backup is stored for the device of the dialog, listed as "Uploaded",
-  "Imported" and "Kept", with firmware and date of its manifest.
+- Device details: new section "HTTPS certificate" (status, origin, SHA-256) replaces
+  the row "Certificate"; buttons set up, replace or remove a certificate of the app.
+- Set up on a Shelly reached over HTTP: the app creates a self-signed EC P-256
+  certificate for its IP address, sends it with its key (`Shelly.PutHTTPServerCert`,
+  `Shelly.PutHTTPServerKey`) and restarts the Shelly.
+- Replace and remove on a Shelly with a trusted certificate; after removal a factory
+  certificate is reviewed again, otherwise "Back to HTTP" follows.
+- Gen2 or later with firmware 2.0 or later, not battery devices; progress dialog with
+  four steps, result with the fingerprint, new activity log entries.
 
-Changed
-- Restore of an imported device backup: always "Another device of the same model"
-  (yellow), as its origin cannot be checked; its key is asked for at the restore.
+Security
+- The private key exists only in memory while the action runs and is never stored or
+  logged; at setup it travels once unencrypted over HTTP (confirmed with a tick).
+- A certificate is pinned without the trust dialog only when the Shelly presents exactly
+  the one just created; otherwise nothing is pinned.
+- New package `cryptography` (with `cffi`, `pycparser`) makes the key and certificate.
 
-Changes in rc2
+## 3.15.4
+
+Released 2026-12-13. **Import backup** also takes a device backup (ZIP file) that a Shelly
+of the same model made itself, optionally with its key.
 
 Added
-- Import of a device backup: while **Store keys of device backups** is on, an optional
-  key field stores its key with it; only the device checks the key, at the restore.
-
-Changed
-- An imported device backup is listed as "Uploaded" and "Kept" only, without "Imported".
+- Backups dialog of a device: **Import backup** takes a device backup (`.zip`) without a
+  password; it must be encrypted and its manifest must name the model of the device.
+- An imported device backup is stored for the device of the dialog, listed as "Uploaded"
+  and "Kept", with firmware and date of its manifest.
+- While **Store keys of device backups** is on, an optional key field stores its key with
+  it; only the device checks the key, at the restore.
+- Restore of an imported device backup: always "Another device of the same model"
+  (yellow), as its origin cannot be checked.
 
 ## 3.15.3
 

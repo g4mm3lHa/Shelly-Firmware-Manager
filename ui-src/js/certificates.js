@@ -1,15 +1,21 @@
 // Certificates of Shellys reached over HTTPS: the status pill that asks for a review, the
 // dialogs "Trust this certificate?", "Certificate changed", "Back to HTTP?" and "Trust n
-// certificates?", the hint lines above the device list and the text of the row "Certificate"
-// of the device details. The server names the state of every device in the field cert (null
+// certificates?", the hint lines above the device list, the section "HTTPS certificate" of the
+// device details and the dialogs that set up, replace or remove a certificate created by this
+// app. The server names the state of every device in the field cert (null
 // for HTTP): {state: trusted|untrusted|changed|https_off, sha256 (pinned, "AB:CD:…"), since,
 // seen {sha256, issuer, not_before, not_after} (the certificate presented at the last failed
-// attempt)}; https_off: the Shelly (pinned or not) refuses HTTPS while the same device answers over HTTP.
+// attempt), origin (app|factory|other|null: who made the pinned certificate), issuer (of the pin)};
+// https_off: the Shelly (pinned or not) refuses HTTPS while the same device answers over HTTP.
+// cert_offer (setup|manage|null) names what the app can do with the device's certificate,
+// cert_blocker why it cannot start now; the app-wide cert_job follows the one running action.
 import {
-  api, box, bulkResults, checkbox, closeModal, confirmDialog, devUrl, el, icon, message, messageBody, modal, modalOpen, readFirst, section, shaRow, t,
-  table, tn, toast, ui, valueList, warnBox,
+  api, box, bulkResults, checkLine, checkbox, closeModal, confirmDialog, devUrl, el, icon, message, messageBody, modal, modalOpen, readFirst, section,
+  setTip, shaRow, t, table, tn, toast, ui, valueList, warnBox,
 } from "./core.js";
 import {render} from "./main.js";
+import {follow} from "./backups.js";
+import {blockerText} from "./devices.js";
 import {serverText} from "./server-texts.js";
 
 // ---- State
@@ -24,8 +30,8 @@ export const httpsOff = d => !!d && !!d.cert && d.cert.state === "https_off";
 const waiting = devices => (devices || []).filter(d => d.cert && d.cert.state === "untrusted" && !d.ignored && !d.removed);
 // Devices that switched HTTPS off and are neither ignored nor removed (their own hint line)
 const switchedOff = devices => (devices || []).filter(d => httpsOff(d) && !d.ignored && !d.removed);
-/** Text of the row "Certificate" of the device details (null for a device reached over HTTP). */
-export function certificateState(d) {
+/** Text of the row "Status" of the section "HTTPS certificate" (null for a device reached over HTTP). */
+function certificateState(d) {
   if (!d.cert) return null;
   if (d.cert.state === "changed") return t("Changed");
   if (d.cert.state === "https_off") return t("HTTPS switched off");
@@ -196,4 +202,259 @@ function bulkResult(title, results) {
   const text = r => r.result === "ok" ? t("Certificate trusted") : r.result === "skipped" ? t("Skipped: {reason}", {reason: serverText(r.message)}) :
     serverText(r.message);
   modal(`${title} – ${t("result")}`, bulkResults(results, text), [{text: t("Close"), kind: "primary"}], "lock");
+}
+
+
+// ---- Section "HTTPS certificate" of the device details
+// Text of the row "Origin" per origin of the pinned certificate ("other": the issuer itself)
+const ORIGINS = {app: () => t("Created by this app"), factory: () => t("Factory certificate (Shelly)")};
+/** Text of the row "Origin": who made the pinned certificate (null: not known, row hidden). */
+const originText = c => c && c.origin ? (ORIGINS[c.origin] ? ORIGINS[c.origin]() : c.issuer || null) : null;
+/** Button of the section; while cert_blocker names a reason it is greyed out with the reason as tooltip. */
+function offerButton(d, label, open) {
+  const b = el("button", label, "small"); b.type = "button";
+  if (d.cert_blocker) { b.disabled = true; setTip(b, t("Not available – {reason}", {reason: serverText(blockerText(d.cert_blocker, d))})); }
+  b.onclick = () => { if (!b.disabled) open(d); };
+  return b;
+}
+/** Section "HTTPS certificate" of the device details: status (HTTP: none), origin and the
+ *  pinned fingerprint; below them "Set up HTTPS certificate" (cert_offer setup) or "Replace
+ *  certificate" and "Remove certificate" (cert_offer manage) like the button of "Backups". */
+export function certificateSection(d) {
+  const c = d.cert, offer = d.cert_offer;
+  const buttons = offer === "setup" ? [offerButton(d, t("Set up HTTPS certificate"), openSetup)]
+    : offer === "manage" ? [offerButton(d, t("Replace certificate"), openReplace), offerButton(d, t("Remove certificate"), openRemove)] : [];
+  return section(t("HTTPS certificate"), valueList([[t("Status"), c ? certificateState(d) : t("None – the Shelly is reached over HTTP")],
+    [t("Origin"), originText(c)], c && c.sha256 ? shaRow(c.sha256) : [null, null]]),
+  buttons.length ? box("div", "bk-more cert-btns", ...buttons) : null);
+}
+
+// ---- Set up, replace, remove
+const SETUP_TITLE = () => t("Set up HTTPS certificate?");
+const REPLACE_TITLE = () => t("Replace HTTPS certificate?");
+const REMOVE_TITLE = () => t("Remove HTTPS certificate?");
+// Server texts of a failed job that get a hint below the error (the English originals)
+const CERT_MISMATCH = "The Shelly presents a different certificate than the one just created – nothing was pinned";
+const CERT_TIMEOUT = "The Shelly did not answer over HTTPS after its restart – nothing was pinned; check it again later";
+const CERT_REMOVE_TIMEOUT = "The Shelly did not answer after its restart – check it again later";
+/** "<name> · <IP>" of a device. */
+const nameIp = d => [d.name, d.ip].filter(Boolean).join(" · ");
+/** Model of a device for the explanations ("Shelly" while unknown). */
+const modelOf = d => d.model || d.type || "Shelly";
+/** Section "New certificate": what the app creates (self-signed EC P-256 for the IP address, 10 years). */
+const newSection = d => section(t("New certificate"), valueList([[t("Device"), nameIp(d)], [t("Type"), t("Self-signed, EC P-256")],
+  [t("Issued for"), t("IP address {ip}", {ip: d.ip || "–"})], [t("Valid"), t("10 years")]]));
+/** Section "Current certificate": origin, issuer (factory certificate), since when it is trusted and its fingerprint. */
+const currentSection = d => section(t("Current certificate"), valueList([[t("Origin"), originText(d.cert)],
+  [t("Issued by"), d.cert.origin === "factory" ? d.cert.issuer : null], [t("Trusted since"), d.cert.since], shaRow(d.cert.sha256)]));
+/** Step 2 of the three dialogs of device d: the yellow question, the hint, the required tick and the red
+ *  button; "Back" returns to step 1. send() starts the job (an error keeps the title). */
+function confirmStep(d, {kind, title, titleIcon, question, hint, tick, button, back, send}) {
+  const [ack, ackLabel] = checkbox(tick);
+  confirmDialog({title, icon: titleIcon, button, cancel: t("Back"), back, ack,
+    content: [messageBody(question, "warning"), el("p", hint, "hint"), ackLabel],
+    action: async () => { await send(); keepJob({id: d.id, toast: false}); openProgress(kind, d, d.id); }});
+}
+/** "Set up HTTPS certificate?" of a device reached over HTTP: step 1 explains what happens,
+ *  the new certificate and – yellow – that the key travels once without encryption; blue
+ *  "Continue" leads to the confirmation with its required tick. */
+function openSetup(d) {
+  modal(SETUP_TITLE(), [
+    el("p", [t("The app creates a certificate for “{name}” ({model}), stores it on the Shelly and restarts it.", {name: d.name, model: modelOf(d)}),
+      t("From then on the app reaches this Shelly over HTTPS only and accepts exactly this certificate.")].join(" ")),
+    newSection(d),
+    warnBox([[t("The private key is sent to the Shelly once without encryption, because the Shelly only speaks HTTP until then."),
+      t("Anyone able to read along in your network at that moment can copy the key.")].join(" "),
+    t("The key is made for this Shelly only. The app never stores or logs it.")]),
+    el("p", t("Browsers show a warning for a self-signed certificate. If something goes wrong, nothing is trusted and the Shelly stays on HTTP."), "hint")],
+  [{text: t("Cancel"), cancel: true}, {text: t("Continue"), kind: "primary", action: async () => {
+    confirmStep(d, {kind: "setup", title: SETUP_TITLE(), titleIcon: "lock",
+      question: t("Set up the certificate on “{name}” now? The Shelly restarts and is not reachable for about a minute.", {name: d.name}),
+      hint: t("The private key travels through your network once without encryption."), tick: t("I understand that the key is sent unencrypted once"),
+      button: t("Set up certificate"), back: () => openSetup(d),
+      send: () => api(`${devUrl(d)}/certificate/create`, {confirm: true, acknowledged: true, replace: false})});
+  }}], "lock");
+}
+/** "Replace HTTPS certificate?" of a trusted device: the current and the new certificate; a
+ *  factory certificate gets the yellow warning that others stop trusting the device. Sent over
+ *  the pinned connection, so no hint about an unencrypted key. */
+function openReplace(d) {
+  modal(REPLACE_TITLE(), [
+    el("p", [t("The app creates a new certificate for “{name}” ({model}), replaces the one on the Shelly and restarts it.", {name: d.name, model: modelOf(d)}),
+      t("The app then accepts only the new certificate.")].join(" ")),
+    currentSection(d), newSection(d),
+    d.cert.origin === "factory" ? warnBox([[t("This is the factory certificate of the Shelly."),
+      t("Browsers, apps and other Shellys that trust Shelly's certificates do not trust the new self-signed one.")].join(" "),
+    t("The factory certificate is not lost: “Remove certificate” brings it back.")]) : null,
+    el("p", t("The new key is sent over the trusted HTTPS connection. If something goes wrong, the app keeps the certificate it trusts now."), "hint")]
+    .filter(Boolean),
+  [{text: t("Cancel"), cancel: true}, {text: t("Continue"), kind: "primary", action: async () => {
+    confirmStep(d, {kind: "replace", title: REPLACE_TITLE(), titleIcon: "lock",
+      question: t("Replace the certificate of “{name}” now? The Shelly restarts and is not reachable for about a minute.", {name: d.name}),
+      hint: d.cert.since ? t("The certificate trusted since {date} is no longer accepted afterwards.", {date: d.cert.since})
+        : t("The certificate trusted now is no longer accepted afterwards."),
+      tick: t("Replace the existing certificate"), button: t("Replace certificate"), back: () => openReplace(d),
+      send: () => api(`${devUrl(d)}/certificate/create`, {confirm: true, acknowledged: true, replace: true})});
+  }}], "lock");
+}
+/** "Remove HTTPS certificate?" of a trusted device (red trash icon): what is removed, the
+ *  current certificate and both ways it can end (factory certificate back, or HTTPS off); a
+ *  device that presents its factory certificate gets the yellow warning that it likely changes nothing. */
+function openRemove(d) {
+  modal(REMOVE_TITLE(), [
+    el("p", [
+      t("The app removes the certificate from “{name}” ({model}), together with its key and the CA bundle for client certificates, and restarts the Shelly.",
+        {name: d.name, model: modelOf(d)}), t("The app no longer trusts the removed certificate.")].join(" ")),
+    currentSection(d),
+    section(t("Afterwards"), box("ul", "prechk cert-after",
+      checkLine("warn", t("Shelly with a factory certificate"),
+        t("It always falls back to its factory certificate. HTTPS stays on; you confirm the factory certificate in “Trust this certificate?”.")),
+      checkLine("warn", t("Shelly without a factory certificate"),
+        t("HTTPS is off. You confirm “Back to HTTP?”; the password of the Shelly then travels unencrypted in your network.")))),
+    d.cert.origin === "factory" ? warnBox([[t("The Shelly presents its factory certificate now."),
+      t("Removing it changes nothing in the end: the Shelly restores it at the restart, and you have to trust it again.")].join(" ")]) : null,
+    el("p", t("Until you confirm, nothing is checked, installed or backed up on this Shelly."), "hint")].filter(Boolean),
+  [{text: t("Cancel"), cancel: true}, {text: t("Continue"), kind: "primary", action: async () => {
+    confirmStep(d, {kind: "remove", title: REMOVE_TITLE(), titleIcon: "delete",
+      question: t("Remove the certificate from “{name}” now? The Shelly restarts and is not reachable for about a minute.", {name: d.name}),
+      hint: t("This cannot be undone. A Shelly with a factory certificate falls back to it; any other Shelly switches HTTPS off."),
+      tick: t("Remove the certificate and no longer trust it"), button: t("Remove certificate"), back: () => openRemove(d),
+      send: () => api(`${devUrl(d)}/certificate/remove`, {confirm: true, acknowledged: true})});
+  }}], "delete");
+}
+
+// ---- Progress and result
+// Steps of a certificate job as the server reports them (cert_job.step); a removal has no "create",
+// and its restart line includes reading what the Shelly presents afterwards
+const JOB_STEPS = {setup: ["create", "send", "restart", "verify"], replace: ["create", "send", "restart", "verify"], remove: ["send", "restart"]};
+// Title and title icon per kind of job
+const JOB_TITLES = {setup: [SETUP_TITLE, "lock"], replace: [REPLACE_TITLE, "lock"], remove: [REMOVE_TITLE, "delete"]};
+// States read without a job before the progress dialog closes (the job was closed elsewhere)
+const MISSING_POLLS = 3;
+// Key of the job this browser tab started (sessionStorage: kept across a reload of the page)
+const JOB_KEY = "shelly-firmware-manager:cert-job";
+/** The job this tab started: {id (the device ID = the job's id), toast (true: its dialog was
+ *  closed while it ran, its end shows a toast)}; null: none. certJobDone follows it. */
+let mine = (() => {
+  try { const v = JSON.parse(window.sessionStorage.getItem(JOB_KEY) || "null"); return v && typeof v.id === "string" ? v : null; }
+  catch (e) { return null; }   // storage blocked or damaged: nothing to follow
+})();
+// States read in a row without the job of this tab (certJobDone forgets it after MISSING_POLLS)
+let mineMissing = 0;
+/** Remember the job of this tab (null forgets it); without browser storage for this page only. */
+function keepJob(value) {
+  mine = value; mineMissing = 0;
+  try { if (value) window.sessionStorage.setItem(JOB_KEY, JSON.stringify(value)); else window.sessionStorage.removeItem(JOB_KEY); }
+  catch (e) { /* page only */ }
+}
+/** The device of a job in the state (the job's id is the device ID; else by the name it names). */
+const jobDevice = (s, job) => (s.devices || []).find(x => x.id === job.id) || (s.devices || []).find(x => x.name === job.device) || {name: job.device};
+/** Forget a finished job here and on the server (the close route has no effect while it runs). */
+const closeJob = () => { keepJob(null); return api("api/devices/certificate/close", {}).catch(() => {}); };
+/** Lines of the check list per step of the job (title, text below it). */
+function stepLines(job, d) {
+  const over = job.kind === "setup" ? t("Over HTTP to {ip}", {ip: d.ip || "–"}) : t("Over HTTPS to {ip}", {ip: d.ip || "–"});
+  if (job.kind === "remove") {
+    return [[t("Remove the certificate from the Shelly"), over],
+      [t("Restart the Shelly"), t("Then read what it presents: its factory certificate or plain HTTP")]];
+  }
+  return [[t("Create key and certificate"), t("In this app, in memory only")], [t("Send both to the Shelly"), over], [t("Restart the Shelly"), null],
+    [t("Read the certificate over HTTPS and compare it"), t("Trusted only if it is the one just created")]];
+}
+/** Progress of the certificate job of kind with the given id (the device ID; cert_job of the
+ *  state): one line per step, the running one with a spinner. The dialog may be closed
+ *  meanwhile – also before the state named the job – the job goes on and its end shows a toast;
+ *  once finished the result replaces it. */
+function openProgress(kind, d, id) {
+  const list = el("ul", null, "prechk"), head = box("div", null, list), note = el("p", null, "hint");
+  head.setAttribute("role", "status");
+  let job = null, missing = 0;
+  const [title, titleIcon] = JOB_TITLES[kind] || JOB_TITLES.setup;
+  const draw = (current, dev) => {
+    const steps = JOB_STEPS[current.kind] || JOB_STEPS.setup, failed = current.finished && !current.ok;
+    const pos = steps.indexOf(current.step), at = current.finished && current.ok ? steps.length : pos < 0 ? steps.length - 1 : pos;
+    const state = i => i < at ? "ok" : i === at ? (failed ? "err" : "run") : "wait";
+    list.replaceChildren(...stepLines(current, dev).map(([name, text], i) => checkLine(state(i), name, text)));
+  };
+  draw({kind, step: (JOB_STEPS[kind] || JOB_STEPS.setup)[0]}, d);
+  note.textContent = t("The Shelly restarts once. This takes about a minute; you can close this dialog, the work goes on.");
+  const close = async () => {
+    if (job && job.finished) await closeJob(); else keepJob({id, toast: true});
+    closeModal();
+  };
+  modal(title(), [head, note], [{text: t("Close"), cancel: true, action: close}], titleIcon);
+  follow(head, s => {
+    job = s.cert_job && s.cert_job.id === id ? s.cert_job : null;
+    if (!job && ++missing < MISSING_POLLS) return false;   // the state may not name the job just started yet
+    if (!job) { keepJob(null); closeModal(); return true; }   // closed elsewhere
+    const dev = jobDevice(s, job);
+    draw(job, dev);
+    if (!job.finished) return false;
+    showResult(job, dev);
+    return true;
+  });
+}
+// Hint below the error of a failed job per kind and server text. A failed replacement leaves the
+// Shelly presenting another certificate than the pinned one: its status shows "Certificate changed"
+const ERROR_HINTS = {
+  setup: {[CERT_MISMATCH]: () => t("Remove the certificate in the web UI of the Shelly (Settings → TLS configuration) or try again."),
+    [CERT_TIMEOUT]: () => t("Check the Shelly, then use “Check for updates”: if it answers over HTTPS, the app asks you to trust its certificate.")},
+  replace: {[CERT_MISMATCH]: () => t("The Shelly now presents another certificate; review it in its status (“Certificate changed”)."),
+    [CERT_TIMEOUT]: () => t(
+      "Check the Shelly, then use “Check for updates”: if it presents the new certificate, review it in its status (“Certificate changed”).")},
+  remove: {[CERT_REMOVE_TIMEOUT]: () => [t("The removed certificate is no longer trusted."),
+    t("Once the Shelly answers, its status asks you to trust its certificate or to go back to HTTP.")].join(" ")},
+};
+/** Result of a finished job: the new certificate (setup, replace), the way on after a removal
+ *  (blue button to "Review certificate" or "Back to HTTP"), or the error with a hint. Every
+ *  way of closing forgets the job on the server. */
+function showResult(job, d) {
+  const [title, titleIcon] = JOB_TITLES[job.kind] || JOB_TITLES.setup;
+  const close = async () => { await closeJob(); closeModal(); };
+  const closeButton = {text: t("Close"), cancel: true, action: close};
+  if (!job.ok) {
+    const hint = (ERROR_HINTS[job.kind] || ERROR_HINTS.setup)[job.error];
+    const error = job.error ? serverText(job.error) : t("The certificate was not changed.");
+    const text = t("“{name}”: {error}", {name: d.name || job.device || "–", error});
+    modal(title(), [messageBody(text, "error"), hint ? el("p", hint(), "hint") : null].filter(Boolean), [closeButton], titleIcon);
+    return;
+  }
+  if (job.kind === "remove") {
+    const off = job.after === "http";
+    const text = off ? t("Certificate removed. HTTPS is now off on “{name}”; the Shelly answers over plain HTTP at {ip}.", {name: d.name, ip: d.ip || "–"})
+      : t("Certificate removed. “{name}” fell back to its factory certificate and still answers over HTTPS only.", {name: d.name});
+    const next = async () => { await closeJob(); if (d.id && d.cert) openCertificate(d); else closeModal(); };
+    modal(title(), [messageBody(text, "success"), el("p", off ? t("Nothing is checked, installed or backed up until you confirm the way back to HTTP.")
+      : t("Nothing is checked, installed or backed up until you trust the factory certificate."), "hint")],
+    [closeButton, {text: off ? t("Back to HTTP") : t("Review certificate"), kind: "primary", action: next}], titleIcon);
+    return;
+  }
+  const text = job.kind === "replace" ? t("“{name}” now presents its new certificate. The app trusts only the new one.", {name: d.name})
+    : t("“{name}” now answers over HTTPS. The app trusts its new certificate.", {name: d.name});
+  modal(title(), [messageBody(text, "success"),
+    section(t("Certificate"), valueList([[t("Device"), nameIp(d)],
+      [t("Valid"), job.not_before && job.not_after ? t("{from} to {to}", {from: job.not_before, to: job.not_after}) : null],
+      job.sha256 ? shaRow(job.sha256) : [null, null]])),
+    el("p", t("Your browser shows this fingerprint in the certificate details of the device page."), "hint")], [closeButton], titleIcon);
+}
+/** Called with every new state, for the job this tab started (also before a reload): while its
+ *  dialog is closed it opens again with the progress or the result (the page was loaded anew)
+ *  once no other dialog is open; a job whose dialog was closed while it ran shows a toast once
+ *  it has finished (success or its error), then it is forgotten on the server. A job missing
+ *  from MISSING_POLLS states in a row (closed elsewhere) is forgotten. */
+export function certJobDone(s) {
+  if (!mine) return;
+  const job = s.cert_job && s.cert_job.id === mine.id ? s.cert_job : null;
+  if (!job) { if (++mineMissing >= MISSING_POLLS) keepJob(null); return; }
+  mineMissing = 0;
+  if (!mine.toast) { if (!modalOpen()) openProgress(job.kind, jobDevice(s, job), job.id); return; }
+  if (!job.finished) return;
+  keepJob(null);
+  const vars = {name: job.device};
+  if (job.ok) {
+    toast(job.kind === "remove" ? t("{name}: certificate removed", vars) : job.kind === "replace" ? t("{name}: certificate replaced", vars)
+      : t("{name}: HTTPS certificate set up", vars));
+  }
+  else toast(t("{name}: certificate action failed – {error}", {name: job.device, error: serverText(job.error) || "–"}), true);
+  closeJob();
 }

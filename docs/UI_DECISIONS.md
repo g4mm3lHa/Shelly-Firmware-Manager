@@ -7,7 +7,7 @@ store, downloads) are not part of these files.
 
 | Part | Content | Read when you change |
 |---|---|---|
-| `docs/ui/devices.md` | Devices table, sections, filter, removed devices, no usable address, Other Shellys, host name column, sorting, battery devices, action icons, device settings dialog, phone tiles, Getting started, Security strip, areas, not reachable, bug ticket text, comparison after update, CSV | Devices tab, `devices.js`, `device-settings.js`, `diagnosis.js`, `overview.js` |
+| `docs/ui/devices.md` | Devices table, sections, filter, removed devices, no usable address, Other Shellys, host name column, sorting, battery devices, action icons, device settings dialog, phone tiles, Getting started, Security strip, areas, not reachable, bug ticket text, comparison after update, CSV, HTTPS certificates of Shellys (trust dialogs, set up / replace / remove) | Devices tab, `devices.js`, `device-settings.js`, `diagnosis.js`, `overview.js` |
 | `docs/ui/firmware.md` | Firmware tab: cards, filter, unknown files, sorting, upload, downgrade icon | Firmware tab, `firmware.js` |
 | `docs/ui/schedules.md` | Schedules tab: schedules card, scheduled installations card, schedule dialog, Run now, log entries of runs | Schedules tab, `schedules.js` |
 | `docs/ui/backups.md` | Backups tab: cards, reasons, kept, download, import, Back up now, restore (steps, progress, result), keys in the backup export | Backups tab, `backups.js` |

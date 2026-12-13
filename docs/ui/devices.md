@@ -554,10 +554,62 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   least one Shelly switched HTTPS off (not ignored, not removed), above the trust line: "1
   Shelly no longer answers over HTTPS" / "n Shellys no longer answer over HTTPS", "Review";
   one device: "Back to HTTP?", several: the filter Attention (each one is decided on its own).
-- **Device details:** row "Certificate" in section Device (phones: in the tile details)
-  for Shellys reached over HTTPS: "Trusted since <date>", "Not trusted yet", "Changed" or
-  "HTTPS switched off";
-  none for HTTP. The IP link, "Open web UI" and the Diagnostics link accept `https://`.
+- **Device details:** the own section "HTTPS certificate" (3.15.5, below) replaces the row
+  "Certificate" of section Device. The IP link, "Open web UI" and the Diagnostics link accept
+  `https://`.
+
+## HTTPS certificate of a Shelly (3.15.5, mockups `3.15.5`, approved 2026-12-13)
+- **Section "HTTPS certificate"** in the device details dialog after "Device" (phones too:
+  only in the "Device details" dialog; the tile details show no certificate rows), buttons
+  below like "Backups". Rows: Status (http: "None – the Shelly is reached
+  over HTTP"; https: the text of the former row, "Trusted since <date>", "Not trusted yet",
+  "Changed" or "HTTPS switched off"), Origin ("Created by this app" / "Factory certificate
+  (Shelly)" / the issuer for another one; row hidden when unknown, e.g. a pin of an older
+  version), SHA-256 (pinned fingerprint, monospace, wraps).
+- **Buttons** by the state field `cert_offer`: http device (Gen2+, firmware 2.0+, no battery
+  device) "Set up HTTPS certificate"; trusted https device "Replace certificate" and "Remove
+  certificate"; untrusted, changed, HTTPS switched off or no offer: no button. While the
+  server names a blocker (`cert_blocker`) the buttons are disabled with it as tooltip.
+- **Three dialogs** (set up, replace, remove), lock icon (remove: red trash icon), two steps:
+  step 1 explanation and blue "Continue" (Cancel); step 2 warning, REQUIRED tick, red button,
+  "Back" returns to step 1. Ticks: "I understand that the key is sent unencrypted once" (set
+  up), "Replace the existing certificate", "Remove the certificate and no longer trust it".
+- **Set up, step 1:** yellow hint that the private key travels once unencrypted over HTTP;
+  table "New certificate" (Device, Type "Self-signed, EC P-256", Issued for "IP address <ip>",
+  Valid "10 years"). **Replace:** no plaintext hint (sent over the pinned connection); a
+  factory certificate (`cert.origin` "factory") adds a yellow warning that browsers, apps
+  and other Shellys stop trusting it and that "Remove certificate" brings it back.
+- **Remove, step 1:** section "Afterwards" with both outcomes: Shelly with a factory
+  certificate (it presents it again, reviewed in "Trust this certificate?"; the old pin is
+  dropped) and without (HTTPS off, "Back to HTTP?" follows). A factory certificate adds a
+  yellow warning: removing probably changes nothing, costs a restart and a new review.
+- **Progress dialog:** set up and replace: four steps "Create key and certificate" (in this
+  app, in memory only), "Send both to the Shelly" (over HTTP / HTTPS to <ip>), "Restart the
+  Shelly", "Read the certificate over HTTPS and compare it" (trusted only if it is the one
+  just created), driven by `cert_job.step`. A removal shows two steps: "Remove the
+  certificate from the Shelly" (over HTTPS to <ip>) and "Restart the Shelly" ("Then read what
+  it presents: its factory certificate or plain HTTP"; the server's step "verify", if sent,
+  stays on this line). Closable ("Close", X, Escape) at any time, also before the state names
+  the job: the browser tab remembers the job it started by the device ID (session storage),
+  the job goes on and a toast reports the end (ok or error), then the job is closed. A reload
+  of that tab while the job is listed in `cert_job` opens the progress again (or the result,
+  once finished) as soon as no other dialog is open; after a closed dialog the reload still
+  shows the toast. Other browsers and tabs show nothing; the device row updates as usual
+  and a finished job stays in the state until it is closed or the next job starts.
+  **Result:** check mark, Device, Valid, SHA-256; closing a finished result sends
+  `certificate/close`.
+- **Error dialogs** (`cert_job.error`, mockup rows 9/10): the device first ("“<name>”:
+  <server text>"), then a hint per kind: set up – different certificate: "Remove the
+  certificate in the web UI of the Shelly … or try again", no answer over HTTPS: "Check the
+  Shelly, then use “Check for updates” …"; replace – different certificate: "The Shelly now
+  presents another certificate; review it in its status (“Certificate changed”)", no answer:
+  "… if it presents the new certificate, review it in its status (“Certificate changed”)";
+  remove – no answer: the removed certificate is no longer trusted, the status asks once the
+  Shelly answers. A refusal by the Shelly has no hint.
+- **Remove result:** progress, then the result with a blue button to the existing dialog:
+  "Review certificate" (the Shelly shows its factory certificate) or "Back to HTTP" (HTTPS
+  off). Log entries `certificate_created` / `certificate_removed` render like
+  `certificate_trusted`.
 
 ## Default configuration (3.15.0, PLAN.md points 12–16, mockups `3.15.0-native-backup/7`–`9`, `11`)
 - **Marker:** yellow pill "Default config" next to the status (like "Ignored", phones 26 px)

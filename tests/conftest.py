@@ -115,6 +115,16 @@ class FakeNet:
         self.other_device = {}
         self.auth_lookups = []  # device info requests that looked up the stored credentials (by origin)
         self.asked = []  # origins of every device_info and read_settings call
+        # HTTPS certificate set by the app (fixture shelly_certs: Shelly.PutHTTPServerCert/Key, Reboot):
+        self.held = {}  # device ID -> {"cert", "key"} (PEM) the device holds; "removed": the removal waits for the reboot
+        self.put_calls = []  # (device ID, method, origin) of every upload or removal
+        self.put_restart = True  # restart_required of their answers
+        self.reboots = []  # device IDs sent Shelly.Reboot
+        # What a device does at its reboot (default "new": presents the certificate it holds; "other":
+        # another one; "silent": does not answer over HTTPS) and after a removal (default "factory":
+        # FACTORY_CERT; "http": HTTPS off, plain HTTP answers; "silent": no answer at all)
+        self.boot = {}
+        self.presented = {}  # device ID -> CertificateInfo it presents (else the default of certificate())
 
     def registry(self):
         """Registry entries as delivered by HA."""
@@ -145,6 +155,9 @@ class FakeNet:
 
     def certificate(self, device_id):
         """CertificateInfo the HTTPS device presents."""
+        info = self.presented.get(device_id)
+        if info is not None and info.sha256 == self.https[device_id]:
+            return info
         return device_tls.CertificateInfo(self.https[device_id], "CN=shelly, O=Allterco", "2025-01-01", "2035-01-01")
 
     def reach(self, origin):
@@ -345,6 +358,63 @@ class Certificate(NamedTuple):
         context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
         context.load_cert_chain(self.cert, self.key)
         return context
+
+
+FACTORY_CERT = bytes(range(100, 132))  # SHA-256 of the factory certificate a Shelly presents after a removal
+OTHER_CERT = bytes(range(200, 232))  # SHA-256 of a certificate other than the one the app sent
+
+
+@pytest.fixture
+def shelly_certs(net, monkeypatch):
+    """The HTTPS certificate of the FakeNet Shellys: shelly.put_server_certificate,
+    put_server_key, remove_server_certificate and restart reach the device like any request
+    (net.reach: an https origin only with its pin) and are recorded; a device holds what it
+    was sent and presents it after Shelly.Reboot (net.boot decides otherwise). Short waits
+    after the restart (settle 0, polls of 10 ms, seen down after 0.1 s, limit 0.3 s)."""
+
+    async def put(_session, origin, cert_pem, _auth=None):
+        device_id = net.reach(origin)
+        net.put_calls.append((device_id, "Shelly.PutHTTPServerCert", origin))
+        net.held[device_id] = {"cert": cert_pem, "key": None}
+
+    async def put_key(_session, origin, key_pem, _auth=None):
+        device_id = net.reach(origin)
+        net.put_calls.append((device_id, "Shelly.PutHTTPServerKey", origin))
+        net.held[device_id]["key"] = key_pem
+        return net.put_restart
+
+    async def remove(_session, origin, _auth=None):
+        device_id = net.reach(origin)
+        net.put_calls.append((device_id, "Shelly.PutHTTPServerCert", origin))
+        net.held[device_id] = "removed"
+        return net.put_restart
+
+    async def restart(_session, _gen, origin, _auth=None):
+        device_id = net.reach(origin)
+        net.reboots.append(device_id)
+        held, boot = net.held.get(device_id), net.boot.get(device_id)
+        if held == "removed":
+            if (boot or "factory") == "factory":
+                net.https[device_id] = FACTORY_CERT
+            elif boot == "http":
+                net.https_off.add(device_id)
+            else:
+                net.https.pop(device_id, None)
+        elif isinstance(held, dict) and boot != "silent":
+            der = ssl.PEM_cert_to_DER_cert(held["cert"])
+            net.presented[device_id] = device_tls.certificate_info(der)
+            net.https[device_id] = OTHER_CERT if boot == "other" else hashlib.sha256(der).digest()
+
+    monkeypatch.setattr(shelly, "put_server_certificate", put)
+    monkeypatch.setattr(shelly, "put_server_key", put_key)
+    monkeypatch.setattr(shelly, "remove_server_certificate", remove)
+    monkeypatch.setattr(shelly, "restart", restart)
+    monkeypatch.setattr(manager_installs, "RESTART_SETTLE_S", 0)
+    monkeypatch.setattr(manager_installs, "RESTART_DOWN_POLL_S", 0.01)
+    monkeypatch.setattr(manager_installs, "RESTART_POLL_S", 0.01)
+    monkeypatch.setattr(manager_installs, "RESTART_DOWN_S", 0.1)
+    monkeypatch.setattr(manager_installs, "RESTART_WAIT_S", 0.3)
+    return net
 
 
 @pytest.fixture(scope="session")

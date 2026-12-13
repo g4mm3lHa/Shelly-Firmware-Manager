@@ -18,7 +18,10 @@ Security:
   name), Gen2+ Digest Auth (SHA-256, user "admin"). Credentials are only sent in the
   scheme matching the device's generation (no downgrade from Digest to Basic, no MD5,
   no Digest without qop "auth") and only after a challenge; a rejected password is not tried twice.
-  Each request answers a fresh challenge (no nonce is reused).
+  Each signed request answers a fresh challenge (no nonce is reused): normally the one to
+  itself sent unsigned; a body that may travel only once (the private key of the device's
+  HTTPS certificate over plain HTTP, put_server_key) answers the challenge to a cheap
+  unsigned request sent right before it (_challenge) and is never sent a second time.
 - Sign-in block of firmware 2.0+ (HTTP 429, on the WebSocket an RPC error with code
   429) while credentials are stored: AuthBlockedError. Only a request sent without
   credentials is sent again, once, after AUTH_BLOCK_WAIT_S (the short block while the
@@ -46,7 +49,7 @@ import math
 import re
 import secrets
 import unicodedata
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import TracebackType
 from typing import Any, Literal, TypeGuard
@@ -83,6 +86,8 @@ AUTH_BLOCK_WAIT_S = 2.5
 REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 # Schemes of a redirect target that mean the device only speaks HTTPS (Enhanced Security)
 SECURE_SCHEMES = ("https://", "wss://")
+# Message of a device that asks for a password while none is stored for it (AuthError)
+PASSWORD_NEEDED = "The Shelly requires a password – store it in the device's password dialog"  # noqa: S105
 # Message of a device that redirects plain HTTP to HTTPS (HttpsRequiredError)
 HTTPS_REQUIRED = "The Shelly requires HTTPS – check the device again so the app switches to HTTPS"
 # Message of an https device without a trusted certificate (CertificateUntrustedError)
@@ -492,6 +497,52 @@ def _secure_target(location: str | None) -> bool:
     return (location or "").strip().lower().startswith(SECURE_SCHEMES)
 
 
+@contextlib.contextmanager
+def _origin_only_errors(url: URL) -> Iterator[None]:
+    """Turns aiohttp's errors of a request to url into the app's: a certificate other than
+    the pinned one into CertificateChangedError, a connection timeout into the same error
+    naming the origin only (aiohttp names the whole URL, whose query can carry values written
+    to the device: Gen1 passwords, action URLs with credentials)."""
+    try:
+        yield
+    except aiohttp.ServerFingerprintMismatch as err:
+        raise _certificate_changed(err) from None
+    except aiohttp.ConnectionTimeoutError:
+        raise aiohttp.ConnectionTimeoutError(f"Connection timeout to host {url.origin()}") from None
+
+
+# Request whose answer tells whether the device asks for a password, and with which challenge
+# (_challenge): read-only, protected on a protected Gen2+ device, small
+CHALLENGE_BODY = {"id": 1, "method": "Shelly.GetStatus"}
+
+
+async def _challenge(session: aiohttp.ClientSession, origin: str) -> str | None:
+    """The WWW-Authenticate challenge of a Gen2+ device for the next signed request: one
+    unsigned POST of CHALLENGE_BODY to /rpc. The challenge of a 401, None for any other
+    answer (the device answered without asking for a password: the request that follows goes
+    out unsigned, and if the device asks for one then, it is not repeated). Like _call: a redirect
+    raises (_redirect_error), a 429 (the short block of new sign-ins) is waited for once
+    (AUTH_BLOCK_WAIT_S), a second one raises AuthBlockedError. The body of the answer is
+    never read."""
+    url = URL(origin + "/rpc")
+    pin = ssl_for(origin)
+    with _origin_only_errors(url):
+        for attempt in range(2):
+            async with session.post(
+                url, json=CHALLENGE_BODY, allow_redirects=False, timeout=DEVICE_TIMEOUT, ssl=pin
+            ) as resp:
+                if resp.status in REDIRECT_STATUSES:
+                    raise _redirect_error(resp.status, resp.headers.get("Location"), url.scheme == "https")
+                if resp.status == 401:
+                    return resp.headers.get("WWW-Authenticate", "")
+                if resp.status == 429 and attempt:
+                    raise _blocked()
+                if resp.status != 429:
+                    return None
+            await asyncio.sleep(AUTH_BLOCK_WAIT_S)
+    raise _blocked()  # not reached
+
+
 async def _call(
     session: aiohttp.ClientSession,
     origin: str,
@@ -499,6 +550,8 @@ async def _call(
     auth: DeviceAuth | None,
     params: Query | None = None,
     body: dict[str, Any] | None = None,
+    once: bool = False,
+    presigned: str | None = None,
 ) -> tuple[int, Any]:
     """One request to a device; answers an authentication challenge once.
 
@@ -522,19 +575,19 @@ async def _call(
     signed request is never repeated. Without credentials a 429 is returned like any
     other status (it can also be a busy endpoint, and the request may be a command).
     At most three requests: unsigned, unsigned after the wait, signed.
+
+    once: the request is sent exactly one time, whatever the answer – a 401 raises AuthError
+    (PASSWORD_NEEDED without credentials, else "The Shelly rejected the password"), a 429
+    with credentials AuthBlockedError, nothing is repeated. presigned (with once and
+    credentials): the WWW-Authenticate challenge of a request sent just before (_challenge);
+    the request carries the answer to it from the start (HA2 of its own method and URI).
     """
     pin = ssl_for(origin)
     url = URL(origin + path)
     if params:
         url = url.with_query(params)
-    try:
-        return await _exchange(session, url, auth, body, pin)
-    except aiohttp.ServerFingerprintMismatch as err:
-        raise _certificate_changed(err) from None
-    except aiohttp.ConnectionTimeoutError:
-        # aiohttp names the whole URL, whose query can carry values written to the device
-        # (Gen1 passwords, action URLs with credentials): the same error with the origin only
-        raise aiohttp.ConnectionTimeoutError(f"Connection timeout to host {url.origin()}") from None
+    with _origin_only_errors(url):
+        return await _exchange(session, url, auth, body, pin, once, presigned)
 
 
 async def _exchange(
@@ -543,11 +596,16 @@ async def _exchange(
     auth: DeviceAuth | None,
     body: dict[str, Any] | None,
     pin: FingerprintSet | Literal[True],
+    once: bool = False,
+    presigned: str | None = None,
 ) -> tuple[int, Any]:
-    """The requests of one _call (see there) to url with the ssl parameter pin."""
+    """The requests of one _call (see there, also for once and presigned) to url with the
+    ssl parameter pin."""
     method = "GET" if body is None else "POST"
     headers: dict[str, str] | None = None  # the Authorization header once credentials are sent
-    waited = False  # the one wait after a 429 to a request without credentials is used
+    if presigned is not None and auth is not None:
+        headers = {"Authorization": auth.authorization(presigned, method, url.raw_path_qs)}
+    waited = once  # the one wait after a 429 to a request without credentials is used (none with once)
     for _attempt in range(3):
         async with session.request(
             method,
@@ -565,12 +623,8 @@ async def _exchange(
                     raise _blocked()
                 waited = True  # the response is closed before the wait
             elif resp.status == 401:
-                if headers is not None or auth is None:
-                    raise AuthError(
-                        "The Shelly rejected the password"
-                        if headers is not None
-                        else "The Shelly requires a password – store it in the device's password dialog"
-                    )
+                if headers is not None or auth is None or once:
+                    raise AuthError(PASSWORD_NEEDED if auth is None else "The Shelly rejected the password")
                 headers = {
                     "Authorization": auth.authorization(
                         resp.headers.get("WWW-Authenticate", ""), method, url.raw_path_qs
@@ -612,11 +666,13 @@ async def _rpc(
     method: str,
     params: dict[str, Any] | None = None,
     auth: DeviceAuth | None = None,
+    once: bool = False,
+    presigned: str | None = None,
 ) -> dict[str, Any]:
     """Gen2+ JSON-RPC call; device errors become a DeviceError (a ShellyError) with the device's message and code,
-    an HTTP error status without one a RejectedError."""
+    an HTTP error status without one a RejectedError. once, presigned: see _call."""
     body = {"id": 1, "method": method, "params": params or {}}
-    status, result = await _call(session, origin, "/rpc", auth, body=body)
+    status, result = await _call(session, origin, "/rpc", auth, body=body, once=once, presigned=presigned)
     if isinstance(result, dict) and result.get("error"):  # also sent with HTTP errors
         error = result["error"]
         if isinstance(error, dict) and error.get("code") == 404:  # "No handler for <method>"
@@ -846,7 +902,7 @@ class OtaChannel:
                 await asyncio.sleep(AUTH_BLOCK_WAIT_S)
             elif code == 401:
                 if self.auth is None:
-                    raise AuthError("The Shelly requires a password – store it in the device's password dialog")
+                    raise AuthError(PASSWORD_NEEDED)
                 if signed:
                     raise AuthError("The Shelly rejected the password")
                 try:
@@ -1765,6 +1821,66 @@ async def restart(session: aiohttp.ClientSession, gen: int, origin: str, auth: D
         await _rpc(session, origin, "Shelly.Reboot", auth=auth)
     else:
         await _device_json(session, origin, "/reboot", auth)
+
+
+# ------------------------------------------------------------------------ HTTPS certificate of the device
+
+# Longest piece of a PEM text in one Shelly.PutHTTPServerCert / Shelly.PutHTTPServerKey call
+# (the device appends the following pieces, "append": true)
+PUT_CHUNK = 1024
+
+
+async def _put_pem(
+    session: aiohttp.ClientSession, origin: str, method: str, pem: str, auth: DeviceAuth | None, once: bool = False
+) -> dict[str, Any]:
+    """Send a PEM text with method (Shelly.PutHTTPServerCert or Shelly.PutHTTPServerKey) in
+    pieces of at most PUT_CHUNK characters, the first with "append": false, every further
+    one with "append": true. Returns the answer to the last piece ({"len", "restart_required"}).
+
+    once: every piece goes out exactly one time (see _call). With credentials each piece is
+    signed from the start with the challenge of a _challenge request sent right before it
+    (None: the device does not ask for a password, the piece goes out unsigned); a 401 to
+    the piece raises AuthError and the piece is not sent again."""
+    answer: dict[str, Any] = {}
+    for start in range(0, len(pem), PUT_CHUNK):
+        params = {"data": pem[start : start + PUT_CHUNK], "append": start > 0}
+        presigned = await _challenge(session, origin) if once and auth is not None else None
+        answer = await _rpc(session, origin, method, params, auth, once=once, presigned=presigned)
+    return answer
+
+
+async def put_server_certificate(
+    session: aiohttp.ClientSession, origin: str, cert_pem: str, auth: DeviceAuth | None
+) -> None:
+    """Gen2+ firmware 2.0+: store a certificate as the device's HTTPS server certificate
+    (Shelly.PutHTTPServerCert in pieces, see _put_pem; its key follows with put_server_key).
+    A refusal of the device is raised (DeviceError; UnsupportedError for firmware without
+    the method)."""
+    await _put_pem(session, origin, "Shelly.PutHTTPServerCert", cert_pem, auth)
+
+
+async def put_server_key(session: aiohttp.ClientSession, origin: str, key_pem: str, auth: DeviceAuth | None) -> bool:
+    """Gen2+ firmware 2.0+: store the private key of the certificate sent with
+    put_server_certificate (Shelly.PutHTTPServerKey in pieces, see _put_pem). True if the
+    last answer says restart_required: the device has a certificate and a matching key now
+    and uses them after its next restart. Over plain HTTP every piece of the key travels
+    exactly once (_put_pem with once: signed from the start with a fresh challenge when
+    credentials are stored, never repeated after a 401 or 429); over the pinned https origin
+    the usual requests apply. A refusal of the device is raised (DeviceError, RejectedError,
+    AuthError; UnsupportedError for firmware without the method); the key never appears in
+    an error raised here (only the device's own answer does)."""
+    once = URL(origin).scheme != "https"
+    answer = await _put_pem(session, origin, "Shelly.PutHTTPServerKey", key_pem, auth, once)
+    return answer.get("restart_required") is True
+
+
+async def remove_server_certificate(session: aiohttp.ClientSession, origin: str, auth: DeviceAuth | None) -> bool:
+    """Gen2+ firmware 2.0+: remove the device's own HTTPS server certificate
+    (Shelly.PutHTTPServerCert with "data": null; the device drops certificate, key and CA
+    bundle and, after its next restart, presents its factory certificate again or switches
+    HTTPS off). True if the answer says restart_required."""
+    answer = await _rpc(session, origin, "Shelly.PutHTTPServerCert", {"data": None}, auth)
+    return answer.get("restart_required") is True
 
 
 # ------------------------------------------------------------------------ Diagnosis of the connections

@@ -4,9 +4,11 @@ Recorded: checks, firmware downloads and uploads, installations and downgrades t
 were actually started, deleted firmware, setting changes on Shellys, per-device password
 changes (set / removed / test failed), app option changes, schedules (created, changed,
 deleted, every run or missed run), scheduled installations and the backups of device
-settings (stored, removed, restored, downloaded, imported) and default configurations of
-devices. Not recorded: approvals that never started, restarts outside a schedule run, anything
-secret (passwords and hashes never reach this module; for secret options only the key is logged).
+settings (stored, removed, restored, downloaded, imported), default configurations of
+devices and certificates of Shellys reached over HTTPS (trusted, created by this app,
+removed; fingerprints shortened, never a key). Not recorded: approvals that never started,
+restarts outside a schedule run, anything secret (passwords and hashes never reach this
+module; for secret options only the key is logged).
 Retention: entries older than retention_days and beyond max_entries are dropped.
 
 Storage: JSON Lines – one entry per line, a new entry is appended, so adding

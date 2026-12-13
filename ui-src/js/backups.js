@@ -378,13 +378,12 @@ function openImport(d, back) {
   const file = input("file", {accept: ".sfmb,.zip,application/octet-stream,application/zip"});
   const pw = filePassword(t("Password of the file")), error = formError();
   file.setAttribute("aria-label", t("Backup file")); pw.setAttribute("aria-label", t("Password of the file"));
-  const zipHint = el("p", t("Not needed for a device backup."), "hint");
   // Set when the server took the chosen .zip file for a backup file of this app (it needs the password)
   let sealed = false;
   const isZip = () => !sealed && file.files.length > 0 && /\.zip$/i.test(file.files[0].name);
-  const sync = () => { pw.hidden = isZip(); zipHint.hidden = !isZip(); };
+  const sync = () => { pw.hidden = isZip(); };
   file.addEventListener("change", () => { sealed = false; sync(); }); sync();
-  const content = [deviceHead(d), section(t("File"), box("div", "bk-form", file, pw, zipHint)),
+  const content = [deviceHead(d), section(t("File"), box("div", "bk-form", file, pw)),
     el("p", t("A backup file (.sfmb) from this app must come from this device and needs the password shown at the download. A device backup (.zip) that a Shelly of the same model made itself needs no password: its key is asked for at the restore."), "hint"),
     error.line];
   const form = () => {
@@ -437,7 +436,7 @@ function nativeImportChecks(checks, r) {
     return;
   }
   checks.append(checkLine("ok", t("Same model"), t("The model matches this device.")));
-  checks.append(knownLine(r.known));
+  checks.append(r.known ? knownLine(true) : checkLine("ok", t("Not stored yet"), t("This device backup is not in the list yet – it is added to it.")));
 }
 /** Import step 2: result of the check; nothing is stored before "Import backup". A
  *  file of another device (a device backup: of another model) or a backup that is stored

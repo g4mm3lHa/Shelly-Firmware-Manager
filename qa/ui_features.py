@@ -37,7 +37,9 @@ Suites, in this order (the last three change the demo state in their last case):
                       details (_device_health: tiles, weak signal, overtemperature, asleep,
                       not readable, not available, reading); soft edges of the table at
                       800 px with touch (classes at start, middle, end; mask), none with a
-                      mouse or at 1440 px (_touch_fade).
+                      mouse or at 1440 px (_touch_fade); section "HTTPS certificate" of the device
+                      details and the dialogs set up / replace / remove, the last viewport runs
+                      the jobs on the demo's Shelly in memory (_cert_actions).
                       Demo "features" on 8805 (and "idle" 8801, "missing" 8804).
 - store_transfer      Settings block "Firmware store" and card "Device Passwords",
                       export (password once, download), import (check, counts,

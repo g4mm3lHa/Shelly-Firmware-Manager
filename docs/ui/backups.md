@@ -16,8 +16,8 @@ as the UI change). Read when you change the Backups tab, a backup dialog or the 
   protected one whose password is not stored). Phones: tiles. No backup at all: one card
   with the explanation.
 - **Reasons:** tags Manual, Before update / Before downgrade (with "a → b"), Schedule (with
-  its name), Before restore, Uploaded (a device backup imported as ZIP file: no reason of its
-  own, approved 2026-12-12); "Imported" as a second tag (not with Uploaded, which says it). Gen 1 without readable actions:
+  its name), Before restore, Uploaded (reason value `uploaded`: a device backup imported as ZIP
+  file, which has no reason, approved 2026-12-12); "Imported" as a second tag (not with Uploaded, which says it). Gen 1 without readable actions:
   yellow tag "Actions not readable".
 - **Firmware column:** a Gen1 string ("20230913-114008/v1.14.0-gcb84623") wraps right after
   its "/" (build date, then version; a part breaks inside only when it alone is too wide) in
@@ -54,8 +54,8 @@ as the UI change). Read when you change the Backups tab, a backup dialog or the 
   with the file, the password and the reason (`common.md`, input errors); a file of
   another device or one stored already shows the reason in step 2 ("Close"). Imported backups are marked "Imported" and "Kept"; nothing is changed on the
   device. Device backup (ZIP file, approved 2026-12-12, one button for both; the server tells
-  them apart by the content): while a `.zip` file is chosen the password field is hidden and
-  the hint "Not needed for a device backup." stands in its place; "Check file" needs the file
+  them apart by the content): while a `.zip` file is chosen the password field is hidden (no
+  hint of its own, approved 2026-12-12: the general hint names it); "Check file" needs the file
   only (a `.zip` the server takes for an app backup file brings the field back). Step 2: row
   "Backup" = "date · Uploaded", contents "Complete device backup"; check list "Device backup
   (encrypted)", "Same model", "Not stored yet" (green); while keys are stored a section "Key"
