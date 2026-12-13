@@ -552,15 +552,22 @@ async def test_remove_with_a_factory_certificate_afterwards(mgr, net, shelly_cer
 
 async def test_remove_with_https_off_afterwards(mgr, net, shelly_certs):
     """Remove on a device without a factory certificate: port 443 refuses, the same device answers
-    over plain HTTP → https_off (the existing "Back to HTTP" dialog), after "http"."""
+    over plain HTTP → straight back to http (after "http"): origin http://<ip>:80, no pin, no
+    https_off, no certificate state; logged as certificate_removed, then back_to_http."""
     hall = await trusted_hall(mgr, net)
+    hall["new_ip"] = {"at": 1}
     net.boot[B] = "http"
     job = await run(mgr, B, manager_installs.CERT_REMOVE)
     assert job["ok"] is True and job["after"] == "http"
-    assert "tls" not in hall and manager_core.cert_state(hall) == manager_core.CERT_STATE_HTTPS_OFF
     assert len(net.http_probes) >= manager_installs.CERT_HTTP_SEEN
-    await mgr.back_to_http(B, acknowledged=True, user="u")
     assert hall["origin"] == "http://192.168.1.11:80"
+    assert not {"tls", "tls_seen", "https_off", "new_ip"} & hall.keys()
+    assert manager_core.cert_state(hall) is None and manager_core.cert_view(hall) is None
+    removed, back = mgr.events.entries[-2:]
+    assert removed["action"] == "certificate_removed" and removed["after"] == "http"
+    assert back["action"] == "back_to_http" and back["user"] == "alice"
+    with pytest.raises(ValueError, match=manager_checks.HTTP_NOT_OFF):
+        await mgr.back_to_http(B, acknowledged=True, user="u")
 
 
 async def test_remove_without_an_answer(mgr, net, shelly_certs):

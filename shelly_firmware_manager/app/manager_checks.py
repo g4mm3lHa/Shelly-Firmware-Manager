@@ -544,7 +544,9 @@ class Checks(Backups):
         is dropped silently: not contacted, nothing logged, status None. A device removed
         between its reservation and the start releases the reservation (KeyError).
         Home Assistant is read in one scope (_ha_reads) that ends before the device is
-        contacted; answers of up to HA_CACHE_S are reused (see ManagerCore._ha_cached)."""
+        contacted; answers of up to HA_CACHE_S are reused (see ManagerCore._ha_cached) –
+        except for a device that did not answer at its last attempt (marker unreachable):
+        it is read anew, so an address Home Assistant reports since then is used."""
         if device_id not in self.devices:
             if self._reserved("device", device_id):
                 # Removed between reservation and start (e.g. a sub-device dropped by a running
@@ -565,7 +567,7 @@ class Checks(Backups):
         header_ignored: bool | None = None
         removed: list[str] = []
         try:
-            async with self._ha_reads():
+            async with self._ha_reads(fresh=dev.get("unreachable") is True):
                 registry = await self._registry()
                 entry = self._shelly_entries(registry).get(device_id)
                 self.others = other_shellys(registry, (d.get("mac") for d in self.devices.values()))
@@ -1722,14 +1724,21 @@ class Checks(Backups):
 
     # ------------------------------------------------------------- Diagnosis of a device that did not answer
 
-    async def probe_device(self, device_id: str) -> dict[str, Any]:
+    async def probe_device(self, device_id: str, reserve: bool = False) -> dict[str, Any]:
         """"Try again" in the details of a device that did not answer: the address Home
         Assistant reports now, whether its port accepts a connection and whether the
-        device answers, with the times. Nothing is stored or logged and no check is
-        started; the device keeps its status until the next check. The device registry
-        is read anew (it also refreshes the one single checks reuse). Each step:
+        device answers, with the times. The probe itself stores and logs nothing; the
+        device keeps its status until the next check. The device registry is read anew
+        (it also refreshes the one single checks reuse). Each step:
         {"state": "ok" | "error" | "skipped", "text"}. Refused while work runs on the device
         (device_busy, state field probe_blocker).
+
+        reserve: a device that moved and answers at its new address gets its single check
+        reserved (reserve_check) – the caller runs it (check_device), which takes over the
+        new address after the identity test of every check (_identify). The answer then has
+        the step "check": {"state": "ok"} (reserved), or {"state": "skipped", "text": why}
+        when the check cannot start now (work on the device, the full check, …). No step
+        "check" while the device did not move or did not answer.
 
         The device "moved" when the IP Home Assistant reports differs from the IP of its
         stored origin. While it did not move, port and answer are tested at the stored
@@ -1778,7 +1787,19 @@ class Checks(Backups):
             steps["device"] = {"state": "ok", "seconds": round(seconds, 2)}
         except (TimeoutError, ShellyError, aiohttp.ClientError, OSError, ValueError) as err:
             steps["device"] = {"state": "error", "text": error_text(err, 200) or type(err).__name__}
+            return steps
+        if reserve and moved:
+            steps["check"] = self._reserve_moved_check(device_id)
         return steps
+
+    def _reserve_moved_check(self, device_id: str) -> dict[str, Any]:
+        """Reserve the single check of a device that answers at a new address (probe_device):
+        the step "check" – {"state": "ok"} when reserved, else skipped with the reason."""
+        try:
+            self.reserve_check("device", device_id)
+        except (ShellyError, ValueError) as err:  # busy, the full check, or the device left the list
+            return {"state": "skipped", "text": error_text(err, 200) or type(err).__name__}
+        return {"state": "ok"}
 
     # ---------------------------------------------------------------- Certificates of devices reached over HTTPS
 

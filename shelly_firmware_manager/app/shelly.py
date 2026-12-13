@@ -1285,22 +1285,32 @@ async def device_health(
 
 async def link_status(
     session: aiohttp.ClientSession, gen: int, origin: str, auth: DeviceAuth | None = None
-) -> dict[str, int | None]:
-    """Running time and Wi-Fi signal in one request, read during an installation:
-    {"uptime": seconds since the device started, "rssi": dBm}; a value is None if the
-    device reports none (e.g. on the cable). Gen2+ Shelly.GetStatus (sys.uptime,
-    wifi.rssi), Gen1 /status (uptime, wifi_sta.rssi). Errors are raised as usual."""
+) -> dict[str, int | bool | None]:
+    """Running time, Wi-Fi signal and pending restart in one request, read during an
+    installation: {"uptime": seconds since the device started, "rssi": dBm,
+    "restart_required": the device waits for a restart to apply a changed setting};
+    a value is None if the device reports none (e.g. no signal on the cable; Gen1 never
+    reports a pending restart). Gen2+ Shelly.GetStatus (sys.uptime, wifi.rssi,
+    sys.restart_required – only a plain true or false counts), Gen1 /status (uptime,
+    wifi_sta.rssi). Errors are raised as usual."""
+    restart_required: bool | None = None
     if gen >= 2:
         status = await _rpc(session, origin, "Shelly.GetStatus", auth=auth)
         sys_status = status.get("sys")
         uptime = sys_status.get("uptime") if isinstance(sys_status, dict) else None
+        required = sys_status.get("restart_required") if isinstance(sys_status, dict) else None
+        restart_required = required if isinstance(required, bool) else None
         wifi = status.get("wifi")
     else:
         status = await _device_json(session, origin, "/status", auth)
         uptime, wifi = status.get("uptime"), status.get("wifi_sta")
     if isinstance(uptime, bool) or not isinstance(uptime, (int, float)) or not 0 <= uptime < 2**40:
         uptime = None  # also NaN and infinity (JSON allows them)
-    return {"uptime": int(uptime) if uptime is not None else None, "rssi": _rssi(wifi)}
+    return {
+        "uptime": int(uptime) if uptime is not None else None,
+        "rssi": _rssi(wifi),
+        "restart_required": restart_required,
+    }
 
 
 NSTEPS_TIMEOUT_S = 5  # reading the update steps of a device: optional, so a short limit

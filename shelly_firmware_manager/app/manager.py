@@ -133,7 +133,7 @@ class Manager(Schedules):
                     "removed": dev.get("removed") or None,
                     # Where the battery marker comes from: "device" or "home_assistant"
                     "battery_source": dev.get("battery_source") or BATTERY_FROM_DEVICE if dev.get("battery") else None,
-                    # Shown section: a device in the updates or beta card stays there while it is checked
+                    # Shown section: a device in the updates, recently updated or beta card stays while checked
                     "section": self.shown_section(key),
                     # The rules of the device list, decided here (the UI shows them, codes: BLOCK_*):
                     # shown status, offered update, kept installation, retry of a failed one

@@ -99,8 +99,8 @@ def _entry_points(c):
     f.locator("#tab-devices").click()
     f.wait_for_selector("#dev-cards table")
     items = [text for text, _disabled in menu_items(f, "Kitchen light")]
-    check(f"{case}: row menu – Backups after Device password", "Backups" in items
-          and items.index("Backups") == items.index("Device password") + 1, str(items))
+    check(f"{case}: row menu – Backups after Device password and HTTPS", "Backups" in items
+          and items.index("Backups") == items.index("Device password") + 2 == items.index("HTTPS") + 1, str(items))
     f.locator("#rowmenu button", has_text="Device details").click()
     f.wait_for_selector("#dlg-body")
     body = dialog(f)["body"]

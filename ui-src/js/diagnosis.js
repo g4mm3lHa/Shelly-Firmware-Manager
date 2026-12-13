@@ -177,8 +177,9 @@ export function gettingStartedCard() {
 
 // ---------------------------------------------------------------- Not reachable
 // Device details of a device that did not answer its last check: plain text, common causes
-// and "Try again" (address, port and answer of the device, nothing stored; no automatic
-// new attempt).
+// and "Try again" (address, port and answer of the device; no automatic new attempt). A
+// device that answers at a new address from Home Assistant is checked at once by the
+// server: the check takes over the new address.
 const PROBE_TITLES = {address: t("Address"), device: t("Device")};
 /** Why "Try again" is not possible for the device now ("" if it is). */
 const probeReason = d => blockerText(d.probe_blocker, d);
@@ -213,6 +214,12 @@ export function unreachableBlock(d) {
     try {
       const r = await api(`${devUrl(d)}/probe`, {});
       result.replaceChildren(probeLine("address", r.address), probeLine("port", r.port), probeLine("device", r.device));
+      // A device that answers at a new address from Home Assistant is checked by the server (step "check")
+      if (r.check) {
+        result.append(r.check.state === "ok" ? checkLine("ok", t("Check"), t("New address – check started"))
+          : checkLine("warn", t("Check"), t("Not available – {reason}", {reason: serverText(r.check.text) || "–"})));
+        if (r.check.state === "ok") load(true);
+      }
     } catch (e) { result.replaceChildren(checkLine("err", t("Try again"), e.message)); }
     delete again.dataset.running;
     markProbe(again, ((ui.state || {}).devices || []).find(x => x.id === d.id) || d);

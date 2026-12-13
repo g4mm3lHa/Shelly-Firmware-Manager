@@ -70,7 +70,7 @@ as the UI change). Read when you change a dialog, the toolbar, card heads or too
   Offer update now (only while an update is on hold), Downgrade (only while "Allow downgrades" is on; hint below it
   while scheduled or while a stored version is offered without the update server's answer) | 2 Device details, Reload device info ("Not available" hint
   below it), Open web UI | 3 NTP server, Power-on action, Eco mode, Device password,
-  Backups (3.11.0) |
+  HTTPS (3.15.5, always enabled: opens the HTTPS popup, see `docs/ui/devices.md`), Backups (3.11.0) |
   4 Ignore / Resume device (removed devices: Remove from list) | 5 Restart (red). Phones:
   every entry incl. "Open web UI" 44 px high.
 - **Message dialogs (2026-11-19, variant B):** large round icon (40 px circle, 24 px

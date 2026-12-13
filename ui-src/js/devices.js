@@ -13,7 +13,9 @@ import {load, render} from "./main.js";
 import {openDeviceBackups, reasonLabel} from "./backups.js";
 import {defaultConfigLine, defaultConfigPill, manageable, openDefaultConfig} from "./default-config.js";
 import {afterUpdateNote, gettingStartedCard, openComparison, openReport, unreachableBlock} from "./diagnosis.js";
-import {certLabel, certPill, certificateLine, certificateSection, httpsOff, httpsOffLine, needsReview} from "./certificates.js";
+import {
+  certLabel, certPill, certificateLine, certificateSection, httpsAction, httpsOff, httpsOffLine, needsReview, openHttps,
+} from "./certificates.js";
 import {SECURITY_ITEMS, anyArea, areaFilterNode, areaMatch, saveCsv, securityStrip, syncAreaFilter} from "./overview.js";
 
 // ---------------------------------------------------------------- Devices
@@ -27,9 +29,9 @@ const asleep = d => d.status === "asleep";
 // The server names per device what the list shows and what is possible now:
 // status_shown ("scheduled" for an approved installation waiting for its time ("Install
 // at"), "queued", "updated", "downgrading", else the status), has_update (an offered
-// update, not a running downgrade), installed_recently (a confirmed or unconfirmed
-// installation kept in the updates card until the next full check or a check of the
-// device), retry (a failed installation, or a stored version offered while the Shelly
+// update, not a running downgrade), installed_recently (a confirmed installation kept in the
+// recently updated card, an unconfirmed one in the updates card, until the next full check or a
+// check of the device), retry (a failed installation, or a stored version offered while the Shelly
 // update server could not be asked, keeps its file: "Install" offers it again) and the
 // blocker codes install_blocker, edit_blocker, menu_blocker, downgrade_blocker,
 // plan_blocker and probe_blocker (null: possible; see blockerText).
@@ -74,10 +76,12 @@ export const installBlocker = d => d ? blockerText(d.install_blocker, d) : t("De
 
 // ---- Sections and filters
 // Sections of the device list in their order; the server names the section of every
-// device (field "section"), the read-only card "Other Shellys" follows them
-const SECTIONS = [["updates", t("Updates Available")], ["beta", t("Beta Updates")], ["attention", t("Attention")], ["not_checked", t("Not Checked")],
-  ["up_to_date", t("Up-To-Date")], ["asleep", t("Asleep")], ["ignored", t("Ignored")], ["removed", t("Removed")]];
-/** Section of a device as the server names it (a device in the updates card stays there while it is checked). */
+// device (field "section"), the read-only card "Other Shellys" follows them. "Recently
+// Updated": devices with a confirmed installation (also a beta version) until their next
+// check decides; no selection (nothing to install)
+const SECTIONS = [["updates", t("Updates Available")], ["updated", t("Recently Updated")], ["beta", t("Beta Updates")], ["attention", t("Attention")],
+  ["not_checked", t("Not Checked")], ["up_to_date", t("Up-To-Date")], ["asleep", t("Asleep")], ["ignored", t("Ignored")], ["removed", t("Removed")]];
+/** Section of a device as the server names it (a device in the updates or recently updated card stays there while it is checked). */
 const sectionOf = d => SECTIONS.some(([key]) => key === d.section) ? d.section : "not_checked";
 // Filter entries (popover of the toolbar) in the order of the sections; "Unprotected":
 // devices without password protection set on the device (filter only, the user acts per
@@ -94,6 +98,7 @@ const securityTest = key => SECURITY_ITEMS.find(item => item[0] === key)[4];
 const FILTERS = [
   ["all", t("All"), () => true],
   ["updates", t("Updates"), inSection("updates")],
+  ["updated", t("Recently updated"), inSection("updated"), t("Devices with a confirmed installation, until their next check")],
   ["beta", t("Beta updates"), inSection("beta"), t("Devices with a beta version on offer (Settings → “Offer beta firmware”)")],
   ["planned", t("Scheduled"), d => !!d.planned, t("Devices with an approved installation waiting for its time")],
   ["attention", t("Attention"), inSection("attention"), t("Devices with an error, an unconfirmed installation, a certificate to review or no usable address")],
@@ -436,7 +441,7 @@ function menuIcon(d, item, c) {
   return node;
 }
 /** Icon strip of the action column: the icons chosen in "Action icons" in their order
- *  (shownActions). labeled = mobile details: the ten feature icons as labeled buttons,
+ *  (shownActions). labeled = mobile details: the eleven feature icons as labeled buttons,
  *  independent of that choice. */
 function actionStrip(d, labeled) {
   if (labeled) return box("div", "act-strip labeled", ...FEATURE_ICONS.map(a => a.node(d, true)));
@@ -557,6 +562,7 @@ const shortVersion = (d, v) => {
 // Each column: label, cell renderer (returns nodes), sort value, fixed = always shown
 const COLUMNS = {
   select: {label: "", fixed: true, cell: d => {
+    if (sectionOf(d) === "updated") return [];   // card without selection, like the other cards without "Review & install"
     if (d.installed_recently) {   // no selection, but the row keeps the indentation of a checkbox
       const gap = input("checkbox", {disabled: true, className: "ghost", tabIndex: -1}); gap.setAttribute("aria-hidden", "true");
       return [gap];
@@ -990,7 +996,7 @@ function menuContext(d) {
   return {s, can: editable(d), blocked, why: blocked ? t("Not available – {reason}", {reason: blocked}) : ""};
 }
 // Permanent entries of the row menu – also selectable as action icons (default off, after the
-// ten feature icons; one rule for both places). key: stored in the browser, never rename;
+// eleven feature icons; one rule for both places). key: stored in the browser, never rename;
 // label / icon: in the chooser "Action icons"; offered(s): app-wide condition (option) – while
 // false the entry is neither in the row menu nor in the chooser nor in the action column;
 // entry(d, c) (c of menuContext): the entry for this device or null where the row menu leaves
@@ -1085,6 +1091,7 @@ function openRowMenu(d, anchor, refresh = false) {
   add(t("Power-on action"), () => editAop(d), can && !!(d.outputs && d.outputs.length));
   add(t("Eco mode"), () => editSwitch(d, "eco"), can && typeof d.eco === "boolean");
   add(d.password_set ? t("Device password (stored)") : t("Device password"), () => editPassword(d));
+  add(t("HTTPS"), () => openHttps(d), true);   // the popup shows the state also where HTTPS is not available
   put("backups");
   put("default_config");
   // Group 4: ignore (or remove from the list)
@@ -1181,16 +1188,19 @@ addEventListener("scroll", e => {
 }, true);
 
 // ---- Action icons
-// Choice of the icons in the action column (wide screens; phone tiles keep the ten feature
+// Choice of the icons in the action column (wide screens; phone tiles keep the eleven feature
 // icons): the icon in the head of the column opens the list "Action icons" – per icon a tick
 // (shown) and arrows (order), "Reset action icons" last; at least one icon stays shown; a
 // dot on the head icon while the choice differs from the default. Kept per browser like the
 // columns. At most ACT_PER_ROW icons per row, any number of rows.
 const ACT_PER_ROW = 5;
-// The ten feature icons (default: shown, in this order); node(d, labeled) builds the icon
+// HTTPS of the Shelly (certificates.js): after the password protection
+const HTTPS_ICON = {key: "https", icon: "certificate", label: t("HTTPS"), node: (d, labeled) => httpsAction(d, labeled)};
+// The eleven feature icons (default: shown, in this order); node(d, labeled) builds the icon
 const FEATURE_ICONS = [
   {key: "aop", icon: "aop", label: t("Power-on action"), node: (d, labeled) => aopButton(d, labeled)},
-  ...ACTION_ITEMS.map(item => ({key: item.key, icon: item.icon, label: item.label, node: (d, labeled) => actionButton(d, item, labeled)})),
+  ...ACTION_ITEMS.flatMap(item => [{key: item.key, icon: item.icon, label: item.label, node: (d, labeled) => actionButton(d, item, labeled)},
+    ...(item.key === "auth_enabled" ? [HTTPS_ICON] : [])]),
   {key: "restart", icon: "restart", label: t("Restart"), node: (d, labeled) => restartButton(d, labeled)},
 ];
 // Every selectable icon in its default order: the feature icons, then the permanent row menu

@@ -212,7 +212,8 @@ in the first section that fits, **Removed** and **Ignored** first:
 
 | Section | What it holds |
 |---|---|
-| **Updates Available** | Devices with an offered, provided or running update. A device you just updated stays here as "Updated" (or "Unconfirmed", or "Error" with **Install** for another attempt) until you check it again or the next full check runs |
+| **Updates Available** | Devices with an offered, provided or running update. A device whose installation was not confirmed stays here as "Unconfirmed", or as "Error" with **Install** for another attempt, until you check it again |
+| **Recently Updated** | Devices with a confirmed installation (beta versions too), shown with "Updated" and the comparison after the update until the next check of the device decides; the section has no tick boxes |
 | **Beta Updates** | Devices with a beta version on offer (only while **Offer beta firmware** is on, see [Beta firmware](#beta-firmware)) |
 | **Attention** | Devices whose last check ended in an error, whose installation was not confirmed, that could not be reached, whose certificate needs your review (see [Certificate pinning](#certificate-pinning)), or that have no usable address (see below) |
 | **Not Checked** | Devices that were never checked, and Gen1 devices that are skipped while **Enable Gen1 updates** is off |
@@ -269,8 +270,9 @@ explain the common causes (battery device asleep, another network than Home Assi
 an outdated address in Home Assistant, a router that blocks pings or isolates Wi-Fi
 clients, see [FAQ](#faq)). **Try again** asks Home Assistant for the
 address and tests the port of the device (443 for a Shelly reached over HTTPS) and its
-answer, with the times. It changes nothing and starts no check; the status stays until
-the next check.
+answer, with the times. It changes nothing and reads Home Assistant anew. If Home
+Assistant reports a new address and the same device answers there, the app takes it
+over and starts a check of the device at once (not while other work runs on it).
 
 **Details for a bug ticket** (bottom left in the device details) shows a text for a bug
 report or a forum question: app and Home Assistant version, model, firmware, status,
@@ -313,8 +315,8 @@ can hide it; on a phone it is a row in the details.
 **NTP server:** a click on the entry in the column (desktop) opens the dialog to change it.
 
 **Action icons** show and change power-on action, eco mode, password protection,
-access point, Bluetooth, cloud, actions and schedules and the websocket debug log, and
-restart the device. The popup of an icon starts with the current state; "?" means the
+access point, Bluetooth, cloud, actions and schedules, the websocket debug log and HTTPS,
+and restart the device. The popup of an icon starts with the current state; "?" means the
 value is unknown (also the power-on action while the outputs of a device have never been
 read). The tooltip of an icon names when the value was last read; a sleeping battery
 device shows its last known value. Every change is read back from the device; a value the device
@@ -324,7 +326,12 @@ power-on action (lightning) is green while every output restores its last state 
 follows its input (**Restore last state**, **Match input**; Gen1 **Restore last mode**,
 **Switch**), yellow with any other value. The lock is
 green if the device is protected and its password is stored in the app, yellow if the
-password is not stored here.
+password is not stored here. The **HTTPS** icon (certificate) is green while the app
+reaches the Shelly over HTTPS with a trusted certificate, yellow while the certificate
+is not trusted yet or changed or HTTPS is off on the Shelly, white while no certificate
+is set up, and dimmed where HTTPS is not available (Gen1, battery devices, firmware below
+2.0). Its popup, like the row menu entry **HTTPS**, shows the section **HTTPS
+certificate** of the device details with **Set up**, **Replace** and **Remove**.
 
 On a wide screen the icon in the head of the **Action** column chooses which icons the
 column shows and in which order – also entries of the device menu such as **Check for
@@ -433,7 +440,8 @@ meant to go over one connection per check.
 A single check (**Check for updates**, **Offer update now**, after an intermediate
 version) is meant to reuse Home Assistant answers up to 60 seconds old. A rename or
 area move in that minute then shows with the next check. **Check now**, the schedule
-and **Try again** are meant to always ask Home Assistant anew.
+and **Try again** are meant to always ask Home Assistant anew; so is a single check of
+a device that did not answer its last check.
 
 Every check that asks the Shelly update server also makes one reference request with
 fixed values (Plus1 1.0.7, which must be offered 1.3.3 – no data of your devices). If
@@ -489,6 +497,12 @@ downloads, and the free disk space.
    findings are listed, one line per check; a check that concerns more than one device
    shows their number and opens to list them.
 3. **Approve installation.** The Shelly downloads the firmware from the app and restarts.
+
+A Gen2+ Shelly that reports "restart required" (for example after a settings change) is
+restarted by the app before the update command; the log notes it ("Restarted by the app
+before the installation (the Shelly reported that a restart is required)"). If it does not answer
+again within 2 minutes, nothing is installed. After a confirmed installation the device
+moves to **Recently Updated** until its next check.
 
 Right before the update command the app checks again that the same device runs the
 checked firmware. A Shelly on weak Wi-Fi may not answer for a moment: the app then tries
@@ -1446,7 +1460,8 @@ Before anything is sent to the device, you confirm its certificate once. From th
 the app accepts only that certificate for this device (see
 [Certificate pinning](#certificate-pinning)). Such a Shelly is never asked over plain
 HTTP again, also not at a new address, unless HTTPS was switched off on it and you chose
-**Back to HTTP** (see [Shellys reached over HTTPS](#shellys-reached-over-https)).
+**Back to HTTP** (see [Shellys reached over HTTPS](#shellys-reached-over-https)), or you
+removed the app's certificate with **Remove certificate** and the Shelly answers over HTTP.
 
 **Why an IP address instead of a host name?** Many Shellys cannot resolve host names of
 your network. The download then fails with a connection error (see
@@ -1642,7 +1657,9 @@ below the section **HTTPS certificate** are:
   replace sends a new certificate over the pinned HTTPS connection. Remove deletes
   certificate and key from the Shelly and restarts it. A Shelly with a factory
   certificate falls back to it and the app asks you to trust it (**Review certificate**);
-  any other Shelly switches HTTPS off (**Back to HTTP**).
+  any other Shelly switches HTTPS off and the app reaches it over HTTP again at once; the
+  result says so, and no **Back to HTTP** step follows. The password hint in the dialog
+  appears only for a Shelly with a password.
 
 Please note:
 
@@ -1657,10 +1674,15 @@ Please note:
 - The Shelly restarts and is not reachable for about a minute. You can close the progress
   dialog; a message reports the end. Nothing is checked, installed or backed up on that
   Shelly meanwhile, and only one certificate action runs at a time.
-- Home Assistant may keep using plain HTTP: port 80 keeps answering unless Enhanced
-  Security is on, which redirects it to HTTPS. Then check the device again in the app.
-- The way back: **Remove certificate**, or the web UI of the Shelly (**Settings**, TLS
-  configuration). The app then asks you to review the certificate or to go back to HTTP.
+- After set up or replace, HTTP stays on in the Shelly and Home Assistant keeps using
+  it; only this app uses HTTPS. To encrypt Home Assistant too, **Reconfigure** the Shelly
+  integration with port 443 and **Verify SSL certificate** off: the connection is
+  encrypted, Home Assistant does not check the certificate. With Enhanced Security on,
+  port 80 redirects to HTTPS: check the device again in the app.
+- The way back: **Remove certificate** – a Shelly with a factory certificate asks you to
+  review it, any other Shelly is on HTTP again at once. Or the web UI of the Shelly
+  (**Settings**, TLS configuration): the app then asks you to review the certificate, or
+  shows **HTTPS switched off** and you decide in **Back to HTTP?**.
 
 ## Privacy and network connections
 
@@ -1772,7 +1794,7 @@ the app. The app does not connect there and nothing about your system is sent.
   installations, backups and settings of the device until you decide; certificate checks
   cannot be switched off. A pinned Shelly is never asked over plain HTTP with its
   password – not at a new address, and after HTTPS was switched off only once you chose
-  **Back to HTTP**.
+  **Back to HTTP** or removed the app's certificate with **Remove certificate**.
   Certificates are read only from devices at private addresses, like every device
   request, and their fingerprints are kept in the state file. A certificate the app
   makes goes to the Shelly only after your confirmation; its private key stays in memory

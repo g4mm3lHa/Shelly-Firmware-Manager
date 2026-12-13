@@ -245,6 +245,8 @@ export default {
   "cannot be read on the device now": "al momento non può essere letto dal dispositivo",
   "Certificate": "Certificato",
   "Certificate changed": "Certificato cambiato",
+  "Certificate removed. HTTPS is now off on “{name}”; the app reaches the Shelly over plain HTTP at {ip} again.":
+    "Certificato rimosso. HTTPS è ora disattivato su «{name}»; l’app raggiunge di nuovo lo Shelly tramite HTTP semplice su {ip}.",
   "Certificate removed. HTTPS is now off on “{name}”; the Shelly answers over plain HTTP at {ip}.":
     "Certificato rimosso. HTTPS ora è disattivato su «{name}»; lo Shelly risponde tramite HTTP non cifrato a {ip}.",
   "Certificate removed. “{name}” fell back to its factory certificate and still answers over HTTPS only.":
@@ -414,6 +416,7 @@ export default {
   "Devices whose security state is not known: never read, settings not readable at the last check, not reachable, certificate not trusted, asleep or ignored (never checked).":
     "Dispositivi il cui stato di sicurezza non è noto: mai letti, impostazioni non leggibili all'ultimo controllo, non raggiungibili, certificato non attendibile, in sospensione o ignorati (mai controllati).",
   "Devices with a beta version on offer (Settings → “Offer beta firmware”)": "Dispositivi con una versione beta disponibile (Impostazioni → «Offri firmware beta»)",
+  "Devices with a confirmed installation, until their next check": "Dispositivi con un’installazione confermata, fino al controllo successivo",
   "Devices with a new version that is not offered yet (Settings → Checks → “Offer updates only after”)": "Dispositivi con una nuova versione non ancora offerta (Impostazioni → Controlli → «Offri aggiornamenti solo dopo»)",
   "Devices with an approved installation waiting for its time": "Dispositivi con un'installazione approvata in attesa del suo orario",
   "Devices with an error, an unconfirmed installation, a certificate to review or no usable address":
@@ -557,6 +560,7 @@ export default {
   "Gen1 devices whose password is changed keep their user name; Gen2+ devices always use “admin”.": "I dispositivi Gen1 di cui si cambia la password mantengono il loro nome utente; i dispositivi Gen2+ usano sempre «admin».",
   "Gen1 firmware is offered by Shelly only via plain HTTP and without a checksum – its integrity and origin cannot be verified. Install only if you accept this risk.": "Il firmware Gen1 viene offerto da Shelly solo tramite HTTP semplice e senza checksum – integrità e origine non possono essere verificate. Installa solo se accetti questo rischio.",
   "Gen1 firmware is only available via plain HTTP without a checksum": "Il firmware Gen1 è disponibile solo tramite HTTP semplice senza checksum",
+  "Gen1 Shellys have no HTTPS": "Gli Shelly Gen1 non hanno HTTPS",
   "Gen1 updates are disabled in the settings": "Gli aggiornamenti Gen1 sono disattivati nelle impostazioni",
   "Gen1: the password is stored in plain text in the app's private storage (needed for Basic Auth); 1–50 characters.": "Gen1: la password viene memorizzata in chiaro nell'archivio privato dell'app (necessaria per Basic Auth); da 1 a 50 caratteri.",
   "Gen2+: only a SHA-256 hash bound to each device is stored. Gen1: plain text in the app's private storage (1–50 characters).": "Gen2+: viene memorizzato solo un hash SHA-256 legato a ciascun dispositivo. Gen1: in chiaro nell'archivio privato dell'app (da 1 a 50 caratteri).",
@@ -587,13 +591,21 @@ export default {
   "Host port": "Porta host",
   "host, e.g. updates.shelly.cloud": "host, p. es. updates.shelly.cloud",
   "HTTP only": "Solo HTTP",
+  "HTTPS": "HTTPS",
   "HTTPS certificate": "Certificato HTTPS",
   "HTTPS is not switched off on this Shelly": "HTTPS non è disattivato su questo Shelly",
-  "HTTPS is off. You confirm “Back to HTTP?”; the password of the Shelly then travels unencrypted in your network.":
-    "HTTPS è disattivato. Confermi «Tornare a HTTP?»; la password dello Shelly viaggia poi non cifrata nella tua rete.",
+  "HTTPS is off; the app reaches the Shelly over HTTP again.": "HTTPS è disattivato; l’app raggiunge di nuovo lo Shelly tramite HTTP.",
   "HTTPS is switched off on the Shelly – decide on its own in the device's status":
     "HTTPS è disattivato sullo Shelly – decidi singolarmente nello stato del dispositivo",
   "HTTPS switched off": "HTTPS disattivato",
+  "HTTPS: not available – {reason}": "HTTPS: non disponibile – {reason}",
+  "HTTPS: not set up – the Shelly is reached over HTTP": "HTTPS: non configurato – lo Shelly viene raggiunto tramite HTTP",
+  "HTTPS: on – the certificate changed, the app sends nothing until you trust it again":
+    "HTTPS: attivo – il certificato è cambiato, l’app non invia nulla finché non lo consideri di nuovo attendibile",
+  "HTTPS: on – the certificate is not trusted yet, the app sends nothing until you trust it":
+    "HTTPS: attivo – il certificato non è ancora attendibile, l’app non invia nulla finché non lo consideri attendibile",
+  "HTTPS: on – used by the app, certificate trusted": "HTTPS: attivo – usato dall’app, certificato attendibile",
+  "HTTPS: switched off on the Shelly – the app does not use it": "HTTPS: disattivato sullo Shelly – l’app non lo usa",
   "I accept the risk of an open access point": "Accetto il rischio di un access point aperto",
   "I accept the risk of installing a file that Shelly has not confirmed": "Accetto il rischio di installare un file che Shelly non ha confermato",
   "I accept the risk of installing without the update server's verification": "Accetto il rischio di installare senza la verifica del server di aggiornamento",
@@ -782,10 +794,12 @@ export default {
     "Stai passando da un'altra istanza di Home Assistant? Importa prima il suo archivio firmware e i suoi backup esportati: le versioni memorizzate (anche quelle più vecchie che Shelly non offre più), i caricamenti e i backup delle impostazioni dei dispositivi sono allora subito disponibili.",
   "Name": "Nome",
   "Needed later to replace or remove the default configuration.": "Servirà in seguito per sostituire o rimuovere la configurazione predefinita.",
+  "needs a Shelly of Gen2 or later with firmware 2.0 or later": "richiede uno Shelly di Gen2 o successiva con firmware 2.0 o successivo",
   "Network and access": "Rete e accesso",
   "Network name (SSID)": "Nome della rete (SSID)",
   "never": "mai",
   "New": "Nuovo",
+  "New address – check started": "Nuovo indirizzo – controllo avviato",
   "New certificate": "Nuovo certificato",
   "New fields": "Nuovi campi",
   "New password for the default configuration": "Nuova password per la configurazione predefinita",
@@ -856,6 +870,7 @@ export default {
   "No stable offer": "Nessuna offerta stabile",
   "No stored version of {type} is older than the installed version {installed}. Older versions stay stored once newer ones were downloaded, or can be uploaded in the Firmware tab.": "Nessuna versione memorizzata di {type} è più vecchia della versione installata {installed}. Le versioni più vecchie restano memorizzate una volta scaricate quelle più recenti, oppure possono essere caricate nella scheda Firmware.",
   "No usable address": "Nessun indirizzo utilizzabile",
+  "no usable address": "nessun indirizzo utilizzabile",
   "No usable local device address in the device registry": "Nessun indirizzo locale del dispositivo utilizzabile nel registro dei dispositivi",
   "no version": "nessuna versione",
   "none": "nessuno",
@@ -882,6 +897,7 @@ export default {
   "Not enough space on the device – nothing was changed ({error})": "Spazio insufficiente sul dispositivo – non è stato modificato nulla ({error})",
   "Not enough space on the device: the setup needs {needed}, the default configuration may take up to {limit}.":
     "Spazio insufficiente sul dispositivo: la configurazione richiede {needed}, la configurazione predefinita può occupare al massimo {limit}.",
+  "not for battery devices": "non per dispositivi a batteria",
   "Not included in a run: ignored and removed devices, battery devices (usually asleep), devices without a Bluetooth switch (Gen1, firmware 2.0 and later).": "Non inclusi in un'esecuzione: dispositivi ignorati e rimossi, dispositivi a batteria (di solito in sospensione), dispositivi senza interruttore Bluetooth (Gen1, firmware 2.0 e successivi).",
   "Not included in a run: ignored and removed devices, battery devices (usually asleep), devices without a cloud switch.": "Non inclusi in un'esecuzione: dispositivi ignorati e rimossi, dispositivi a batteria (di solito in sospensione), dispositivi senza interruttore cloud.",
   "Not included in a run: ignored and removed devices, battery devices (usually asleep).": "Non inclusi in un'esecuzione: dispositivi ignorati e rimossi, dispositivi a batteria (di solito in sospensione).",
@@ -901,6 +917,7 @@ export default {
   "Not readable – {reason}": "Non leggibile – {reason}",
   "not restored": "non ripristinato",
   "Not set": "Non impostata",
+  "Not set up": "Non configurato",
   "Not stored in this app.": "Non memorizzata in questa app.",
   "Not stored in this app: the manager can no longer access this device (checks, installations, settings) until the password is stored.": "Non memorizzata in questa app: il gestore non può più accedere a questo dispositivo (controlli, installazioni, impostazioni) finché la password non viene memorizzata.",
   "Not stored yet": "Non ancora memorizzata",
@@ -1037,6 +1054,8 @@ export default {
   "Reads the Shellys from Home Assistant and asks for new firmware. Nothing is installed.": "Legge gli Shelly da Home Assistant e chiede nuovo firmware. Non viene installato nulla.",
   "Ready": "Pronto",
   "Reason": "Motivo",
+  "Recently Updated": "Aggiornati di recente",
+  "Recently updated": "Aggiornati di recente",
   "Reload device info": "Ricarica le informazioni del dispositivo",
   "Reloading …": "Ricaricamento …",
   "Remove": "Rimuovi",
@@ -1363,6 +1382,7 @@ export default {
   "The device is asleep. Its values can be read only while it is awake.": "Il dispositivo è in sospensione. I suoi valori sono leggibili solo mentre è attivo.",
   "The device is checked again in 10 seconds; its status then shows whether the default configuration was stored.":
     "Il dispositivo viene controllato di nuovo tra 10 secondi; il suo stato mostra poi se la configurazione predefinita è stata memorizzata.",
+  "the device is ignored": "il dispositivo è ignorato",
   "The device is in another network (VLAN, guest Wi-Fi) than Home Assistant.": "Il dispositivo si trova in una rete diversa (VLAN, Wi-Fi ospiti) da quella di Home Assistant.",
   "The device is no longer in the device registry of Home Assistant": "Il dispositivo non è più nel registro dei dispositivi di Home Assistant",
   "The device is no longer listed.": "Il dispositivo non è più elencato.",
@@ -1383,6 +1403,7 @@ export default {
   "The device stores its whole setup as it is right now: settings, Wi-Fi with its password, scripts, schedules and actions. Single settings cannot be chosen.":
     "Il dispositivo memorizza l'intera configurazione così com'è ora: impostazioni, Wi-Fi con la sua password, script, pianificazioni e azioni. Non si possono scegliere singole impostazioni.",
   "The device was not reachable at the last check – check it first": "Il dispositivo non era raggiungibile all’ultimo controllo – controllalo prima",
+  "the device was removed from Home Assistant": "il dispositivo è stato rimosso da Home Assistant",
   "The device will be unavailable for a few seconds.": "Il dispositivo non sarà disponibile per qualche secondo.",
   "The devices restart during the installation – at the chosen time.": "I dispositivi si riavviano durante l'installazione – all'ora scelta.",
   "The devices restart during the installation.": "I dispositivi si riavviano durante l'installazione.",
@@ -1410,6 +1431,7 @@ export default {
   "The file is larger than the maximum import size ({max} MB). Raise “Max. import size” in the settings first.": "Il file è più grande della dimensione massima di importazione ({max} MB). Aumenta prima «Dimensione massima di importazione» nelle impostazioni.",
   "The file is not part of the firmware store; it is deleted for good.": "Il file non fa parte dell'archivio firmware; viene eliminato definitivamente.",
   "The file is sealed with this password. It is shown only here and stored nowhere – without it the file cannot be imported again.": "Il file è sigillato con questa password. Viene mostrata solo qui e non è memorizzata da nessuna parte – senza di essa il file non può essere importato di nuovo.",
+  "the firmware version is not known yet – check the Shelly first": "la versione del firmware non è ancora nota – controlla prima lo Shelly",
   "The first {n} are shown.": "Vengono mostrati i primi {n}.",
   "The installed version of every device is stored.": "Viene memorizzata la versione installata di ogni dispositivo.",
   "The IP address is not the LAN address of Home Assistant.": "L'indirizzo IP non è l'indirizzo LAN di Home Assistant.",
@@ -1456,6 +1478,7 @@ export default {
     "Non è stato possibile memorizzare la password in questa app – conservala in un luogo sicuro.",
   "The password fits and the file was not changed since the download.": "La password è corretta e il file non è stato modificato dopo il download.",
   "The password is stored encrypted in this app and used automatically.": "La password è memorizzata cifrata in questa app e viene usata automaticamente.",
+  "The password of the Shelly then travels unencrypted in your network.": "La password dello Shelly viaggia quindi non cifrata nella tua rete.",
   "The password seals the file: the import checks that no file and no entry was changed. It is not stored anywhere – the file cannot be imported without it.": "La password sigilla il file: l'importazione verifica che nessun file e nessuna voce sia stato modificato. Non è memorizzata da nessuna parte – senza di essa il file non può essere importato.",
   "The password was not changed – the previous password still works": "La password non è stata modificata – la password precedente funziona ancora",
   "The password was not changed – the previous password still works ({error})": "La password non è stata modificata – la password precedente funziona ancora ({error})",
@@ -1495,6 +1518,8 @@ export default {
   "The Shelly is reached over HTTP – it has no certificate to review": "Lo Shelly è raggiunto tramite HTTP – non ha alcun certificato da controllare",
   "The Shelly is restarting": "Lo Shelly si sta riavviando",
   "The Shelly is restarting – please try again in a moment": "Lo Shelly si sta riavviando – riprova tra un momento",
+  "The Shelly keeps HTTP on: Home Assistant keeps using HTTP, only this app uses HTTPS with the trusted certificate.":
+    "Lo Shelly mantiene HTTP attivo: Home Assistant continua a usare HTTP, solo questa app usa HTTPS con il certificato attendibile.",
   "The Shelly may restart to apply the change.": "Lo Shelly può riavviarsi per applicare la modifica.",
   "The Shelly must restart before the next update – use Restart & install":
     "Lo Shelly deve riavviarsi prima del prossimo aggiornamento – usa «Riavvia e installa»",
@@ -1594,6 +1619,8 @@ export default {
   "Thu": "gio",
   "Time": "Ora",
   "Times in the time zone of Home Assistant": "Orari nel fuso orario di Home Assistant",
+  "Tip: “Reconfigure” the Shelly integration with port 443 and “Verify SSL certificate” off – encrypted, no certificate check.":
+    "Suggerimento: «Riconfigura» l’integrazione Shelly con la porta 443 e «Verifica il certificato SSL» disattivato – cifrato, senza verifica del certificato.",
   "today": "oggi",
   "Transfer interrupted": "Trasferimento interrotto",
   "Trust 1 certificate?": "Fidarsi di 1 certificato?",
@@ -1624,8 +1651,7 @@ export default {
   "Unprotected": "Non protetto",
   "Unread error entries in the log": "Voci di errore non lette nel log",
   "Unsaved changes": "Modifiche non salvate",
-  "Until you confirm, nothing is checked, installed or backed up on this Shelly.":
-    "Finché non confermi, su questo Shelly nulla viene controllato, installato o salvato.",
+  "Until you trust it, nothing is checked, installed or backed up.": "Finché non lo consideri attendibile, nulla viene controllato, installato o salvato.",
   "Unused": "Inutilizzati",
   "up to {size}": "fino a {size}",
   "Up-To-Date": "Aggiornato",

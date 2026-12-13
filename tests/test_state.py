@@ -1099,3 +1099,13 @@ def test_changelog_fetch_time_beyond_any_date_is_not_recent(tmp_path):
     path = tmp_path / "changelog.json"
     path.write_text(json.dumps({"2": {"fetched": 10**30, "versions": {}}}))
     assert not changelog.Changelogs(path)._recently_fetched(2, int(datetime.now(UTC).timestamp()))
+
+
+async def test_recently_updated_section_survives_a_restart(mgr, net, updating):
+    """The marker of a confirmed installation is stored: after a restart of the app the
+    device is still shown in the recently updated section until its next check."""
+    await mgr.scan()
+    assert await mgr.install(A, mgr.devices[A]["sha256"], "alice") is True
+    assert mgr.shown_section(A) == manager_core.SECTION_UPDATED == "updated"
+    again = manager.Manager(dict(OPTIONS), session=None, token="t")
+    assert again.devices[A]["updated"] is True and again.shown_section(A) == manager_core.SECTION_UPDATED

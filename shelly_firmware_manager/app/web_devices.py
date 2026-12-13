@@ -39,10 +39,15 @@ class DeviceRoutes(Handlers):
 
     async def probe(self, request: web.Request) -> web.StreamResponse:
         """"Try again" of a device that did not answer: address, port and answer, with
-        the times (nothing stored, no check started)."""
+        the times. A device that answers at a new address from Home Assistant is checked
+        in the background (step "check": ok = started, skipped = why not; see
+        Manager.probe_device)."""
         device_id = self.device_id_from(request)
         await json_body(request)  # no parameters, but the JSON/CSRF rules apply
-        return web.json_response(await guarded(self.mgr.probe_device(device_id)))
+        steps = await guarded(self.mgr.probe_device(device_id, reserve=True))
+        if steps.get("check", {}).get("state") == "ok":
+            self.run_device_check(device_id, user_from(request.headers))
+        return web.json_response(steps)
 
     async def certificate_probe(self, request: web.Request) -> web.StreamResponse:
         """Read the certificate the device presents now (read only, for the review
