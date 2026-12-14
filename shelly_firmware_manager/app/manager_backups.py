@@ -97,6 +97,10 @@ DOWNLOAD_EXPIRED = "Download expired – please start it again"
 
 IMPORT_TTL_S = 900  # a staged backup file that is not imported within 15 min is dropped
 
+# Start of a ZIP file (local file header): an imported file that starts with it is taken as a
+# device backup (the ZIP file a Shelly writes), every other one as a backup file of this app
+ZIP_SIGNATURE = b"PK\x03\x04"
+
 AFTER_UPDATE_WAIT_S = 15  # comparison after an update: wait until the scripts of the device run again
 LOG_CHANGED_ROWS = 10  # comparison after an update: names of changed settings kept in its log entry
 
@@ -1690,6 +1694,13 @@ class Backups(DeviceSettings):
         )
 
     @staticmethod
+    def _same_device(entry: dict[str, Any], info: dict[str, Any]) -> bool:
+        """True if a device backup is restored to the device it was made on (device_info of the
+        target): its MAC address, and not uploaded (backup_store.REASON_UPLOADED: a ZIP file
+        from outside is assigned to a device, but where it was made cannot be checked)."""
+        return entry["mac"] == normalize_mac(info.get("mac")) and entry.get("reason") != backup_store.REASON_UPLOADED
+
+    @staticmethod
     def _answers_other(dev: Device, info: dict[str, Any]) -> bool:
         """True if the device that answers at the address of a listed device (device_info) is
         not that device: another MAC address than the known one (unknown: never) or another
@@ -1746,7 +1757,7 @@ class Backups(DeviceSettings):
                 answer["other"] = self._other_device({**entry, "mac": ""}, info.get("mac"), info.get("model"))
                 return answer
             if not foreign:
-                answer["same_device"] = entry["mac"] == normalize_mac(info.get("mac"))
+                answer["same_device"] = self._same_device(entry, info)
                 target = shelly_backup.Target(self.session, int(info["gen"]), dev["origin"], self._auth(device_id, dev))
                 capable = shelly_backup.native_capable(int(info["gen"]), info.get("version"), dev.get("battery"))
                 answer["supported"] = capable and await shelly_backup.native_supported(target)
@@ -1956,7 +1967,7 @@ class Backups(DeviceSettings):
         step(shelly_backup.NATIVE_RESTORE)
         outcome, back = await shelly_backup.native_restore(target, self._restore_key, step)
         self._restore_key = None
-        same = entry["mac"] == normalize_mac(info.get("mac"))
+        same = self._same_device(entry, info)
         confirmed = outcome == shelly_backup.NATIVE_CONFIRMED
         if confirmed:
             problem, severity = None, "success"
@@ -2120,9 +2131,12 @@ class Backups(DeviceSettings):
         self, device_id: str, chunks: AsyncIterator[bytes], length: int | None
     ) -> dict[str, Any]:
         """Step 1 of an import for a device: take the file (at most
-        backup_store.MAX_FILE) into memory and look at its header. Nothing is stored;
-        a file staged before is dropped. Returns {"token", "size"}. Refused while the list
-        of the backups could not be read (backup_store.BackupStore.check_marks)."""
+        backup_store.MAX_FILE) into memory and look at its header. A file that starts like a
+        ZIP file (ZIP_SIGNATURE) is a device backup (at most shelly_backup.NATIVE_MAX, no
+        password); any other must be a backup file of this app with a password seal. Nothing
+        is stored; a file staged before is dropped. Returns {"token", "size", "native"}.
+        Refused while the list of the backups could not be read
+        (backup_store.BackupStore.check_marks)."""
         if device_id not in self.devices:
             raise KeyError(device_id)
         self.backups.check_marks()
@@ -2138,10 +2152,16 @@ class Backups(DeviceSettings):
                 raise ValueError(too_large)
             parts.append(chunk)
         blob = b"".join(parts)
-        header, _offset = backup_store.read_header(blob)
-        backup_store.password_salt(header)  # a file without a password seal is refused here already
-        token = self._backup_import.create({"device": device_id, "blob": blob, "checked": None}, IMPORT_TTL_S)
-        return {"token": token, "size": len(blob)}
+        native = blob.startswith(ZIP_SIGNATURE)
+        if native:
+            if len(blob) > shelly_backup.NATIVE_MAX:
+                raise ValueError(too_large)
+        else:
+            header, _offset = backup_store.read_header(blob)
+            backup_store.password_salt(header)  # a file without a password seal is refused here already
+        staged = {"device": device_id, "blob": blob, "checked": None, "native": native}
+        token = self._backup_import.create(staged, IMPORT_TTL_S)
+        return {"token": token, "size": len(blob), "native": native}
 
     def _staged_backup(self, token: object) -> dict[str, Any]:
         """The staged backup file with this token; ShellyError if it expired (another
@@ -2157,8 +2177,10 @@ class Backups(DeviceSettings):
         device the import was started for, as known from its last check – nothing is
         requested from the device) and whether the backup is stored already. Returns
         {"backup", "other", "known"}; the import is possible if other is None and known
-        is False."""
+        is False. A staged device backup (ZIP file) needs no password: see _check_native_import."""
         staged = self._staged_backup(token)
+        if staged.get("native"):
+            return await self._check_native_import(staged)
         text = store_transfer.normalize_password(password)
         header, _offset = backup_store.read_header(staged["blob"])
         key = await asyncio.to_thread(backup_store.derive_key, text, backup_store.password_salt(header))
@@ -2176,17 +2198,93 @@ class Backups(DeviceSettings):
             "known": known,
         }
 
-    def confirm_backup_import(self, token: object, user: str = "unknown") -> dict[str, Any]:
+    async def _check_native_import(self, staged: dict[str, Any]) -> dict[str, Any]:
+        """Step 2 for a device backup (a ZIP file a Shelly wrote, made anywhere): it must be
+        encrypted (shelly_backup.native_refused, else ShellyError NATIVE_PLAIN), the model and
+        app its manifest names must be those of the device the import was started for (as
+        known from its last check, nothing is requested from the device), and it must not be
+        stored for this device already (same content, or same time and content). Only the
+        directory and the manifest of the archive are read (in a worker thread), nothing is
+        unpacked or decrypted.
+        It is assigned to that device: its MAC address and generation, reason
+        backup_store.REASON_UPLOADED (its origin cannot be checked; a restore never counts it
+        as the same device), the firmware and time of the manifest ("created_at"; missing,
+        not a whole number or more than backup_store.MAX_AHEAD_S ahead: the time of the
+        import). Returns {"backup", "native": True, "model", "other": None, "known"}; model is
+        None if the model fits, else {"unknown", "backup_model", "backup_type",
+        "device_model", "device_type"} (unknown: one of them or the identity of the device is
+        not known); the import is possible if model is None and known is False."""
+        archive = staged["blob"]
+        dev = self.devices.get(staged["device"]) or {}
+        if await asyncio.to_thread(shelly_backup.native_refused, archive, f"{dev.get('name') or '?'}: import"):
+            raise ShellyError(shelly_backup.NATIVE_PLAIN)
+        manifest = await asyncio.to_thread(shelly_backup.native_manifest, archive)
+        packed = {
+            field: shelly.plain(manifest[field], 64) or None if isinstance(manifest.get(field), str) else None
+            for field in ("model", "app_name", "fw_ver")
+        }
+        created = manifest.get("created_at")
+        at = int(time.time())
+        if isinstance(created, int) and not isinstance(created, bool) and 0 < created <= at + backup_store.MAX_AHEAD_S:
+            at = created
+        mac, gen = normalize_mac(dev.get("mac")), dev.get("gen")
+        meta = {
+            "id": secrets.token_hex(8), "at": at, "reason": backup_store.REASON_UPLOADED, "note": None,
+            "kind": backup_store.KIND_NATIVE, "mac": mac, "gen": gen, "device": dev.get("name"),
+            "model": dev.get("model"), "type": dev.get("type"), "fw": packed["fw_ver"], "parts": {"settings": True},
+        }  # fmt: skip
+        own = (dev.get("model"), dev.get("type"))
+        known_device = mac is not None and isinstance(gen, int) and not isinstance(gen, bool) and gen >= 2
+        unknown = not (known_device and packed["model"] and packed["app_name"] and all(own))
+        model = None
+        if unknown or (packed["model"], packed["app_name"]) != own:
+            model = {
+                "unknown": unknown, "backup_model": packed["model"], "backup_type": packed["app_name"],
+                "device_model": own[0], "device_type": own[1],
+            }  # fmt: skip
+        known, checked = False, None
+        if model is None:
+            data = backup_store.native_data(archive)
+            meta = await asyncio.to_thread(backup_store.clean_imported, meta, data)
+            known = self.backups.known(meta) or any(
+                (e["mac"], e["digest"]) == (meta["mac"], meta["digest"]) for e in self.backups.entries
+            )
+            checked = None if known else (meta, data)
+        staged["checked"] = checked
+        self._backup_import.renew()  # the confirmation gets the full time
+        return {
+            # As it is listed after the import: with both marks
+            "backup": {**self._entry_view(meta), "size": len(archive), "kept": True, "imported": True},
+            "native": True,
+            "model": model,
+            "other": None,
+            "known": known,
+        }
+
+    def confirm_backup_import(self, token: object, user: str = "unknown", key: object = None) -> dict[str, Any]:
         """Step 3: store the checked file as a backup of its device, encrypted with
         the key of this app and marked as imported and kept (the retention does not
-        remove it). Nothing is changed on the device. Logged."""
+        remove it). Nothing is changed on the device. Logged. key: for a device backup
+        while keys are stored (option backup_keys_store), its key as entered (optional:
+        empty or None stores none; checked like at a restore, shelly_backup.native_key –
+        whether it fits shows only at the restore); stored with the backup, and if it
+        cannot be stored the backup is discarded (KEY_NOT_STORED). Ignored otherwise."""
         staged = self._staged_backup(token)
         if staged["checked"] is None:
             raise ShellyError("The file has not been checked, or it cannot be imported")
         clean, data = staged["checked"]
+        entered = key is not None and (not isinstance(key, str) or bool(key.strip()))  # empty: no key
+        wanted = staged.get("native") and self.keys_stored and entered
+        device_key = shelly_backup.native_key(key) if wanted else None  # anything but text: ValueError
         self.backups.check_marks()  # the marks of the import could not be saved: the file stays staged
         self._backup_import.take(token)
         entry = self.backups.add(clean, data, kept=True, imported=True)
+        if device_key is not None:
+            try:
+                self.backup_keys.store(entry["id"], device_key)
+            except ShellyError:
+                self.backups.delete(entry["id"])
+                raise ShellyError(KEY_NOT_STORED) from None
         name = (self.devices.get(staged["device"]) or {}).get("name")
         log.info("%s: backup of %s imported by %s", name, timetable.local_text(entry["at"], self.tz), user)
         self.events.add(

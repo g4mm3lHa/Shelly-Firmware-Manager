@@ -25,6 +25,7 @@ from manager_core import (
     installed_recently,
     is_https,
     shown_status,
+    valid_https_on,
     valid_served,
 )
 from manager_schedules import Schedules
@@ -133,7 +134,7 @@ class Manager(Schedules):
                     "removed": dev.get("removed") or None,
                     # Where the battery marker comes from: "device" or "home_assistant"
                     "battery_source": dev.get("battery_source") or BATTERY_FROM_DEVICE if dev.get("battery") else None,
-                    # Shown section: a device in the updates or beta card stays there while it is checked
+                    # Shown section: a device in the updates, recently updated or beta card stays while checked
                     "section": self.shown_section(key),
                     # The rules of the device list, decided here (the UI shows them, codes: BLOCK_*):
                     # shown status, offered update, kept installation, retry of a failed one
@@ -158,8 +159,16 @@ class Manager(Schedules):
                     "password_set": self.credentials.has_device_password(key),  # flag only
                     "ip": shelly_net.origin_ip(origin) if origin else None,
                     "web_url": web_url(dev),
-                    # Certificate of a device reached over HTTPS: state, pin and the one presented last
+                    # Certificate of a device reached over HTTPS: state, pin (with its origin and issuer)
+                    # and the one presented last
                     "cert": cert_view(dev),
+                    # HTTPS on at the Shelly while the app reaches it over http (port 443 completed a
+                    # TLS handshake at the last check that could tell, see Checks._probe_https_on)
+                    "https_unused": not is_https(origin) and valid_https_on(dev.get("https_on")),
+                    # HTTPS certificate made by this app: what the device details offer ("setup",
+                    # "manage" or None) and why it cannot start now (None: possible)
+                    "cert_offer": self.cert_offer(key),
+                    "cert_blocker": self.cert_blocker(key),
                     # Last complete download of this device's file during its installation (seconds)
                     # while it was made with the current download base URL, else None
                     "served_ok": self.current_download(dev.get("served_ok")),
@@ -207,6 +216,8 @@ class Manager(Schedules):
             "default_config_manage": self.default_config_managed,
             "default_config_passwords_store": self.default_config_passwords_kept,
             "default_config_job": self.default_config_job_view(),
+            # The running or last certificate job (set up, replace, remove) until its dialog closes it
+            "cert_job": self.cert_job_view(),
             "restore": self.restore_view(),
             "schedule": {
                 "days": self.check_days,

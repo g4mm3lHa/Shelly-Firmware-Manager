@@ -24,7 +24,9 @@ as the UI change). Read when you change a dialog, the toolbar, card heads or too
 - **Dialog title icon** (20 px, `modal(…, titleIcon)`): changelog, delete (red), upload
   (all steps incl. errors), installation dialog (red chip), downgrade (history icon),
   certificate dialogs: lock (grey: "Trust this certificate?", "Trust n certificates?") and
-  "!" (red `ti-alert`: "Certificate changed", "Back to HTTP?"; 3.14.0).
+  "!" (red `ti-alert`: "Certificate changed", "Back to HTTP?"; 3.14.0); lock also for "Set up
+  HTTPS certificate?" and "Replace HTTPS certificate?", the red trash for "Remove HTTPS
+  certificate?" – each in all steps incl. progress, result and errors (3.15.5).
 - **Dialog rules (2026-11-22):** (a) every delete dialog
   has the red trash icon before the title ("Delete firmware?", "Delete unknown file?",
   "Delete log entry?", "Delete all logs?", "Remove from list?"), every downgrade dialog the
@@ -47,7 +49,8 @@ as the UI change). Read when you change a dialog, the toolbar, card heads or too
 - Status dialog (row menu entry "Device details"): title = device name, message left /
   status pill right, sections Device health (read live, see `devices.md`), Firmware, Device
   (Model with "Gen n", Firmware ID, NTP; empty rows hidden) and History. The phone list
-  ("Details" in the tile) shows the same values, except Device health (dialog only).
+  ("Details" in the tile) shows the same values, except Device health and HTTPS certificate
+  (dialog only; the tile has no certificate rows, see `devices.md`).
 - **Keyboard (3.11.0, approved 2026-11-23):** a redraw
   of a tab keeps the keyboard focus on the same control (rows and tiles are matched by
   their `data-key`, the control by its label). A dialog is named by its title and starts
@@ -67,7 +70,7 @@ as the UI change). Read when you change a dialog, the toolbar, card heads or too
   Offer update now (only while an update is on hold), Downgrade (only while "Allow downgrades" is on; hint below it
   while scheduled or while a stored version is offered without the update server's answer) | 2 Device details, Reload device info ("Not available" hint
   below it), Open web UI | 3 NTP server, Power-on action, Eco mode, Device password,
-  Backups (3.11.0) |
+  HTTPS (3.15.5, always enabled: opens the HTTPS popup, see `docs/ui/devices.md`), Backups (3.11.0) |
   4 Ignore / Resume device (removed devices: Remove from list) | 5 Restart (red). Phones:
   every entry incl. "Open web UI" 44 px high.
 - **Message dialogs (2026-11-19, variant B):** large round icon (40 px circle, 24 px

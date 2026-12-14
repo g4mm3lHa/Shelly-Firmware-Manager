@@ -9,6 +9,7 @@ No connection is opened: the Shellys are in-memory fakes (FakeShelly with native
 import asyncio
 import base64
 import json
+import time
 from types import SimpleNamespace
 
 import aiohttp
@@ -26,7 +27,7 @@ from aiohttp.test_utils import TestServer
 from backup_store import BackupError
 from conftest import A, B, C
 from fake_shelly import NATIVE_KEY, FakeShelly, native_zip
-from helpers import OtherShelly, make_manager, web_client
+from helpers import OtherShelly, chunks, make_manager, web_client
 from shelly import CertificateChangedError, ShellyError
 
 NEW = "2.2.0"  # first firmware with device backups the app uses
@@ -1152,6 +1153,54 @@ async def test_http_device_backups_and_keys(net, shellys):
         await c.close()
 
 
+async def test_http_import_of_a_device_zip_with_its_key(net, shellys):
+    """Backups API, import of a device ZIP while keys are stored: the raw file to
+    /api/devices/{id}/backups/import (CSRF token, binary body), the check without a password,
+    then /api/backups/import/confirm hands the key over – an invalid one is a 400 with the
+    text of the check and leaves the file staged, a valid one (blanks around it) is stored
+    with the backup (key true, never in the answer); an empty one stores none."""
+    mgr = await native_manager(net, shellys, backup_keys_store=True)
+    dev = mgr.devices[A]
+    fields = {**fake_shelly.NATIVE_MANIFEST, "model": dev["model"], "app_name": dev["type"], "encrypt": True}
+    c = await web_client(mgr)
+    hdr = {"X-CSRF-Token": c.csrf}
+    binary = {**hdr, "Content-Type": "application/octet-stream"}
+
+    async def staged(created):
+        """Upload and check one device ZIP over HTTP; returns its token."""
+        archive = native_zip(manifest={**fields, "created_at": created}, files=(f"data/{created}.bin",))
+        r = await c.post(f"/api/devices/{A}/backups/import", data=archive, headers=binary)
+        answer = await r.json()
+        assert r.status == 200 and answer["native"] is True and answer["size"] == len(archive)
+        r = await c.post("/api/backups/import/check", json={"token": answer["token"], "password": ""}, headers=hdr)
+        checked = await r.json()
+        assert r.status == 200 and checked["native"] is True and checked["backup"]["reason"] == "uploaded"
+        return answer["token"]
+
+    try:
+        archive = native_zip(manifest={**fields, "created_at": 1_790_000_000})
+        no_csrf = {"Content-Type": "application/octet-stream"}
+        assert (await c.post(f"/api/devices/{A}/backups/import", data=archive, headers=no_csrf)).status == 403
+        token = await staged(1_790_000_000)
+        body = {"token": token, "key": f"  {NATIVE_KEY} "}
+        assert (await c.post("/api/backups/import/confirm", json=body)).status == 403
+        for bad in ("bad\nkey", 7):
+            r = await c.post("/api/backups/import/confirm", json={**body, "key": bad}, headers=hdr)
+            assert r.status == 400 and "Enter the key" in await r.text(), bad
+        assert mgr.backups.of("AABBCC00000A") == []  # still staged: the valid key below imports it
+        r = await c.post("/api/backups/import/confirm", json=body, headers=hdr)
+        text = await r.text()
+        entry = json.loads(text)["backup"]
+        assert r.status == 200 and entry["key"] is True and NATIVE_KEY not in text
+        assert mgr.backup_keys.get(entry["id"]) == NATIVE_KEY and entry["reason"] == "uploaded"
+        token = await staged(1_790_000_100)
+        r = await c.post("/api/backups/import/confirm", json={"token": token, "key": "  "}, headers=hdr)
+        entry = (await r.json())["backup"]
+        assert r.status == 200 and entry["key"] is False and mgr.backup_keys.get(entry["id"]) is None
+    finally:
+        await c.close()
+
+
 # ---------------------------------------------------------------- Devices over HTTPS
 
 
@@ -1232,3 +1281,198 @@ async def test_a_changed_certificate_while_waiting_is_no_silence(one, monkeypatc
     with pytest.raises(CertificateChangedError):
         await shelly_backup.native_restore(target(), NATIVE_KEY, lambda _s: None)
     assert asked == [1, 1]
+
+
+# ---------------------------------------------------------------- Manager: import of a device ZIP
+
+
+async def stage_zip(mgr, archive, device_id=A):
+    """Stage a device backup (ZIP file) for an import into the device's backups."""
+    staged = await mgr.stage_backup_import(device_id, chunks(archive), len(archive))
+    assert staged["native"] is True and staged["size"] == len(archive)
+    return staged["token"]
+
+
+async def test_import_of_a_device_zip_is_assigned_to_the_device(net, shellys):
+    """A device ZIP needs no password: it is checked (encrypted, model and app of the device,
+    not stored yet), assigned to the device of the dialog with reason "uploaded", its firmware
+    and time from the manifest, and stored as imported and kept; the same file again is known."""
+    mgr = await native_manager(net, shellys)
+    dev = mgr.devices[A]
+    archive = native_zip(manifest={**fake_shelly.NATIVE_MANIFEST, "model": dev["model"], "app_name": dev["type"],
+                                   "fw_ver": "1.7.5", "encrypt": True, "created_at": 1_790_000_000})  # fmt: skip
+    token = await stage_zip(mgr, archive)
+    checked = await mgr.check_backup_import(token, "")
+    backup = checked["backup"]
+    assert checked["native"] is True and checked["model"] is None and checked["other"] is None and not checked["known"]
+    assert backup["kind"] == "native" and backup["reason"] == "uploaded" and backup["fw"] == "1.7.5"
+    assert backup["at"] == 1_790_000_000 and backup["imported"] is True and backup["kept"] is True
+    entry = mgr.confirm_backup_import(token, "alice")
+    stored = mgr.backups.of("AABBCC00000A")[0]
+    assert stored["id"] == entry["id"] and stored["reason"] == "uploaded" and stored["imported"] and stored["kept"]
+    assert stored["digest"] == backup_store.native_digest(archive) and stored["model"] == dev["model"]
+    _meta, data = mgr.backups.load(stored["id"])
+    assert backup_store.native_archive(data) == archive
+    again = await mgr.check_backup_import(await stage_zip(mgr, archive), "")
+    assert again["known"] is True and again["model"] is None
+    with pytest.raises(ShellyError, match="not been checked"):
+        mgr.confirm_backup_import(await stage_zip(mgr, archive), "alice")
+
+
+async def test_import_of_a_device_zip_without_a_time_is_known_by_its_content(net, shellys):
+    """Without created_at every import gets its own time: the same file is still known
+    (same device and content)."""
+    mgr = await native_manager(net, shellys)
+    dev = mgr.devices[A]
+    fields = {**fake_shelly.NATIVE_MANIFEST, "model": dev["model"], "app_name": dev["type"], "encrypt": True}
+    archive = native_zip(manifest=fields)
+    token = await stage_zip(mgr, archive)
+    await mgr.check_backup_import(token, "")
+    mgr.confirm_backup_import(token, "alice")
+    mgr.backups.entries[0]["at"] -= 3600  # imported an hour ago
+    again = await mgr.check_backup_import(await stage_zip(mgr, archive), "")
+    assert again["known"] is True and again["model"] is None
+
+
+async def test_staging_tells_a_backup_file_of_this_app_from_a_device_zip(net, shellys):
+    """A backup file of this app (whatever its name) is staged as such: native False."""
+    mgr = await native_manager(net, shellys)
+    backup = await mgr.backup_now(A, "alice")
+    content, _name = mgr.use_backup_download((await mgr.prepare_backup_download(backup["id"], "alice"))["token"])
+    staged = await mgr.stage_backup_import(A, chunks(content), len(content))
+    assert staged["native"] is False
+
+
+@pytest.mark.parametrize("created", [None, "1790000000", True, 0, -5, 10**12])
+async def test_import_of_a_device_zip_without_a_usable_time_takes_the_import_time(net, shellys, created):
+    """created_at missing, not a whole number or too far ahead: the time of the import."""
+    mgr = await native_manager(net, shellys)
+    dev = mgr.devices[A]
+    fields = {**fake_shelly.NATIVE_MANIFEST, "model": dev["model"], "app_name": dev["type"], "encrypt": True}
+    if created is not None:
+        fields["created_at"] = created
+    before = int(time.time())
+    checked = await mgr.check_backup_import(await stage_zip(mgr, native_zip(manifest=fields)), "")
+    assert before <= checked["backup"]["at"] <= int(time.time()) and checked["model"] is None
+
+
+async def test_import_of_a_device_zip_of_another_model_or_unknown_model_is_refused(net, shellys):
+    """Another model or app in the manifest, or one missing: a check line, nothing can be imported."""
+    mgr = await native_manager(net, shellys)
+    dev = mgr.devices[A]
+    own = {**fake_shelly.NATIVE_MANIFEST, "model": dev["model"], "app_name": dev["type"], "encrypt": True}
+    for fields, unknown in (
+        ({**own, "model": "SNSW-102P16EU", "app_name": "Plus1PM"}, False),
+        ({**own, "app_name": "Plus1PM"}, False),
+        ({k: v for k, v in own.items() if k != "model"}, True),
+        ({**own, "app_name": 7}, True),
+    ):
+        token = await stage_zip(mgr, native_zip(manifest=fields))
+        checked = await mgr.check_backup_import(token, "")
+        model = checked["model"]
+        assert model is not None and model["unknown"] is unknown and checked["known"] is False
+        assert model["device_model"] == dev["model"] and model["device_type"] == dev["type"]
+        with pytest.raises(ShellyError, match="not been checked"):
+            mgr.confirm_backup_import(token, "alice")
+    assert mgr.backups.of("AABBCC00000A") == []
+
+
+async def test_import_of_a_device_zip_that_is_not_encrypted_too_large_or_no_backup(net, shellys, caplog):
+    """Not encrypted, without manifest or no ZIP at all: refused (NATIVE_PLAIN, entry names only
+    in the log); larger than NATIVE_MAX: refused at the upload already."""
+    mgr = await native_manager(net, shellys)
+    dev = mgr.devices[A]
+    own = {**fake_shelly.NATIVE_MANIFEST, "model": dev["model"], "app_name": dev["type"]}
+    for archive in (native_zip(encrypted=False, manifest={**own, "encrypt": False}), native_zip(manifest=False),
+                    native_zip(plain=("data/fs.bin",), manifest={**own, "encrypt": True}), b"PK\x03\x04" + bytes(100)):  # fmt: skip
+        token = await stage_zip(mgr, archive)
+        with pytest.raises(ShellyError, match="not encrypted"):
+            await mgr.check_backup_import(token, "")
+    assert "import" in caplog.records[-1].getMessage() and "\x07" not in caplog.text
+    large = b"PK\x03\x04" + bytes(shelly_backup.NATIVE_MAX)
+    with pytest.raises(ValueError, match="too large"):
+        await mgr.stage_backup_import(A, chunks(large), len(large))
+    assert mgr.backups.of("AABBCC00000A") == []
+
+
+async def test_import_of_a_device_zip_for_a_device_without_known_identity(net, shellys):
+    """A device whose MAC address or generation is not known (never checked): model unknown."""
+    mgr = await native_manager(net, shellys)
+    dev = mgr.devices[A]
+    archive = native_zip(manifest={**fake_shelly.NATIVE_MANIFEST, "model": dev["model"], "app_name": dev["type"],
+                                   "encrypt": True})  # fmt: skip
+    dev.pop("mac", None)
+    checked = await mgr.check_backup_import(await stage_zip(mgr, archive), "")
+    assert checked["model"]["unknown"] is True
+
+
+async def test_restore_of_an_uploaded_device_zip_never_counts_as_the_same_device(net, shellys):
+    """An imported device ZIP is restored to its device as "Another device of the same model":
+    preview and result say same_device False, the key is asked for (none stored)."""
+    mgr = await native_manager(net, shellys)
+    dev, device = mgr.devices[A], fake(shellys, net, A)
+    archive = native_zip(manifest={**fake_shelly.NATIVE_MANIFEST, "model": dev["model"], "app_name": dev["type"],
+                                   "encrypt": True, "created_at": 1_790_000_000})  # fmt: skip
+    token = await stage_zip(mgr, archive)
+    await mgr.check_backup_import(token, "")
+    entry = mgr.confirm_backup_import(token, "alice")
+    preview = await mgr.preview_restore(entry["id"])
+    assert preview["device"]["id"] == A and preview["same_device"] is False and preview["key_stored"] is False
+    assert preview["targets"][0] == {"id": A, "name": "Kitchen", "own": True}
+    mgr.reserve_restore(entry["id"], None, None, "alice", key=NATIVE_KEY, erase_acknowledged=True)
+    await mgr.run_restore()
+    job = mgr.restore_job
+    assert job["error"] is None and job["result"]["same_device"] is False and job["result"]["confirmed"] is True
+    assert bytes(device.upload) == archive and device.restored == [NATIVE_KEY]
+    assert mgr.events.entries[-1]["other_device"] is True
+
+
+async def test_import_of_a_device_zip_stores_the_key_entered_while_keys_are_stored(net, shellys):
+    """While keys are stored, the key entered at the import is stored with the backup (the
+    restore uses it); an invalid one is refused and leaves the file staged; without the
+    option, or with an empty field, no key is stored."""
+    mgr = await native_manager(net, shellys, backup_keys_store=True)
+    dev = mgr.devices[A]
+    fields = {**fake_shelly.NATIVE_MANIFEST, "model": dev["model"], "app_name": dev["type"], "encrypt": True}
+    token = await stage_zip(mgr, native_zip(manifest={**fields, "created_at": 1_790_000_000}))
+    await mgr.check_backup_import(token, "")
+    with pytest.raises(ValueError, match="Enter the key"):
+        mgr.confirm_backup_import(token, "alice", "bad\nkey")
+    entry = mgr.confirm_backup_import(token, "alice", f"  {NATIVE_KEY} ")
+    assert entry["key"] is True and mgr.backup_keys.get(entry["id"]) == NATIVE_KEY
+    preview = await mgr.preview_restore(entry["id"])
+    assert preview["key_stored"] is True and preview["same_device"] is False
+    token = await stage_zip(mgr, native_zip(manifest={**fields, "created_at": 1_790_000_100}, files=("data/other.bin",)))
+    await mgr.check_backup_import(token, "")
+    assert mgr.confirm_backup_import(token, "alice", "  ")["key"] is False
+    await mgr.save_options({"backup_keys_store": False}, "alice")
+    token = await stage_zip(mgr, native_zip(manifest={**fields, "created_at": 1_790_000_200}, files=("data/third.bin",)))
+    await mgr.check_backup_import(token, "")
+    assert mgr.confirm_backup_import(token, "alice", NATIVE_KEY)["key"] is False
+    assert NATIVE_KEY.encode() not in written_files()
+
+
+async def test_import_of_a_device_zip_whose_key_cannot_be_stored_keeps_nothing(net, shellys, monkeypatch, caplog):
+    """A key that cannot be stored: the imported backup is removed again (KEY_NOT_STORED),
+    no key and no event "imported" remain; a key that is no text is refused (400)."""
+    mgr = await native_manager(net, shellys, backup_keys_store=True)
+    dev = mgr.devices[A]
+    fields = {**fake_shelly.NATIVE_MANIFEST, "model": dev["model"], "app_name": dev["type"], "encrypt": True}
+    token = await stage_zip(mgr, native_zip(manifest=fields))
+    await mgr.check_backup_import(token, "")
+    with pytest.raises(ValueError, match="Enter the key"):
+        mgr.confirm_backup_import(token, "alice", 1234)
+
+    def fail(_backup_id, _key):
+        raise ShellyError("disk full")
+
+    monkeypatch.setattr(mgr.backup_keys, "store", fail)
+    with pytest.raises(ShellyError, match="could not be stored"):
+        mgr.confirm_backup_import(token, "alice", NATIVE_KEY)
+    assert mgr.backups.of("AABBCC00000A") == [] and not backup_events_of(mgr, "imported")
+    assert NATIVE_KEY not in caplog.text
+
+
+def backup_events_of(mgr, event):
+    """The backup events of the activity log with this event."""
+    return [e for e in mgr.events.entries if e.get("event") == event]

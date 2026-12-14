@@ -32,8 +32,8 @@ both servers in parallel (cancels checks/installations, saves the state), exit 0
 - `manager_transfer.py` (3): upload, store export/import (firmware), backup export/import, transfers in parts → `test_firmware_store.py`, `test_store_transfer.py`, `test_backups.py`
 - `manager_devices.py` (4): device settings, passwords, device health → `test_device_settings.py`, `test_health.py`
 - `manager_backups.py` (5): backups of device settings and device backups (native): store, keys, restore, download, import; default configurations → `test_backups.py`, `test_native_backups.py`, `test_default_config.py`
-- `manager_checks.py` (6): full and single checks, offers, device certificates (trust, Back to HTTP) → `test_check.py`, `test_offers.py`, `test_https_off.py`
-- `manager_installs.py` (7): installation, OTA, verification → `test_install.py`
+- `manager_checks.py` (6): full and single checks, offers, device certificates (trust, Back to HTTP, offers and blockers of the certificate actions, probe of HTTPS on at an http Shelly: marker `https_on`) → `test_check.py`, `test_offers.py`, `test_https_off.py`, `test_https_on.py`
+- `manager_installs.py` (7): installation, OTA, verification, certificate jobs (set up, replace, remove) → `test_install.py`, `test_device_cert.py`
 - `manager_schedules.py` (8): scheduled installations, schedules and their runs → `test_timetable.py`
 - `manager.py` (9): `Manager`, `public_state` → `test_web.py`
 - `web_ui.py`: Ingress UI + JSON API: CSRF/size middleware, page, state, route table → `test_web.py`, `test_security.py`
@@ -54,6 +54,7 @@ both servers in parallel (cancels checks/installations, saves the state), exit 0
 - `diagnostics.py`: text of "Details for a bug ticket", masking (pure functions) → `test_diagnosis.py`
 - `changelog.py`: changelog pages → `test_changelog.py`, `test_changelog_pages.py`
 - `tls.py`: certificate pinning → `test_security.py`, `test_tls.py`
+- `device_cert.py`: self-signed EC P-256 certificate for a Shelly (the only module importing `cryptography`) → `test_device_cert.py`
 - `device_tls.py`: device certificates: pin registry per https origin, certificate reader (DER issuer/validity) → `test_tls.py`, `test_device_transport.py`, `test_install.py`
 - `data_paths.py`: paths below `/data` (read as `data_paths.NAME`)
 
@@ -61,7 +62,7 @@ both servers in parallel (cancels checks/installations, saves the state), exit 0
 
 `start.js` loader (language, its dictionary, then `app.js`) · `core.js` shared state and
 helpers · `lang.js` language choice · `i18n.js` `t()` (`i18n-<lang>.js` texts of de, nl, fr, it,
-es, pl, pt; loaded one at a time) · `server-texts.js` translation of server texts · `devices.js` Devices tab · `certificates.js` certificate pill, dialogs and hint line of Shellys reached over HTTPS · `diagnosis.js` connection test,
+es, pl, pt; loaded one at a time) · `server-texts.js` translation of server texts · `devices.js` Devices tab · `certificates.js` certificate pill, dialogs, hint line and the set up / replace / remove dialogs of Shellys · `diagnosis.js` connection test,
 Getting started, Try again, bug ticket text, comparison after an update · `overview.js`
 areas, Security strip, CSV export · `install.js` install and downgrade dialogs ·
 `device-settings.js` device dialogs · `firmware.js` Firmware tab · `schedules.js`

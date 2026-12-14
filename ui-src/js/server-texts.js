@@ -218,6 +218,16 @@ const SERVER_TEXTS = [
   "The Shelly answers over HTTPS again – check it again",
   "The Shelly did not answer over HTTP as the same device – nothing was changed",
   "The Shelly was checked meanwhile – nothing was changed, look at its status again",
+  // Certificates created by this app (set up, replace, remove)
+  "Another certificate action is running – wait until it has ended",
+  "This Shelly cannot take a certificate from the app (Gen2 or later with firmware 2.0 or later, no battery device)",
+  "The certificate state of the Shelly changed meanwhile – open the dialog again",
+  "The Shelly did not accept the certificate and key ({error}) – nothing was pinned",
+  "The Shelly did not answer over HTTPS after its restart – nothing was pinned; check it again later",
+  "The Shelly presents a different certificate than the one just created – nothing was pinned",
+  "The Shelly did not accept the removal of the certificate ({error})",
+  "The Shelly took the removal but did not restart ({error}) – the certificate changes at its next restart",
+  "The Shelly did not answer after its restart – check it again later",
   "Unknown device",
   "The device reported no usable Wi-Fi signal",
   // Refusals of the device health read (status dialog)

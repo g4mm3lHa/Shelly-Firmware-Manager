@@ -22,11 +22,12 @@ import shelly
 import shelly_cloud
 from aiohttp import WSMsgType, web
 from aiohttp.test_utils import TestClient, TestServer
-from conftest import OPTIONS, A, B, C
+from conftest import OPTIONS, REAL_LINK_STATUS, A, B, C
 from helpers import OtherShelly, store
 
 REAL_DEVICE_INFO = shelly.device_info  # the real one: the net fixture replaces it in every test
 REAL_TRIGGER_UPDATE = shelly.trigger_update  # the real one: some fixtures replace it
+REAL_RESTART = shelly.restart  # the real one: the net fixture replaces it
 
 
 def test_install_timing_constants():
@@ -129,9 +130,11 @@ class FakeShelly:
         -> bool answers the frame with error code 429 before the password check (the
         sign-in block of firmware 2.0+). ssl: TLS context of the server (origin
         https://127.0.0.1:<port>, the channel uses wss). refusal: error object the device
-        answers the update command with after the sign-in (None: accepted)."""
+        answers the update command with after the sign-in (None: accepted), or a list of
+        them: one per update command, accepted once the list is used up (accepted counts
+        the accepted commands)."""
         self.password, self.events, self.redirect, self.blocked = password, list(events), redirect, blocked
-        self.refusal = refusal
+        self.refusal, self.accepted = refusal, 0
         self.ssl, self.requests = ssl, 0
         self.keep_open, self.release = keep_open, asyncio.Event()
         self.realm = "shellyplus1-aabbcc"
@@ -165,9 +168,13 @@ class FakeShelly:
                 await ws.send_json({"id": frame["id"], "src": self.realm, "dst": frame["src"],
                                     "error": {"code": 401, "message": json.dumps(self.challenge())}})
                 continue
-            if self.refusal is not None:
-                await ws.send_json({"id": frame["id"], "src": self.realm, "dst": frame["src"], "error": self.refusal})
+            refusal = self.refusal
+            if isinstance(refusal, list):
+                refusal = refusal.pop(0) if refusal else None
+            if refusal is not None:
+                await ws.send_json({"id": frame["id"], "src": self.realm, "dst": frame["src"], "error": refusal})
                 continue
+            self.accepted += 1
             await ws.send_json({"id": frame["id"], "src": self.realm, "dst": frame["src"], "result": None})
             for event in self.events:
                 await ws.send_json({"src": self.realm, "dst": frame["src"], "method": "NotifyEvent",
@@ -543,15 +550,19 @@ NOT_COMMITTED = {"code": -109, "message": "Not committed"}  # refusal of the upd
 
 
 @pytest.mark.parametrize(("refusal", "text"), [
-    (NOT_COMMITTED, manager_installs.RESTART_BEFORE_UPDATE),
     ({"code": -109, "message": "Failed precondition"}, "Device reports: Failed precondition (code -109)"),
     ({"code": -103, "message": "Invalid argument"}, "Device reports: Invalid argument (code -103)"),
 ])
 async def test_refused_update_command_over_the_websocket(mgr, ota_install, monkeypatch, refusal, text):
-    """The update command refused with code -109 ("Not committed", e.g. right after a
-    downgrade): a failed installation with its own text, kept for the retry (Restart &
-    install); another message of that code and another refusal keep the device's answer,
-    failed and kept for the retry like any refused installation. Nothing is sent over HTTP."""
+    """A refusal of the update command other than "Not committed" (another message of code
+    -109, another code) keeps the device's answer, fails and is kept for the retry like any
+    refused installation: never sent again, no restart, nothing sent over HTTP."""
+    restarts = []
+
+    async def restart(*_args):
+        restarts.append(1)
+
+    monkeypatch.setattr(shelly, "restart", restart)
     async with FakeShelly(refusal=refusal) as fake:
         monkeypatch.setattr(shelly, "OtaChannel", lambda _origin, *a: REAL_CHANNEL(fake.origin, *a))
         dev = install_device(mgr)
@@ -560,26 +571,280 @@ async def test_refused_update_command_over_the_websocket(mgr, ota_install, monke
         assert await mgr.install(A, "s", "u") is False
     assert dev["status"] == manager_core.STATUS_ERROR and dev["message"] == text and dev["install_failed"] is True
     assert mgr.events.entries[-1]["event"] == "failed" and mgr.events.entries[-1]["detail"] == text
-    assert len(fake.frames) == 1 and ota_install["http"] == 0
+    assert "not_committed" not in mgr.events.entries[-1]
+    assert len(fake.frames) == 1 and ota_install["http"] == 0 and restarts == []
 
 
-async def test_not_committed_downgrade_keeps_the_device_answer(mgr, ota_install, monkeypatch):
-    """A downgrade refused with "Not committed" keeps the device's answer: the downgrade
-    dialog offers no Restart & install."""
-    async with FakeShelly(refusal=NOT_COMMITTED) as fake:
+# ---- "Not committed" (code -109): one restart, then the update command once more
+
+
+@pytest.fixture
+def uncommitted(monkeypatch, ota_install):
+    """ota_install with short restart timings (the fake device never goes down: "no pause
+    seen" after RESTART_DOWN_S); state["restarts"] counts the restart commands, state["link"]
+    is the answer of link_status, state["back"] False: no answer after the restart."""
+    monkeypatch.setattr(manager_installs, "RESTART_SETTLE_S", 0)
+    monkeypatch.setattr(manager_installs, "RESTART_POLL_S", 0)
+    monkeypatch.setattr(manager_installs, "RESTART_DOWN_POLL_S", 0)
+    monkeypatch.setattr(manager_installs, "RESTART_DOWN_S", 0.05)
+    state = {"restarts": 0, "link": {"uptime": 3600, "rssi": None}, "back": True}
+
+    async def restart(*_args):
+        state["restarts"] += 1
+
+    async def link(*_args, **_kwargs):
+        return state["link"]
+
+    monkeypatch.setattr(shelly, "restart", restart)
+    monkeypatch.setattr(shelly, "link_status", link)
+    return state
+
+
+async def run_uncommitted(mgr, monkeypatch, state, refusals, downgrade=False, reports=()):
+    """Install (or downgrade to 1.3.0) the ready device A through the whole path against a
+    FakeShelly that answers the update commands with refusals (then accepts and reports the
+    target version; reports: other fields of the answers after an accepted command). Returns
+    (ok, dev, fake, last log entry)."""
+    async with FakeShelly(refusal=list(refusals), events=DONE) as fake:
         monkeypatch.setattr(shelly, "OtaChannel", lambda _origin, *a: REAL_CHANNEL(fake.origin, *a))
         dev = install_device(mgr)
-        dev["downgrade"] = True
-        with pytest.raises(shelly.DeviceError) as err:
-            await mgr._install(A, dev, "s")
-    assert str(err.value) == "Device reports: Not committed (code -109)"
-    assert len(fake.frames) == 1 and ota_install["http"] == 0
+        dev["sha256"], dev["build"] = "s", "b-old"
+
+        async def device_info(*_args, **_kwargs):
+            if not state["back"] and state["restarts"]:
+                raise TimeoutError
+            version = dev["pending_version"] if fake.accepted else "1.4.0"
+            return {"mac": "AA", "build": "b-old", "version": version, **(dict(reports) if fake.accepted else {})}
+
+        monkeypatch.setattr(shelly, "device_info", device_info)
+        monkeypatch.setattr(mgr, "approval_matches", lambda *_a: True)
+        if downgrade:
+            older = {"name": "old.zip", "sha256": "s", "size": 1, "version": "1.3.0"}
+            monkeypatch.setattr(mgr, "downgrade_match", lambda *_a: older)
+            monkeypatch.setattr(mgr, "downgrade_blocker", lambda *_a: None)
+        ok = await mgr.install(A, "s", "u", downgrade=downgrade)
+    return ok, dev, fake, mgr.events.entries[-1]
 
 
-async def test_not_committed_over_http(mgr, ota_install, monkeypatch):
+@pytest.mark.parametrize("downgrade", [False, True])
+async def test_not_committed_restarts_and_sends_once_more(mgr, monkeypatch, uncommitted, downgrade):
+    """Update and downgrade refused with "Not committed": step "restart", the device is
+    back, the command is sent once more and accepted – installed, the log notes the restart
+    (not_committed, apart from restart_required and restarted). Nothing over HTTP."""
+    steps, real_set_step = [], mgr._set_step
+
+    def set_step(device_id, step, *args, **kwargs):
+        steps.append(step)
+        real_set_step(device_id, step, *args, **kwargs)
+
+    monkeypatch.setattr(mgr, "_set_step", set_step)
+    ok, dev, fake, entry = await run_uncommitted(mgr, monkeypatch, uncommitted, [NOT_COMMITTED], downgrade)
+    assert ok and uncommitted["restarts"] == 1 and len(fake.frames) == 2 and fake.accepted == 1
+    assert entry["event"] == "confirmed" and entry["not_committed"] is True
+    assert "restart_required" not in entry and "restarted" not in entry and entry.get("downgrade", False) is downgrade
+    assert steps.index("restart") < steps.index("install") and dev["version"] == ("1.3.0" if downgrade else "1.5.0")
+
+
+@pytest.mark.parametrize("downgrade", [False, True])
+async def test_not_committed_sends_the_same_url_once_more(mgr, monkeypatch, uncommitted, downgrade):
+    """Install, "Not committed": the command sent once more after the restart is the same
+    Shelly.Update with the same params.url as the first (the file of the approved version,
+    for a downgrade too), over the real OTA channel."""
+    ok, _dev, fake, _entry = await run_uncommitted(mgr, monkeypatch, uncommitted, [NOT_COMMITTED], downgrade)
+    first, again = fake.frames
+    assert ok and first["method"] == again["method"] == "Shelly.Update"
+    assert again["params"]["url"] == first["params"]["url"] and first["params"]["url"].startswith("http://")
+    assert again["params"] == first["params"]
+
+
+async def test_not_committed_device_not_back_installs_nothing(mgr, monkeypatch, uncommitted):
+    """The device does not answer within the limit after the restart: no second command,
+    the installation fails, the log notes the restart (not_committed)."""
+    monkeypatch.setattr(manager_installs, "RESTART_WAIT_S", 0.05)
+    uncommitted["back"] = False
+    ok, dev, fake, entry = await run_uncommitted(mgr, monkeypatch, uncommitted, [NOT_COMMITTED])
+    assert not ok and uncommitted["restarts"] == 1 and len(fake.frames) == 1 and fake.accepted == 0
+    assert entry["event"] == "failed" and entry["not_committed"] is True
+    assert "did not answer within 2 minutes" in entry["detail"] and dev["status"] == manager_core.STATUS_ERROR
+
+
+@pytest.mark.parametrize("downgrade", [False, True])
+async def test_not_committed_twice_is_an_error(mgr, monkeypatch, uncommitted, downgrade):
+    """Refused with "Not committed" again after the restart: one restart and two commands
+    only, then the error (an installation: RESTART_BEFORE_UPDATE, kept for Restart &
+    install; a downgrade: the device's answer); the log notes the restart."""
+    ok, dev, fake, entry = await run_uncommitted(mgr, monkeypatch, uncommitted, [NOT_COMMITTED] * 3, downgrade)
+    text = "Device reports: Not committed (code -109)" if downgrade else manager_installs.RESTART_BEFORE_UPDATE
+    assert not ok and uncommitted["restarts"] == 1 and len(fake.frames) == 2 and fake.accepted == 0
+    assert entry["event"] == "failed" and entry["detail"] == text and entry["not_committed"] is True
+    assert dev["status"] == manager_core.STATUS_ERROR and dev["message"] == text
+
+
+async def test_not_committed_another_refusal_after_the_restart(mgr, monkeypatch, uncommitted):
+    """Another refusal of the second command is an error with the device's answer: never a
+    third command."""
+    refusals = [NOT_COMMITTED, {"code": -103, "message": "Invalid argument"}]
+    ok, _dev, fake, entry = await run_uncommitted(mgr, monkeypatch, uncommitted, refusals)
+    assert not ok and uncommitted["restarts"] == 1 and len(fake.frames) == 2
+    assert entry["detail"] == "Device reports: Invalid argument (code -103)" and entry["not_committed"] is True
+
+
+async def test_not_committed_unconfirmed_is_logged(mgr, monkeypatch, uncommitted):
+    """The second command is accepted but another Shelly (another generation) answers at the
+    address afterwards: unconfirmed, and the log notes the restart (not_committed) there too."""
+    ok, dev, fake, entry = await run_uncommitted(mgr, monkeypatch, uncommitted, [NOT_COMMITTED], reports={"gen": 1})
+    assert not ok and uncommitted["restarts"] == 1 and len(fake.frames) == 2 and fake.accepted == 1
+    assert entry["event"] == "unconfirmed" and entry["not_committed"] is True
+    assert dev["status"] == manager_core.STATUS_UNCLEAR
+
+
+@pytest.mark.parametrize("refusal", [TimeoutError(), shelly.AuthError("The Shelly rejected the password")])
+async def test_not_committed_restart_command_fails(mgr, monkeypatch, uncommitted, refusal):
+    """The restart command itself fails (no answer, refused sign-in): no second update
+    command, the installation fails with that error, and no restart is logged (none was sent)."""
+    async def restart(*_args):
+        uncommitted["restarts"] += 1
+        raise refusal
+
+    monkeypatch.setattr(shelly, "restart", restart)
+    ok, dev, fake, entry = await run_uncommitted(mgr, monkeypatch, uncommitted, [NOT_COMMITTED])
+    assert not ok and uncommitted["restarts"] == 1 and len(fake.frames) == 1 and fake.accepted == 0
+    assert entry["event"] == "failed" and "not_committed" not in entry
+    assert entry["detail"] == (str(refusal) or "TimeoutError") and dev["status"] == manager_core.STATUS_ERROR
+
+
+DIGEST_CHALLENGE = 'Digest qop="auth", realm="shelly-A", nonce="1700000000", algorithm=SHA-256'
+
+
+class RestartingShelly:
+    """The HTTP side of the protected Gen2+ Shelly A for a restart before the update command,
+    reached through the real transport (shelly._exchange): /shelly answers its identity with
+    the build it runs; POST /rpc asks for a Digest sign-in like the real devices and accepts
+    any signed Shelly.Reboot and Shelly.GetStatus (sys.restart_required: pending before the
+    reboot). After the reboot it runs build_after and refuses every sign-in from the
+    refuse_after-th signed request on (None: never). requests: (path or RPC method, signed)."""
+
+    def __init__(self, build_after="b-old", refuse_after=None, pending=False):
+        self.build, self.build_after, self.refuse_after, self.pending = "b-old", build_after, refuse_after, pending
+        self.rebooted, self.signed_after = False, 0
+        self.requests = []
+
+    async def handle(self, request):
+        if request.path == "/shelly":
+            self.requests.append(("/shelly", False))
+            return web.json_response({**OWN_INFO, "fw_id": self.build})
+        method = (await request.json())["method"]
+        signed = "Authorization" in request.headers
+        self.requests.append((method, signed))
+        if signed and self.rebooted:
+            self.signed_after += 1
+        refused = self.refuse_after is not None and self.rebooted and self.signed_after > self.refuse_after
+        if not signed or refused:
+            return web.Response(status=401, headers={"WWW-Authenticate": DIGEST_CHALLENGE})
+        if method == "Shelly.Reboot":
+            self.rebooted, self.build = True, self.build_after
+            return web.json_response({"id": 1, "result": None})
+        sys_status = {"uptime": 0 if self.rebooted else 5000, "restart_required": self.pending and not self.rebooted}
+        return web.json_response({"id": 1, "result": {"sys": sys_status, "wifi": {"status": "got ip", "rssi": -60}}})
+
+    async def __aenter__(self):
+        app = web.Application()
+        app.router.add_route("*", "/{tail:.*}", self.handle)
+        self.server = TestServer(app, host="127.0.0.1")
+        await self.server.start_server()
+        self.origin = str(self.server.make_url("")).rstrip("/")
+        return self
+
+    async def __aexit__(self, *_exc):
+        await self.server.close()
+
+
+async def run_restarting(mgr, monkeypatch, device, cause):
+    """Install the protected device A (stored password) over the real transport: the HTTP
+    side is device (RestartingShelly), the update command goes to a FakeShelly WebSocket with
+    the same password. cause "not_committed": the first command is refused with
+    NOT_COMMITTED; "restart_required": the link read of the pre-check reports a pending
+    restart. Returns (ok, fake, last log entry)."""
+    dev = protected_device(mgr, monkeypatch)
+    dev["sha256"] = "s"
+    monkeypatch.setattr(shelly, "restart", REAL_RESTART)
+    monkeypatch.setattr(shelly, "link_status", REAL_LINK_STATUS)
+    monkeypatch.setattr(manager_installs, "RESTART_SETTLE_S", 0)
+    monkeypatch.setattr(manager_installs, "RESTART_DOWN_POLL_S", 0)
+    monkeypatch.setattr(manager_installs, "RESTART_DOWN_S", 0.1)
+    monkeypatch.setattr(manager_installs, "RESTART_UPTIME_MARGIN_S", -1)  # uptime 0 after the reboot: restarted
+    monkeypatch.setattr(mgr, "approval_matches", lambda *_a: True)
+    device.pending = cause == "restart_required"
+    refusals = [NOT_COMMITTED] if cause == "not_committed" else []
+    async with aiohttp.ClientSession() as session, device, FakeShelly(password="secret-pw", refusal=refusals) as fake:
+        fake.realm = "shelly-A"
+        monkeypatch.setattr(shelly, "OtaChannel", lambda _origin, *a: REAL_CHANNEL(fake.origin, *a))
+        mgr.session = session
+        dev["origin"] = device.origin
+        ok = await mgr.install(A, "s", "u")
+    return ok, fake, mgr.events.entries[-1]
+
+
+@pytest.mark.parametrize("cause", ["not_committed", "restart_required"])
+async def test_build_changed_after_a_restart_sends_no_command(mgr, monkeypatch, ota_install, cause):
+    """The device runs another build after the restart before the update command (e.g. an
+    uncommitted image rolled back): the pre-check after the restart stops the installation
+    with "changed since the check" – no further update command."""
+    device = RestartingShelly(build_after="b-rolled-back")
+    ok, fake, entry = await run_restarting(mgr, monkeypatch, device, cause)
+    assert not ok and entry["event"] == "failed" and "changed since the check" in entry["detail"]
+    assert entry[cause] is True and device.rebooted
+    commands = [frame for frame in fake.frames if "auth" in frame]  # signed Shelly.Update (after the challenge)
+    assert len(commands) == (1 if cause == "not_committed" else 0) and fake.accepted == 0
+
+
+@pytest.mark.parametrize("cause", ["not_committed", "restart_required"])
+@pytest.mark.parametrize("refuse_after", [0, 1])
+async def test_sign_in_refused_after_a_restart_sends_no_command(mgr, monkeypatch, ota_install, cause, refuse_after):
+    """The device refuses the stored password after the restart before the update command –
+    in the wait for it (refuse_after 0) or at the link read after it (1): the installation
+    stops, no signed request follows the refused one and Shelly.Update is not sent again."""
+    device = RestartingShelly(refuse_after=refuse_after)
+    ok, fake, entry = await run_restarting(mgr, monkeypatch, device, cause)
+    assert not ok and entry["event"] == "failed" and entry[cause] is True and device.rebooted
+    commands = [frame for frame in fake.frames if "auth" in frame]  # signed Shelly.Update (after the challenge)
+    assert len(commands) == (1 if cause == "not_committed" else 0) and fake.accepted == 0
+    assert entry["detail"] == "The Shelly rejected the password"  # the device's answer, also when kept from the wait
+    after = device.requests[device.requests.index(("Shelly.Reboot", True)) + 1:]
+    assert sum(is_signed for _what, is_signed in after) == refuse_after + 1  # the last one was refused
+
+
+async def test_not_committed_after_a_pending_restart(mgr, monkeypatch, uncommitted):
+    """The installation already restarted the device (sys.restart_required at the
+    pre-check): "Not committed" then restarts nothing more – the error as before, one
+    restart and one command only, logged as restart_required."""
+    uncommitted["link"] = {"uptime": 3600, "rssi": None, "restart_required": True}
+    ok, _dev, fake, entry = await run_uncommitted(mgr, monkeypatch, uncommitted, [NOT_COMMITTED])
+    assert not ok and uncommitted["restarts"] == 1 and len(fake.frames) == 1
+    assert entry["detail"] == manager_installs.RESTART_BEFORE_UPDATE and entry["restart_required"] is True
+    assert "not_committed" not in entry
+
+
+async def test_not_committed_after_restart_and_install(mgr, monkeypatch, uncommitted):
+    """Restart & install (restarted before the installation): "Not committed" restarts
+    nothing more – RESTART_BEFORE_UPDATE, one command only."""
+    async with FakeShelly(refusal=[NOT_COMMITTED]) as fake:
+        monkeypatch.setattr(shelly, "OtaChannel", lambda _origin, *a: REAL_CHANNEL(fake.origin, *a))
+        dev = install_device(mgr)
+        with pytest.raises(shelly.ShellyError) as err:
+            await mgr._install(A, dev, "s", restart_first=True)
+    assert str(err.value) == manager_installs.RESTART_BEFORE_UPDATE
+    assert uncommitted["restarts"] == 1 and len(fake.frames) == 1 and not mgr.install_steps[A]["not_committed"]
+
+
+async def test_not_committed_over_http(mgr, uncommitted, monkeypatch):
     """The same refusal over HTTP (the device WebSocket is not usable), through the real
-    transport: the installation fails with the text that asks for Restart & install."""
+    transport: one restart, the command once more, refused again – the installation fails
+    with the text that asks for Restart & install."""
+    commands = []
+
     async def rpc(_request):
+        commands.append(1)
         return web.json_response({"id": 1, "error": NOT_COMMITTED})
 
     app = web.Application()
@@ -594,6 +859,19 @@ async def test_not_committed_over_http(mgr, ota_install, monkeypatch):
         with pytest.raises(shelly.ShellyError) as err:
             await mgr._install(A, dev, "s")
     assert str(err.value) == manager_installs.RESTART_BEFORE_UPDATE
+    assert uncommitted["restarts"] == 1 and len(commands) == 2 and mgr.install_steps[A]["not_committed"] is True
+
+
+async def test_not_committed_gen1_untouched(mgr, uncommitted, monkeypatch):
+    """Gen1 never restarts for a refusal of the update command: the device's answer."""
+    async def trigger(*_args):
+        raise shelly.DeviceError("Device reports: Not committed (code -109)", -109, "Not committed")
+
+    monkeypatch.setattr(shelly, "trigger_update", trigger)
+    dev = install_device(mgr, gen=1)
+    with pytest.raises(shelly.DeviceError):
+        await mgr._install(A, dev, "s")
+    assert uncommitted["restarts"] == 0
 
 
 async def test_progress_is_shown_and_success_confirmed(mgr, ota_install, monkeypatch):
@@ -2108,14 +2386,36 @@ async def test_link_status_reads_uptime_and_signal(monkeypatch):
 
     monkeypatch.setattr(shelly, "_rpc", rpc)
     monkeypatch.setattr(shelly, "_device_json", get)
-    assert await REAL_LINK_STATUS(None, 2, "http://h") == {"uptime": 273600, "rssi": -84}
-    assert await REAL_LINK_STATUS(None, 1, "http://h") == {"uptime": 14, "rssi": -61}
+    assert await REAL_LINK_STATUS(None, 2, "http://h") == {"uptime": 273600, "rssi": -84, "restart_required": None}
+    assert await REAL_LINK_STATUS(None, 1, "http://h") == {"uptime": 14, "rssi": -61, "restart_required": None}
 
     async def odd(*_a, **_k):
-        return {"sys": {"uptime": True}, "wifi": {"status": "disconnected", "rssi": -50}}
+        return {"sys": {"uptime": True, "restart_required": "yes"}, "wifi": {"status": "disconnected", "rssi": -50}}
 
     monkeypatch.setattr(shelly, "_rpc", odd)
-    assert await REAL_LINK_STATUS(None, 2, "http://h") == {"uptime": None, "rssi": None}
+    assert await REAL_LINK_STATUS(None, 2, "http://h") == {"uptime": None, "rssi": None, "restart_required": None}
+
+
+@pytest.mark.parametrize("required", [True, False])
+async def test_link_status_reads_a_pending_restart(monkeypatch, required):
+    """Gen2+ sys.restart_required from the same Shelly.GetStatus; Gen1 never reports one."""
+    from conftest import REAL_LINK_STATUS
+
+    calls = []
+
+    async def rpc(_session, _origin, method, *_a, **_k):
+        calls.append(method)
+        return {"sys": {"uptime": 5, "restart_required": required}}
+
+    async def get(_session, _origin, path, *_a, **_k):
+        calls.append(path)
+        return {"uptime": 5, "restart_required": True}
+
+    monkeypatch.setattr(shelly, "_rpc", rpc)
+    monkeypatch.setattr(shelly, "_device_json", get)
+    assert (await REAL_LINK_STATUS(None, 2, "http://h"))["restart_required"] is required
+    assert (await REAL_LINK_STATUS(None, 1, "http://h"))["restart_required"] is None
+    assert calls == ["Shelly.GetStatus", "/status"]
 
 
 async def test_restart_is_measured_from_the_last_answer(mgr, monkeypatch, weak_wifi):
@@ -2170,6 +2470,104 @@ async def test_gen1_tolerates_a_weak_wifi_too(mgr, monkeypatch, weak_wifi):
     monkeypatch.setattr(mgr, "approval_matches", lambda *_a: True)
     assert await mgr.install(A, "s", "u") and weak_wifi["sent"] == 1
     assert mgr.events.entries[-1]["detail"].startswith("Connection to the Shelly lost once")
+
+
+# ---- The device waits for a restart (sys.restart_required): restarted before the update command
+
+
+@pytest.fixture
+def pending_restart(monkeypatch, weak_wifi):
+    """weak_wifi with a device that reports a pending restart (link: restart_required true, also
+    after the restart) and short restart timings; the restart command is recorded in
+    weak_wifi["order"] next to the update command ("trigger")."""
+    monkeypatch.setattr(manager_installs, "RESTART_SETTLE_S", 0)
+    monkeypatch.setattr(manager_installs, "RESTART_POLL_S", 0)
+    monkeypatch.setattr(manager_installs, "RESTART_DOWN_POLL_S", 0)
+    monkeypatch.setattr(manager_installs, "RESTART_DOWN_S", 0.05)  # this fake device never goes down
+    weak_wifi["link"] = {"uptime": 3600, "rssi": None, "restart_required": True}
+    weak_wifi["order"] = []
+
+    async def restart(*_args):
+        weak_wifi["order"].append("restart")
+
+    async def trigger(*_args):
+        weak_wifi["sent"] += 1
+        weak_wifi["order"].append("trigger")
+
+    monkeypatch.setattr(shelly, "restart", restart)
+    monkeypatch.setattr(shelly, "trigger_update", trigger)
+    return weak_wifi
+
+
+async def test_pending_restart_restarts_before_the_command(mgr, monkeypatch, pending_restart):
+    """restart_required true at the pre-check: step "restart", the device answers again, the
+    pre-check runs again and the update is installed; one restart only (the device still
+    reports it), logged as restart_required (not as restarted of Restart & install)."""
+    ok, dev, entry = await run_weak(mgr, monkeypatch)
+    assert ok and pending_restart["order"] == ["restart", "trigger"]
+    assert entry["event"] == "confirmed" and entry["restart_required"] is True and "restarted" not in entry
+    steps = [s["step"] for s in pending_restart["steps"] if s]
+    assert steps.index("restart") < len(steps) - 1 - steps[::-1].index("precheck") < steps.index("install")
+    assert dev["status"] == manager_core.STATUS_CURRENT
+
+
+@pytest.mark.parametrize("link", [{"restart_required": False}, {}])
+async def test_no_pending_restart_no_restart(mgr, monkeypatch, pending_restart, link):
+    """restart_required false or not reported: no restart, nothing logged about it."""
+    pending_restart["link"] = {"uptime": 3600, "rssi": None, **link}
+    ok, _dev, entry = await run_weak(mgr, monkeypatch)
+    assert ok and pending_restart["order"] == ["trigger"] and "restarted" not in entry and "restart_required" not in entry
+
+
+async def test_pending_restart_without_answer_installs_nothing(mgr, monkeypatch, pending_restart):
+    """The device does not answer within the limit after the restart: no update command, the
+    installation fails (logged as restart_required)."""
+    monkeypatch.setattr(manager_installs, "RESTART_WAIT_S", 0.05)
+
+    async def device_info(*_args, **_kwargs):
+        if "restart" in pending_restart["order"]:
+            raise TimeoutError
+        return {"mac": "AA", "build": "b-old", "version": "1.4.0"}
+
+    monkeypatch.setattr(shelly, "device_info", device_info)
+    ok, dev, entry = await run_weak(mgr, monkeypatch)
+    assert not ok and pending_restart["order"] == ["restart"] and pending_restart["sent"] == 0
+    assert entry["event"] == "failed" and entry["restart_required"] is True
+    assert "did not answer within 2 minutes" in entry["detail"] and dev["status"] == manager_core.STATUS_ERROR
+
+
+@pytest.mark.parametrize("refusal", [shelly.AuthError("The Shelly rejected the password"), shelly.AuthBlockedError("blocked")])
+async def test_pending_restart_with_a_refused_sign_in_sends_nothing(mgr, monkeypatch, pending_restart, refusal):
+    """A refused or blocked sign-in at the link read of the pre-check (the read that reports
+    the pending restart): neither the restart nor the update command is sent."""
+    pending_restart["link"] = refusal
+    ok, _dev, entry = await run_weak(mgr, monkeypatch)
+    assert not ok and pending_restart["order"] == [] and pending_restart["sent"] == 0
+    assert entry["event"] == "failed" and entry["detail"] == str(refusal) and "restart_required" not in entry
+
+
+async def test_pending_restart_gen1_untouched(mgr, monkeypatch, pending_restart):
+    """Gen1 (/status, never a pending restart): no restart before the command."""
+    from conftest import REAL_LINK_STATUS
+
+    async def status(*_args, **_kwargs):
+        return {"uptime": 3600, "restart_required": True}
+
+    monkeypatch.setattr(shelly, "link_status", REAL_LINK_STATUS)
+    monkeypatch.setattr(shelly, "_device_json", status)
+    dev = install_device(mgr, gen=1)
+    dev["sha256"] = "s"
+    monkeypatch.setattr(mgr, "approval_matches", lambda *_a: True)
+    assert await mgr.install(A, "s", "u") and pending_restart["order"] == ["trigger"]
+
+
+async def test_pending_restart_before_a_downgrade(mgr, pending_restart):
+    """A downgrade is restarted the same way before its command."""
+    dev = install_device(mgr, target="1.3.0")
+    dev["downgrade"] = True
+    assert await mgr._command_update(A, dev, "http://h/x.zip", None, {"dev": dev}) is None
+    assert pending_restart["order"] == ["restart", "trigger"] and mgr.install_steps[A]["restarted"] is True
+    assert mgr.install_steps[A]["restart_required"] is True
 
 
 async def test_step_is_cleared_after_a_failure(mgr, monkeypatch, weak_wifi):

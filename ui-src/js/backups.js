@@ -19,7 +19,7 @@ import {serverText} from "./server-texts.js";
 // ---------------------------------------------------------------- Texts and small parts
 // Reason of a backup: [label, tag class]; the automatic ones before a change are coloured
 const REASONS = {manual: [t("Manual"), ""], update: [t("Before update"), "primary"], downgrade: [t("Before downgrade"), "primary"],
-  schedule: [t("Schedule"), ""], restore: [t("Before restore"), "primary"]};
+  schedule: [t("Schedule"), ""], restore: [t("Before restore"), "primary"], uploaded: [t("Uploaded"), ""]};
 /** Label of the reason of a backup ("Manual", "Before update" …). */
 export const reasonLabel = reason => (REASONS[reason] || [reason || "–"])[0];
 // A device whose newest backup is older than this many days is listed by the filter "Older than 30 days"
@@ -44,7 +44,7 @@ const backupText = b => `${fmt(b.at)} · ${reasonLabel(b.reason)}`;
 function reasonTag(b) {
   const [label, cls] = REASONS[b.reason] || [b.reason || "–", ""];
   return box("span", "bk-why", el("span", label, "tag " + cls), b.note ? el("span", b.reason === "schedule" ? `“${b.note}”` : b.note, "sub") : null,
-    b.imported ? el("span", t("Imported"), "tag") : null, isNative(b) ? el("span", t("Device backup (native)"), "tag sev-success") : null);
+    b.imported && b.reason !== "uploaded" ? el("span", t("Imported"), "tag") : null, isNative(b) ? el("span", t("Device backup (native)"), "tag sev-success") : null);
 }
 /** Cell of a row; on phones a labelled line of the tile (data-label). */
 const bkCell = (label, cls, ...nodes) => cell("bk-c " + cls, label, ...nodes);
@@ -368,14 +368,23 @@ function nativeDownload(d, b, x, back) {
   [{text: t("Cancel"), cancel: true, action: back}, {text: t("Download"), kind: "primary", action: () => fetchFile(title, x, prepared, back)}], "download");
   ackGate(sure);
 }
-/** Import step 1: a backup file downloaded from this app and its password, for the
- *  device d. The file is uploaded and checked before anything is stored. */
+/** Import step 1, for the device d: a backup file downloaded from this app and its
+ *  password, or a device backup (ZIP file of a Shelly) without a password – the password
+ *  field is hidden while a .zip file is chosen. The file is uploaded and checked before
+ *  anything is stored; the server tells the two kinds apart by the content, so a .zip file
+ *  it does not take as a device backup brings the password field back. */
 function openImport(d, back) {
   const title = t("Import backup");
-  const file = input("file", {accept: ".sfmb,application/octet-stream"}), pw = filePassword(t("Password of the file")), error = formError();
+  const file = input("file", {accept: ".sfmb,.zip,application/octet-stream,application/zip"});
+  const pw = filePassword(t("Password of the file")), error = formError();
   file.setAttribute("aria-label", t("Backup file")); pw.setAttribute("aria-label", t("Password of the file"));
+  // Set when the server took the chosen .zip file for a backup file of this app (it needs the password)
+  let sealed = false;
+  const isZip = () => !sealed && file.files.length > 0 && /\.zip$/i.test(file.files[0].name);
+  const sync = () => { pw.hidden = isZip(); };
+  file.addEventListener("change", () => { sealed = false; sync(); }); sync();
   const content = [deviceHead(d), section(t("File"), box("div", "bk-form", file, pw)),
-    el("p", t("Imports a backup file that was downloaded from this app. It must come from this device (MAC address and model are checked) and needs the password shown at the download."), "hint"),
+    el("p", t("A backup file (.sfmb) from this app must come from this device and needs the password shown at the download. A device backup (.zip) that a Shelly of the same model made itself needs no password: its key is asked for at the restore."), "hint"),
     error.line];
   const form = () => {
     modal(title, content, [{text: t("Cancel"), cancel: true, action: back}, {text: t("Check file"), kind: "primary", action: async () => {
@@ -383,42 +392,83 @@ function openImport(d, back) {
       modal(title, [el("p", t("Checking {name} …", {name: f.name}), "hint")], [], "upload");
       let token = null;
       try {
-        token = (await uploadFile(f, `${devUrl(d)}/backups/import`)).token;
-        importSummary(d, f.name, token, await api("api/backups/import/check", {token, password: pw.value}), back);
+        const staged = await uploadFile(f, `${devUrl(d)}/backups/import`);
+        token = staged.token; sealed = !staged.native; sync();
+        importSummary(d, f.name, token, await api("api/backups/import/check", {token, password: staged.native ? "" : pw.value}), back);
       } catch (e) {
         // Refused (wrong password, no backup file): back to this step with file, password and the error
         if (token) api("api/backups/import/cancel", {token}).catch(() => {});
         form(); error.show(e.message);
       }
     }}], "upload");
-    // "Check file" needs both a file and its password
-    gateButton(() => file.files.length && pw.value.trim(), file, pw);
+    // "Check file" needs a file and, unless it is a device backup (.zip), its password
+    gateButton(() => file.files.length && (isZip() || pw.value.trim()), file, pw);
   };
   form();
 }
-/** Import step 2: result of the check; nothing is stored before "Import backup". A
- *  file of another device or a backup that is stored already cannot be imported. */
-function importSummary(d, name, token, r, back) {
-  const title = t("Import backup"), b = r.backup, o = r.other;
-  const cancel = async () => { await api("api/backups/import/cancel", {token}).catch(() => {}); await back(); };
-  const checks = el("ul", null, "prechk");
+/** Check line of import step 2: whether the backup is in the list already. */
+const knownLine = known => known ? checkLine("err", t("Already stored"), t("This backup is in the list already – there is nothing to import."))
+  : checkLine("ok", t("Not stored yet"), t("This backup is no longer in the app – it is added to the list with its original date."));
+/** Check lines of a backup file of this app in import step 2: its seal, its device
+ *  (r.other: another device) and whether it is stored already. */
+function fileImportChecks(checks, r) {
+  const o = r.other;
   checks.append(checkLine("ok", t("Seal intact"), t("The password fits and the file was not changed since the download.")));
   if (o) checks.append(checkLine("err", t("Another device"), t("This file was made on another device (MAC {mac}, model {model}); this device has MAC {own}. A backup can only be imported for the device it was made on.",
     {mac: o.backup_mac || "–", model: o.backup_model || "–", own: o.device_mac || "–"})));
   else {
     checks.append(checkLine("ok", t("Same device"), t("MAC address and model match this device.")));
-    checks.append(r.known ? checkLine("err", t("Already stored"), t("This backup is in the list already – there is nothing to import."))
-      : checkLine("ok", t("Not stored yet"), t("This backup is no longer in the app – it is added to the list with its original date.")));
+    checks.append(knownLine(r.known));
   }
-  const possible = !o && !r.known;
+}
+/** Check lines of a device backup (ZIP file) in import step 2: encrypted, its model
+ *  (r.model: another or an unknown model, else the same), and whether it is stored already. */
+function nativeImportChecks(checks, r) {
+  const m = r.model;
+  checks.append(checkLine("ok", t("Device backup (encrypted)"), t("The file is a device backup; its content stays sealed with the key of the device.")));
+  if (m) {
+    const name = (model, type) => model ? (type ? `${model} (${type})` : model) : "–";
+    checks.append(m.unknown ? checkLine("err", t("Model not known"),
+      t("The model of the device backup or of this device is not known. A device backup can only be imported for a device of the same model."))
+      : checkLine("err", t("Other model"),
+        t("This device backup was made on a {model}; this device is a {own}. A device backup can only be imported for a device of the same model.",
+          {model: name(m.backup_model, m.backup_type), own: name(m.device_model, m.device_type)})));
+    return;
+  }
+  checks.append(checkLine("ok", t("Same model"), t("The model matches this device.")));
+  checks.append(r.known ? knownLine(true) : checkLine("ok", t("Not stored yet"), t("This device backup is not in the list yet – it is added to it.")));
+}
+/** Import step 2: result of the check; nothing is stored before "Import backup". A
+ *  file of another device (a device backup: of another model) or a backup that is stored
+ *  already cannot be imported. A device backup gets a warning (its origin cannot be checked)
+ *  and, while keys are stored in this app, an optional field for its key (stored with it). */
+function importSummary(d, name, token, r, back) {
+  const title = t("Import backup"), b = r.backup, o = r.other;
+  const withKey = r.native && !!(ui.state && ui.state.backup_keys_store);
+  const key = input("text", {className: "mono", placeholder: "XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX", autocomplete: "off", spellcheck: false, maxLength: 128});
+  key.setAttribute("aria-label", t("Key of the device backup"));
+  const cancel = async () => { await api("api/backups/import/cancel", {token}).catch(() => {}); await back(); };
+  const checks = el("ul", null, "prechk");
+  if (r.native) nativeImportChecks(checks, r);
+  else fileImportChecks(checks, r);
+  const possible = !o && !r.model && !r.known;
   modal(title, [messageBody(possible ? t("{file} can be imported.", {file: name}) : t("{file} cannot be imported.", {file: name}), possible ? "success" : "error"),
     section(t("Backup"), valueList([[t("Device"), `${d.name} · ${modelGen(d)}`], [t("Backup"), backupText(b)], [t("Firmware"), b.fw],
-      [t("Contents"), partsText(b.parts)], [t("Size"), fmtSize(b.size)]])),
+      [t("Contents"), contentsText(b)], [t("Size"), fmtSize(b.size)]])),
     section(t("Check"), checks),
-    possible ? el("p", t("An imported backup is marked “Imported” and “Kept”, so the limit of {n} does not remove it at once. Nothing is changed on the device – restore it from the list.",
-      {n: (ui.backups && ui.backups.keep) || (ui.state && ui.state.backup_keep) || 10}), "hint") : null].filter(Boolean),
+    possible && withKey ? section(t("Key"), field(t("Key of the device backup"), key),
+      el("p", t("Optional: stored with the backup, so the restore uses it. Only the device can check it, at the restore – keep the key safe anyway."), "hint")) : null,
+    possible && r.native ? warnBox([withKey
+      ? t("The origin of this file cannot be checked. It is stored for this device. Without a key here, it is asked for at the restore – keep the key of the device backup.")
+      : t("The origin of this file cannot be checked. It is stored for this device. Its key is not asked for now but at the restore – keep the key of the device backup."),
+      t("A restore always shows “Another device of the same model”: cloud, Bluetooth pairings and Matter are set up again.")]) : null,
+    possible ? el("p", r.native
+      ? t("An uploaded device backup is marked “Uploaded” and “Kept”, so the limit of {n} does not remove it at once. Nothing is changed on the device – restore it from the list.",
+        {n: (ui.backups && ui.backups.keep) || (ui.state && ui.state.backup_keep) || 10})
+      : t("An imported backup is marked “Imported” and “Kept”, so the limit of {n} does not remove it at once. Nothing is changed on the device – restore it from the list.",
+        {n: (ui.backups && ui.backups.keep) || (ui.state && ui.state.backup_keep) || 10}), "hint") : null].filter(Boolean),
   possible ? [{text: t("Cancel"), cancel: true, action: cancel}, {text: t("Import backup"), kind: "primary", action: () => guarded(title, "upload", async () => {
-    await api("api/backups/import/confirm", {token}); toast(t("Backup imported")); await back();
+    await api("api/backups/import/confirm", withKey ? {token, key: key.value} : {token}); toast(t("Backup imported")); await back();
   })}] : [{text: t("Close"), cancel: true, action: cancel}], "upload");
 }
 /** Delete one backup after a confirmation. */

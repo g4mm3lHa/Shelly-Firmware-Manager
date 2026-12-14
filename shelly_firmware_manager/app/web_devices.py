@@ -1,12 +1,14 @@
 """Routes of the Devices tab: checks, installations (also scheduled and downgrades),
 device settings, restart, passwords (single and several devices), ignore, reload,
 remove from list, the diagnosis of a device that did not answer ("Try again"), the
-certificate of a device reached over HTTPS (read it, trust it, trust several), the text
-for a bug ticket and hiding the card "Getting started".
+certificate of a device reached over HTTPS (read it, trust it, trust several), the HTTPS
+certificate the app makes for a Shelly (set up, replace, remove; close the result), the
+text for a bug ticket and hiding the card "Getting started".
 
 A certificate is trusted only with confirm and the SHA-256 the user reviewed (the
 manager reads the certificate again and refuses another one); a changed certificate and
-"Trust all" also need acknowledged.
+"Trust all" also need acknowledged. Setting up, replacing and removing a certificate need
+confirm and acknowledged (the tick of the second step); "replace" must match the device.
 
 An installation is bound to the SHA-256 shown to the user and needs the confirmation
 flags (confirm; a downgrade or a store fallback also acknowledged; a beta version
@@ -20,7 +22,7 @@ from aiohttp import web
 from events import user_from
 from manager import Manager
 from manager_core import BLOCK_PLANNED
-from manager_installs import APPROVAL_STALE
+from manager_installs import APPROVAL_STALE, CERT_REMOVE, CERT_REPLACE, CERT_SETUP
 from shelly import ShellyError
 from web_base import Background, Handlers, confirmed_body, guarded, json_body, translated, unconfirmed
 
@@ -37,10 +39,15 @@ class DeviceRoutes(Handlers):
 
     async def probe(self, request: web.Request) -> web.StreamResponse:
         """"Try again" of a device that did not answer: address, port and answer, with
-        the times (nothing stored, no check started)."""
+        the times. A device that answers at a new address from Home Assistant is checked
+        in the background (step "check": ok = started, skipped = why not; see
+        Manager.probe_device)."""
         device_id = self.device_id_from(request)
         await json_body(request)  # no parameters, but the JSON/CSRF rules apply
-        return web.json_response(await guarded(self.mgr.probe_device(device_id)))
+        steps = await guarded(self.mgr.probe_device(device_id, reserve=True))
+        if steps.get("check", {}).get("state") == "ok":
+            self.run_device_check(device_id, user_from(request.headers))
+        return web.json_response(steps)
 
     async def certificate_probe(self, request: web.Request) -> web.StreamResponse:
         """Read the certificate the device presents now (read only, for the review
@@ -84,6 +91,45 @@ class DeviceRoutes(Handlers):
         await guarded(self.mgr.back_to_http(device_id, acknowledged=True, user=user))
         self.check_if_free(device_id, user)
         return web.json_response({"http": True})
+
+    async def certificate_create(self, request: web.Request) -> web.StreamResponse:
+        """Set up ({"replace": false}, device reached over HTTP) or replace ({"replace":
+        true}, trusted certificate) the HTTPS certificate of a Shelly with one the app makes:
+        {"confirm": true, "acknowledged": true, "replace": bool} (else 400). Runs in the
+        background (the device restarts); progress and result are the state's cert_job.
+        409 while another certificate job runs, when the certificate state does not fit
+        "replace", when the device cannot take one, or with the reason it cannot start now."""
+        device_id = self.device_id_from(request)
+        body = await confirmed_body(request)
+        replace = body.get("replace")
+        if body.get("acknowledged") is not True or not isinstance(replace, bool):
+            raise unconfirmed()
+        kind = CERT_REPLACE if replace else CERT_SETUP
+        user = user_from(request.headers)
+        # synchronous: a second request gets 409
+        translated(lambda: self.mgr.reserve_certificate(device_id, kind, user))
+        self.background(self.mgr.run_certificate_job())
+        return web.json_response({"started": True}, headers={"Cache-Control": "no-store"})
+
+    async def certificate_remove(self, request: web.Request) -> web.StreamResponse:
+        """Remove the HTTPS certificate of a Shelly with a trusted certificate ({"confirm":
+        true, "acknowledged": true}, else 400): runs in the background like certificate_create
+        (afterwards the device shows its factory certificate for review, or HTTPS is off)."""
+        device_id = self.device_id_from(request)
+        body = await confirmed_body(request)
+        if body.get("acknowledged") is not True:
+            raise unconfirmed()
+        user = user_from(request.headers)
+        translated(lambda: self.mgr.reserve_certificate(device_id, CERT_REMOVE, user))
+        self.background(self.mgr.run_certificate_job())
+        return web.json_response({"started": True}, headers={"Cache-Control": "no-store"})
+
+    async def certificate_close(self, request: web.Request) -> web.StreamResponse:
+        """The dialog showed the result of the finished certificate job: forget it (no effect
+        while it runs)."""
+        await json_body(request)  # no parameters, but the JSON/CSRF rules apply
+        self.mgr.clear_cert_job()
+        return web.json_response({"closed": True})
 
     async def certificates_trust(self, request: web.Request) -> web.StreamResponse:
         """"Trust all": {"confirm": true, "acknowledged": true, "devices": [{"id",

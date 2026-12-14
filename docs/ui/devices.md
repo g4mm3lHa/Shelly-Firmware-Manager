@@ -29,11 +29,11 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   last; blue dot on the icon while the shown columns or their order differ from the
   default. "Reset columns" shows "Host name" while the option "Resolve host names" is on.
 - **Sections (3.8.0, mockups `3.8.0/01`, `02`):** one card per section in this order,
-  only sections with devices: Updates Available, Attention (error, unconfirmed
+  only sections with devices: Updates Available, Recently Updated, Beta Updates, Attention (error, unconfirmed
   installation, no usable address, a certificate to review), Not Checked (never checked, Gen1 skipped while Gen1
   updates are off; status pill "Not checked" for both), Up-To-Date, Asleep, Ignored,
   Removed, then the read-only card "Other Shellys". The server names the section
-  (`section`) and keeps a device in the updates or beta card while it is checked
+  (`section`) and keeps a device in the updates, recently updated or beta card while it is checked
   (`shown_section`); the UI only shows it. Card titles in Title Case ("Not Checked"); the header checkbox and
   "Review & install" only in the updates card; the header checkbox is hidden (place
   kept) while the card has no installable device (live test 3.12.0-rc2).
@@ -74,13 +74,18 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   the tooltip; the row menu greys out its entries with the reason below them (an open
   menu is drawn again with each new state, so they become available when the work ends). "Install
   now" of a scheduled installation follows the install rule (only the plan may block).
-- A confirmed installation keeps the device in "Updates available" as "Updated", an
-  unconfirmed one with the status "Unconfirmed" (both: no checkbox, same indentation;
-  not after a downgrade); a **failed installation** stays there as "Error" **with
+- **Recently Updated (approved 2026-12-13):** a confirmed installation (also of a beta
+  version; not a downgrade, not an intermediate version of a two-step path) moves the device
+  to its own card "Recently Updated" right below "Updates Available" (before "Beta Updates"),
+  status pill "Updated" and the comparison after the update as before; the card looks like the
+  other cards (only the title is new), has no checkboxes and no "Review & install" and is shown
+  only while it has devices (server `section` "updated"). An unconfirmed installation stays in
+  "Updates available" with the status "Unconfirmed" (no checkbox, same indentation; not after
+  a downgrade); a **failed installation** stays there as "Error" **with
   checkbox and Install** (marker `install_failed`, file stays provided; not after a
   failed downgrade, which provides nothing – a store fallback ends with the downgrade);
-  the result of a single check of the device or a full check decides afterwards – while
-  the check runs the device stays in the card (server field `section`; also after a page
+  the result of a single check of the device or a full check decides afterwards (also for
+  "Recently Updated") – while the check runs the device stays in the card (server field `section`; also after a page
   reload); a stored version offered without the update server's answer (store fallback)
   is discarded when that check fails before it asks the server – the device then shows
   the error in Attention (Asleep for a battery device) without Install (3.13.3, F5 a,
@@ -105,11 +110,12 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   Sort order, hidden columns and column order are kept per browser (localStorage);
   start: device name ascending.
 - **Filter (3.8.0, mockup `3.8.0/03`):** popover of the filter icon (see common.md
-  "Toolbar"): All, Updates, Beta updates, Scheduled, Attention, Not checked, Up-To-Date,
+  "Toolbar"): All, Updates, Recently updated, Beta updates, Scheduled, Attention, Not checked, Up-To-Date,
   Unprotected, Cloud on, Access point on, Debug log on, Unknown, On hold, Asleep,
   Ignored, Removed, Other Shellys – the order of the sections (the security filters
   after Up-To-Date, Asleep directly above Ignored); counts respect the search. A filter shows
-  only its section(s); Unprotected keeps the rows in their sections. Tooltips: Attention
+  only its section(s); Unprotected keeps the rows in their sections. Tooltips: Recently
+  updated ("Devices with a confirmed installation, until their next check"), Attention
   ("Devices with an error, an unconfirmed installation, a certificate to review or no usable address"),
   Not checked, Asleep, Removed ("Devices removed from Home Assistant / the Shelly
   integration"), Other Shellys. "Unprotected" = `auth_enabled` false on the device
@@ -166,7 +172,8 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   open; blue dot on the head icon while the choice differs from the default; kept per
   browser like the columns (not reset by "Reset columns"); the last shown icon cannot be
   unticked ("At least one action icon stays shown.").
-  Selectable: the ten feature icons (default shown, in the order above) and the permanent
+  Selectable: the eleven feature icons (default shown, in the order above; HTTPS after
+  Password protection, 3.15.5) and the permanent
   row menu entries (default hidden, in menu order): Check for updates, Downgrade (only
   while "Allow downgrades" is on), Device details, Reload device info, Open web UI, NTP
   server, Backups, Default configuration (only while "Manage default configurations" is on;
@@ -177,7 +184,7 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   "<name>: not available for this device" where the row menu has no such entry (Downgrade
   on Gen1, Open web UI without address). Not selectable (temporary, row menu only): Install
   update / Install now, Offer update now, Cancel scheduled installation, Comparison after
-  update. Phone tiles keep the ten feature icons as labeled buttons.
+  update. Phone tiles keep the eleven feature icons as labeled buttons.
 - Wide screens (2026-11-17): titles and content of all columns except "Device"
   centred (status cell and action strip too); IP and Firmware with
   `font-variant-numeric: tabular-nums`; IP in the normal font (2026-11-22, U11). Phone
@@ -303,12 +310,15 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   of "Details for a bug ticket" names the connection test only, also after a complete
   download (approved 2026-12-02; its last log lines show the installation).
   After a failed installation: section "Last attempt" with the reason, pre-ticked
-  "Restart the device first" and the button "Restart & install". An update command of an
-  installation the Shelly refuses with code -109 and the message "Not committed" (e.g.
-  right after a downgrade; not for a downgrade, which keeps the device's answer) is such a
-  failed installation with the reason "The Shelly must restart before the next update – use
-  Restart & install": the next dialog offers Restart & install at once, without a second
-  plain attempt (approved 2026-12-04).
+  "Restart the device first" and the button "Restart & install". An update command the
+  Gen2+ Shelly refuses with code -109 and the message "Not committed" (e.g. right after a
+  downgrade; update and downgrade) is answered by the app itself: it restarts the Shelly
+  once (step "restart"; not when this installation already restarted it), waits up to
+  2 minutes for it (else nothing is installed) and sends the command once more; a second
+  refusal is a failed installation. A second "Not committed" of an installation reads "The
+  Shelly must restart before the next update – use Restart & install" (the next dialog
+  offers Restart & install at once, without a second plain attempt; approved 2026-12-04);
+  a downgrade keeps the device's answer.
 - **Backups (3.11.0, mockups `3.11.0-backups`, approved 2026-11-22):** row menu group 3:
   "Backups" last, after "Device password" (F15). Device details: section "Backups" (Last
   backup, Stored, small button "Show backups"). Dialog "Backups" of a device: name, model,
@@ -425,6 +435,11 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   and the answer time. No automatic new attempt." (the port of the device: 443 over HTTPS,
   else the port of its web UI link, 80 by default); its result
   as check lines Address / Port / Device with times ("not tested" after a failed step).
+  **New address (approved 2026-12-13):** when Home Assistant names a new address and
+  the device answers there, "Try again" starts the single check of the device (it takes over
+  the new address): extra line Check "New address – check started" (green; the list refreshes
+  like after "Check for updates"), or, when the check cannot start now (full check, other work
+  on the device …), Check "Not available – <reason>" (yellow, server text).
   "Try again" is greyed out with "Not available – <reason>" while work runs on the device
   (`probe_blocker` = `device_busy`: installation, check, reload, restore, restart); an open
   dialog follows the state (F9 a, approved 2026-11-29).
@@ -470,7 +485,12 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   "Wi-Fi signal at the start: −84 dBm (weak)" when read, "Installed: …", "Target: …".
   Pills and tooltip texts are translated (F3.12); log texts stay English.
 - **Log (F3.2–F3.4):** the line of an installation started with Restart & install reads
-  "Restarted by the app before the installation (Restart & install)"; a confirmed
+  "Restarted by the app before the installation (Restart & install)"; a restart the app sent
+  because the Shelly reported a pending restart (log field `restart_required`) reads
+  "Restarted by the app before the installation (the Shelly reported that a restart is
+  required)"; a restart the app sent because the Shelly refused the update command with
+  "Not committed" (log field `not_committed`, on success and on error) reads "Restarted by
+  the app before the installation (the Shelly had not committed its firmware)"; a confirmed
   installation with lost connections stays green with the line "Connection to the Shelly
   lost n times while waiting – tried again (weak Wi-Fi: −n dBm)".
 - **Two-step update (2026-11-26, mockup `fw1-zwei-schritt-update`):** a Gen2+ Shelly that
@@ -554,10 +574,97 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   least one Shelly switched HTTPS off (not ignored, not removed), above the trust line: "1
   Shelly no longer answers over HTTPS" / "n Shellys no longer answer over HTTPS", "Review";
   one device: "Back to HTTP?", several: the filter Attention (each one is decided on its own).
-- **Device details:** row "Certificate" in section Device (phones: in the tile details)
-  for Shellys reached over HTTPS: "Trusted since <date>", "Not trusted yet", "Changed" or
-  "HTTPS switched off";
-  none for HTTP. The IP link, "Open web UI" and the Diagnostics link accept `https://`.
+- **Device details:** the own section "HTTPS certificate" (3.15.5, below) replaces the row
+  "Certificate" of section Device. The IP link, "Open web UI" and the Diagnostics link accept
+  `https://`.
+
+## HTTPS certificate of a Shelly (3.15.5, mockups `3.15.5`, approved 2026-12-13)
+- **Section "HTTPS certificate"** in the device details dialog after "Device" (phones too:
+  only in the "Device details" dialog; the tile details show no certificate rows), buttons
+  below like "Backups". Rows: Status (http: "None – the Shelly is reached
+  over HTTP"; https: the text of the former row, "Trusted since <date>", "Not trusted yet",
+  "Changed" or "HTTPS switched off"), Origin ("Created by this app" / "Factory certificate
+  (Shelly)" / the issuer for another one; row hidden when unknown, e.g. a pin of an older
+  version), SHA-256 (pinned fingerprint, monospace, wraps).
+- **Buttons** by the state field `cert_offer`: http device (Gen2+, firmware 2.0+, no battery
+  device) "Set up HTTPS certificate"; trusted https device "Replace certificate" and "Remove
+  certificate"; untrusted, changed, HTTPS switched off or no offer: no button. While the
+  server names a blocker (`cert_blocker`) the buttons are disabled with it as tooltip.
+- **Three dialogs** (set up, replace, remove), lock icon (remove: red trash icon), two steps:
+  step 1 explanation and blue "Continue" (Cancel); step 2 warning, REQUIRED tick, red button,
+  "Back" returns to step 1. Ticks: "I understand that the key is sent unencrypted once" (set
+  up), "Replace the existing certificate", "Remove the certificate and no longer trust it".
+- **Set up, step 1:** only for a device with `https_unused` (HTTPS on on the Shelly, reached
+  over HTTP) first a yellow hint "HTTPS is already on on this Shelly. Setting up replaces its
+  present certificate with one created by the app." (no blocker, no tick; approved 2026-12-13);
+  yellow hint that the private key travels once unencrypted over HTTP;
+  table "New certificate" (Device, Type "Self-signed, EC P-256", Issued for "IP address <ip>",
+  Valid "10 years"). **Replace:** no plaintext hint (sent over the pinned connection); a
+  factory certificate (`cert.origin` "factory") adds a yellow warning that browsers, apps
+  and other Shellys stop trusting it and that "Remove certificate" brings it back.
+- **Remove, step 1:** section "Afterwards" with both outcomes: Shelly with a factory
+  certificate (it presents it again, reviewed in "Trust this certificate?"; the old pin is
+  dropped; "Until you trust it, nothing is checked, installed or backed up.") and without ("HTTPS is off; the app reaches the Shelly over HTTP again." – the tick
+  of the removal confirms the way back to HTTP; the sentence "The password of the Shelly then
+  travels unencrypted in your network." only while the device has a password: `password_set`
+  or `auth_enabled`; approved 2026-12-13). A factory certificate adds a
+  yellow warning: removing probably changes nothing, costs a restart and a new review.
+- **Progress dialog:** set up and replace: four steps "Create key and certificate" (in this
+  app, in memory only), "Send both to the Shelly" (over HTTP / HTTPS to <ip>), "Restart the
+  Shelly", "Read the certificate over HTTPS and compare it" (trusted only if it is the one
+  just created), driven by `cert_job.step`. A removal shows two steps: "Remove the
+  certificate from the Shelly" (over HTTPS to <ip>) and "Restart the Shelly" ("Then read what
+  it presents: its factory certificate or plain HTTP"; the server's step "verify", if sent,
+  stays on this line). Closable ("Close", X, Escape) at any time, also before the state names
+  the job: the browser tab remembers the job it started by the device ID (session storage),
+  the job goes on and a toast reports the end (ok or error), then the job is closed. A reload
+  of that tab while the job is listed in `cert_job` opens the progress again (or the result,
+  once finished) as soon as no other dialog is open; after a closed dialog the reload still
+  shows the toast. Other browsers and tabs show nothing; the device row updates as usual
+  and a finished job stays in the state until it is closed or the next job starts.
+  **Result:** check mark, Device, Valid, SHA-256; closing a finished result sends
+  `certificate/close`.
+- **Error dialogs** (`cert_job.error`, mockup rows 9/10): the device first ("“<name>”:
+  <server text>"), then a hint per kind: set up – different certificate: "Remove the
+  certificate in the web UI of the Shelly … or try again", no answer over HTTPS: "Check the
+  Shelly, then use “Check for updates” …"; replace – different certificate: "The Shelly now
+  presents another certificate; review it in its status (“Certificate changed”)", no answer:
+  "… if it presents the new certificate, review it in its status (“Certificate changed”)";
+  remove – no answer: the removed certificate is no longer trusted, the status asks once the
+  Shelly answers. A refusal by the Shelly has no hint.
+- **Remove result:** progress, then the result. Factory certificate back: blue button to the
+  existing dialog "Review certificate". HTTPS off and the same device over HTTP (`cert_job.after`
+  "http"): the server went straight back to HTTP – green "Certificate removed. HTTPS is now off
+  on “<name>”; the app reaches the Shelly over plain HTTP at <ip> again.", Close only, no
+  "Back to HTTP", no "HTTPS switched off" pill or hint line (approved 2026-12-13); only a
+  device that still shows "HTTPS switched off" (it moved meanwhile) keeps the blue "Back to
+  HTTP". **Result of set up / replace:** two hints below the fingerprint: "The Shelly keeps HTTP
+  on: Home Assistant keeps using HTTP, only this app uses HTTPS with the trusted certificate."
+  and "Tip: “Reconfigure” the Shelly integration with port 443 and “Verify SSL certificate” off
+  – encrypted, no certificate check." (approved 2026-12-13). Log entries `certificate_created` / `certificate_removed` render like
+  `certificate_trusted`.
+
+- **Action icon and row menu entry "HTTPS" (approved 2026-12-13):** feature icon MDI
+  "certificate" (the lock belongs to the password) after Password protection; row menu entry
+  "HTTPS" in group 3 after "Device password" (always enabled). Colour from `cert`,
+  `https_unused` and `cert_offer`: green = reached over HTTPS with a trusted certificate (the app uses it);
+  yellow = reached over HTTPS, certificate not trusted yet, changed or HTTPS switched off;
+  yellow = "unused": no `cert`, but `https_unused` (HTTPS is on on the Shelly, the app reaches
+  it over HTTP) and "Set up HTTPS certificate" offered (`cert_offer` setup; approved 2026-12-13);
+  neutral (dark/white like the row menu icons) = HTTP, "Set up HTTPS certificate" offered
+  (`cert_offer` setup); greyed out = not available (HTTP without that offer, also with `https_unused`; reason in the
+  tooltip and popup: Gen1, battery device, removed, ignored, no usable address, another Shelly
+  at the address, firmware version not known yet ("the firmware version is not known yet –
+  check the Shelly first"), else "needs a Shelly of Gen2 or later with firmware 2.0 or later").
+  Tooltip / accessible name per state ("HTTPS: on – used by the app, certificate trusted",
+  "HTTPS: on – the certificate is not trusted yet, …", "… changed, …", "HTTPS: switched off on
+  the Shelly – …", "HTTPS: on on the Shelly – not used by the app, it is reached over HTTP",
+  "HTTPS: not set up – the Shelly is reached over HTTP", "HTTPS: not available
+  – <reason>"). Icon and entry open the popup "HTTPS – <name>": status strip (good "Trusted",
+  warn "Not used", neutral "Not set up", off "Not available"; a certificate to review shows its status pill as
+  the strip pill, a button to its review dialog), the reason while not available, then only
+  the section "HTTPS certificate" (same renderer and buttons as in the device details), Close.
+  "Not used" keeps the offer "Set up HTTPS certificate" (`cert_offer` setup).
 
 ## Default configuration (3.15.0, PLAN.md points 12–16, mockups `3.15.0-native-backup/7`–`9`, `11`)
 - **Marker:** yellow pill "Default config" next to the status (like "Ignored", phones 26 px)

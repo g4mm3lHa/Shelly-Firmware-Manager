@@ -255,9 +255,12 @@ class BackupRoutes(Handlers):
         return web.json_response(await guarded(self.mgr.check_backup_import(body.get("token"), body.get("password"))))
 
     async def backup_import_confirm(self, request: web.Request) -> web.StreamResponse:
-        """Step 3: store the checked file as a backup of its device."""
+        """Step 3: store the checked file as a backup of its device (a device backup with the
+        key entered, see Manager.confirm_backup_import)."""
         body = await json_body(request)
-        entry = translated(lambda: self.mgr.confirm_backup_import(body.get("token"), user_from(request.headers)))
+        entry = translated(
+            lambda: self.mgr.confirm_backup_import(body.get("token"), user_from(request.headers), body.get("key"))
+        )
         return web.json_response({"backup": entry})
 
     async def backup_import_cancel(self, request: web.Request) -> web.StreamResponse:

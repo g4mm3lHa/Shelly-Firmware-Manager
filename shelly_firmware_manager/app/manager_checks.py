@@ -1,4 +1,6 @@
-"""Manager, layer 6 of 9: checks – which firmware is installed, which one is provided.
+"""Manager, layer 6 of 9: checks – which firmware is installed, which one is provided –
+and the certificates of Shellys reached over HTTPS (review, trust, Back to HTTP, what the
+app may offer for a certificate it makes itself).
 
 Within a check up to CHECK_PARALLEL devices are queried at the same time; offers and
 firmware downloads are shared (single flight), so parallelism never duplicates a
@@ -60,6 +62,7 @@ from manager_core import (
     BLOCK_BACKUP_RUN,
     BLOCK_CHECKING,
     BLOCK_SCHEDULE,
+    BLOCK_STORE_IMPORT,
     BLOCKER_TEXTS,
     CERT_STATE_CHANGED,
     CERT_STATE_HTTPS_OFF,
@@ -67,6 +70,7 @@ from manager_core import (
     CERT_STATE_UNTRUSTED,
     CERT_TRUSTING,
     CERTIFICATE_ERRORS,
+    FIRST_START_BLOCK,
     SHA256_HEX_RE,
     SOURCE_DOWNLOAD,
     SOURCE_IMPORT,
@@ -86,6 +90,7 @@ from manager_core import (
     is_https,
     markdown_text,
     note_other_shelly,
+    other_shelly_found,
     own_shelly_answered,
     refuse_other,
     seen_entry,
@@ -127,6 +132,10 @@ REMOVED_UNREACHABLE = "Removed from Home Assistant / the Shelly integration and 
 # names (e.g. a full disk), failed without an error text of its own; {error}: the cause
 UPDATE_SERVER_ERROR = "Shelly update server: {error}"
 
+# Longest wait for the TLS handshake on port 443 of a Shelly reached over http (_probe_https_on);
+# shorter than device_tls.READ_TIMEOUT_S: it runs at every check of such a device
+HTTPS_ON_WAIT_S = 3
+
 # Certificates of Shellys reached over HTTPS (probe_certificate, trust_certificate, trust_certificates)
 CERT_NOT_HTTPS = "The Shelly is reached over HTTP – it has no certificate to review"
 CERT_READ_FAILED = "The certificate of the Shelly could not be read ({error})"
@@ -142,6 +151,18 @@ HTTP_NOT_OFF = "HTTPS is not switched off on this Shelly"
 HTTPS_AGAIN = "The Shelly answers over HTTPS again – check it again"
 HTTP_NOT_SAME = "The Shelly did not answer over HTTP as the same device – nothing was changed"
 HTTP_CHECKED_MEANWHILE = "The Shelly was checked meanwhile – nothing was changed, look at its status again"
+# HTTPS certificate the app makes for a Shelly (cert_offer, cert_blocker; the job: manager_installs):
+# refusals of the set-up, replace and remove routes
+CERT_JOB_RUNNING = "Another certificate action is running – wait until it has ended"
+CERT_NOT_SUPPORTED = (
+    "This Shelly cannot take a certificate from the app (Gen2 or later with firmware 2.0 or later, no battery device)"
+)
+CERT_STATE_MOVED = "The certificate state of the Shelly changed meanwhile – open the dialog again"
+CERT_MIN_VERSION = (2, 0, 0)  # first firmware with Shelly.PutHTTPServerCert / Shelly.PutHTTPServerKey
+# What cert_offer offers: set up a certificate (device reached over HTTP), or replace / remove
+# the trusted one (device reached over HTTPS)
+CERT_OFFER_SETUP = "setup"
+CERT_OFFER_MANAGE = "manage"
 CERT_BULK_MAX = 200  # devices of one "Trust all"
 CERT_BULK_PARALLEL = 4  # certificates read at the same time by "Trust all"
 
@@ -259,6 +280,30 @@ def _kept_https(dev: Device, origin: str) -> str:
     if is_https(stored) and shelly_net.origin_ip(str(stored)) == shelly_net.origin_ip(origin):
         return str(stored)
     return origin
+
+
+def certificate_capable(dev: Device) -> bool:
+    """Whether the app may set up, replace or remove the HTTPS certificate of the device
+    (the rule of cert_offer besides the certificate state): an address and Gen2 or later,
+    installed firmware CERT_MIN_VERSION or later (shelly.parse_version of the reported
+    version), no battery device, not removed from Home Assistant, not ignored, no other
+    Shelly found at its address (other_shelly_found) and no address issue."""
+    if not dev.get("origin") or not certificate_firmware(dev.get("gen"), dev.get("version")):
+        return False
+    if dev.get("battery") is True or dev.get("removed") or dev.get("ignored") or dev.get("address_issue"):
+        return False
+    return not other_shelly_found(dev)
+
+
+def certificate_firmware(gen: object, version: object) -> bool:
+    """True if a device of generation gen with the firmware version takes a certificate
+    from the app: Gen2 or later with firmware CERT_MIN_VERSION or later (shelly.parse_version)."""
+    if not isinstance(gen, int) or isinstance(gen, bool) or gen < 2:
+        return False
+    try:
+        return shelly.parse_version(version)[:3] >= CERT_MIN_VERSION
+    except ShellyError:
+        return False
 
 
 def other_shellys(registry: list[dict[str, Any]], macs: Iterable[object] = ()) -> list[dict[str, Any]]:
@@ -503,7 +548,9 @@ class Checks(Backups):
         is dropped silently: not contacted, nothing logged, status None. A device removed
         between its reservation and the start releases the reservation (KeyError).
         Home Assistant is read in one scope (_ha_reads) that ends before the device is
-        contacted; answers of up to HA_CACHE_S are reused (see ManagerCore._ha_cached)."""
+        contacted; answers of up to HA_CACHE_S are reused (see ManagerCore._ha_cached) –
+        except for a device that did not answer at its last attempt (marker unreachable):
+        it is read anew, so an address Home Assistant reports since then is used."""
         if device_id not in self.devices:
             if self._reserved("device", device_id):
                 # Removed between reservation and start (e.g. a sub-device dropped by a running
@@ -524,7 +571,7 @@ class Checks(Backups):
         header_ignored: bool | None = None
         removed: list[str] = []
         try:
-            async with self._ha_reads():
+            async with self._ha_reads(fresh=dev.get("unreachable") is True):
                 registry = await self._registry()
                 entry = self._shelly_entries(registry).get(device_id)
                 self.others = other_shellys(registry, (d.get("mac") for d in self.devices.values()))
@@ -1072,7 +1119,8 @@ class Checks(Backups):
         from the one of its stored origin gets the marker new_ip (kept until it answers over
         HTTPS there); a pinned device that refuses HTTPS raises HttpsGoneError (see
         _https_failed), and so does a device at its https origin without a pin that
-        switched HTTPS off (see _unpinned_https_off).
+        switched HTTPS off (see _unpinned_https_off). A device that answered at its http
+        origin gets port 443 probed for HTTPS on (_probe_https_on, after its settings).
 
         Another Shelly at the address (another MAC address than mac of the registry entry,
         else the stored one, or another generation) ends the check with OtherDeviceError
@@ -1086,6 +1134,7 @@ class Checks(Backups):
         moved = isinstance(before, str) and shelly_net.origin_ip(before) != shelly_net.origin_ip(origin)
         if moved:
             dev.pop("https_off", None)  # found at its former IP
+            dev.pop("https_on", None)  # found at the former IP: port 443 is probed anew at this one
             if valid_pin(dev.get("tls")):
                 dev["new_ip"] = {"at": int(time.time())}
         dev.pop("address_issue", None)
@@ -1111,6 +1160,8 @@ class Checks(Backups):
         # one), or that requires HTTPS for its settings, fails the check: the row shows
         # the error the log shows
         await self._read_settings(device_id, dev, extended=True, raise_auth=True)
+        # HTTPS on at a Shelly the app reaches over http (marker https_on, see _probe_https_on)
+        await self._probe_https_on(dev)
         # Support of device backups and default configurations (once per firmware), the status of
         # the default configuration (at every check)
         await self.detect_native(device_id, dev)
@@ -1312,9 +1363,37 @@ class Checks(Backups):
         # of 12 hex digits (garbage, other characters) is another device
         return normalize_mac(found) == found and found == mac.upper()
 
+    async def _probe_https_on(self, dev: Device) -> None:
+        """Is HTTPS on at a Shelly the app reaches over http? Only for a device at an http
+        origin that takes a certificate from the app (certificate_firmware: Gen2 or later,
+        firmware CERT_MIN_VERSION or later) and is no battery device (battery not True);
+        any other device loses the marker https_on. One TLS handshake on port 443 at the IP
+        of its origin (device_tls.read_certificate: nothing is sent, the certificate is only
+        read, never trusted), waiting at most HTTPS_ON_WAIT_S. A completed handshake sets
+        https_on {"at", "sha256"}; a refused connection or a failed handshake (OSError,
+        ssl.SSLError included, or ValueError) drops it; a timeout keeps it as stored (unknown)."""
+        origin = str(dev.get("origin") or "")
+        ip = shelly_net.origin_ip(origin)
+        capable = certificate_firmware(dev.get("gen"), dev.get("version")) and dev.get("battery") is not True
+        if is_https(origin) or not ip or not capable:
+            dev.pop("https_on", None)
+            return
+        try:
+            info = await asyncio.wait_for(device_tls.read_certificate(ip, HTTPS_PORT), HTTPS_ON_WAIT_S)
+        except TimeoutError:
+            log.debug("%s: no TLS handshake on port 443 within %s s", dev.get("name"), HTTPS_ON_WAIT_S)
+            return  # unknown: the stored marker stays
+        except (OSError, ValueError):
+            dev.pop("https_on", None)  # refused or no TLS handshake: HTTPS is off
+            return
+        dev["https_on"] = {"at": int(time.time()), "sha256": info.sha256.hex()}
+
     def _set_origin(self, dev: Device, origin: str) -> None:
         """Store the device's origin; a changed one rebuilds the certificate pin registry
-        (the pin follows the device, an origin it left loses it)."""
+        (the pin follows the device, an origin it left loses it). An https origin drops the
+        marker https_on (HTTPS on at a Shelly reached over http)."""
+        if is_https(origin):
+            dev.pop("https_on", None)
         if dev.get("origin") != origin:
             dev["origin"] = origin
             self._rebuild_pins()
@@ -1681,14 +1760,21 @@ class Checks(Backups):
 
     # ------------------------------------------------------------- Diagnosis of a device that did not answer
 
-    async def probe_device(self, device_id: str) -> dict[str, Any]:
+    async def probe_device(self, device_id: str, reserve: bool = False) -> dict[str, Any]:
         """"Try again" in the details of a device that did not answer: the address Home
         Assistant reports now, whether its port accepts a connection and whether the
-        device answers, with the times. Nothing is stored or logged and no check is
-        started; the device keeps its status until the next check. The device registry
-        is read anew (it also refreshes the one single checks reuse). Each step:
+        device answers, with the times. The probe itself stores and logs nothing; the
+        device keeps its status until the next check. The device registry is read anew
+        (it also refreshes the one single checks reuse). Each step:
         {"state": "ok" | "error" | "skipped", "text"}. Refused while work runs on the device
         (device_busy, state field probe_blocker).
+
+        reserve: a device that moved and answers at its new address gets its single check
+        reserved (reserve_check) – the caller runs it (check_device), which takes over the
+        new address after the identity test of every check (_identify). The answer then has
+        the step "check": {"state": "ok"} (reserved), or {"state": "skipped", "text": why}
+        when the check cannot start now (work on the device, the full check, …). No step
+        "check" while the device did not move or did not answer.
 
         The device "moved" when the IP Home Assistant reports differs from the IP of its
         stored origin. While it did not move, port and answer are tested at the stored
@@ -1737,7 +1823,19 @@ class Checks(Backups):
             steps["device"] = {"state": "ok", "seconds": round(seconds, 2)}
         except (TimeoutError, ShellyError, aiohttp.ClientError, OSError, ValueError) as err:
             steps["device"] = {"state": "error", "text": error_text(err, 200) or type(err).__name__}
+            return steps
+        if reserve and moved:
+            steps["check"] = self._reserve_moved_check(device_id)
         return steps
+
+    def _reserve_moved_check(self, device_id: str) -> dict[str, Any]:
+        """Reserve the single check of a device that answers at a new address (probe_device):
+        the step "check" – {"state": "ok"} when reserved, else skipped with the reason."""
+        try:
+            self.reserve_check("device", device_id)
+        except (ShellyError, ValueError) as err:  # busy, the full check, or the device left the list
+            return {"state": "skipped", "text": error_text(err, 200) or type(err).__name__}
+        return {"state": "ok"}
 
     # ---------------------------------------------------------------- Certificates of devices reached over HTTPS
 
@@ -1854,7 +1952,10 @@ class Checks(Backups):
             raise ValueError(CERT_UNCONFIRMED)
         replaced = isinstance(dev.get("tls"), dict)
         now = datetime.datetime.now(self.tz)
-        dev["tls"] = {"sha256": sha256, "since": now.date().isoformat(), "at": int(now.timestamp())}
+        trusted: dict[str, Any] = {"sha256": sha256, "since": now.date().isoformat(), "at": int(now.timestamp())}
+        if seen["issuer"]:
+            trusted["issuer"] = seen["issuer"]  # clipped to ISSUER_MAX by seen_entry; no "created": the user trusted it
+        dev["tls"] = trusted
         dev.pop("tls_seen", None)
         self._rebuild_pins()
         self.save()
@@ -1875,8 +1976,8 @@ class Checks(Backups):
         same device must answer over plain HTTP (_http_same_device, without credentials;
         else ShellyError HTTP_NOT_SAME, also after a timeout on port 443). Then the origin
         becomes 'http://<ip>:80', the pin (tls), the certificate of the last failed attempt
-        (tls_seen), https_off and new_ip are dropped, the pin registry is rebuilt, and the
-        decision is logged. Refused like trust_certificate while _certificate_blocker
+        (tls_seen), https_off, new_ip and https_on are dropped, the pin registry is rebuilt,
+        and the decision is logged. Refused like trust_certificate while _certificate_blocker
         names a reason, with CERT_SKIP_UNKNOWN when the device left the list meanwhile, and
         with HTTP_CHECKED_MEANWHILE when a check ended during the evidence and changed its
         origin or state (no longer https_off)."""
@@ -1913,13 +2014,45 @@ class Checks(Backups):
             raise ShellyError(HTTP_CHECKED_MEANWHILE)
         host = f"[{ip}]" if ":" in ip else ip
         dev["origin"] = f"http://{host}:80"
-        for key in ("tls", "tls_seen", "https_off", "new_ip"):
+        for key in ("tls", "tls_seen", "https_off", "new_ip", "https_on"):
             dev.pop(key, None)
         self._rebuild_pins()
         self.save()
         name = dev.get("name")
         log.info("%s: back to HTTP (HTTPS switched off on the Shelly) by %s", name, user)
         self.events.add("device", action="back_to_http", device=name, user=user)
+
+    def cert_offer(self, device_id: str) -> str | None:
+        """What the device details offer for the HTTPS certificate the app makes
+        (public_state "cert_offer"): CERT_OFFER_SETUP for a device reached over HTTP,
+        CERT_OFFER_MANAGE (replace, remove) for one reached over HTTPS with a trusted
+        certificate, each only while certificate_capable; None otherwise (also untrusted,
+        changed and HTTPS switched off: the existing review dialogs decide there)."""
+        dev = self.devices.get(device_id)
+        if dev is None or not certificate_capable(dev):
+            return None
+        if not is_https(dev.get("origin")):
+            return CERT_OFFER_SETUP
+        return CERT_OFFER_MANAGE if cert_state(dev) == CERT_STATE_TRUSTED else None
+
+    def cert_blocker(self, device_id: str) -> str | None:
+        """Why the offered certificate action (cert_offer) cannot start now, as text, else
+        None (also None when nothing is offered): another certificate job runs
+        (CERT_JOB_RUNNING), the first-start question is open, a store or backup import
+        stores its files, or the rule of trusting a certificate (_certificate_blocker with
+        trust: the full check, work on the device – check, installation, restore, reload,
+        restart –, a password action, a trust of its certificate, a backup run, a schedule
+        run)."""
+        if self.cert_offer(device_id) is None:
+            return None
+        job = self.cert_job
+        if job is not None and not job["finished"]:
+            return CERT_JOB_RUNNING
+        if self.first_start_open:
+            return FIRST_START_BLOCK
+        if self._import_storing:
+            return BLOCKER_TEXTS[BLOCK_STORE_IMPORT]
+        return self._certificate_blocker(device_id, trust=True)
 
     async def trust_certificates(self, entries: object, user: str = "unknown") -> list[dict[str, Any]]:
         """"Trust all": trust the certificates of several devices whose certificate is

@@ -872,3 +872,159 @@ async def test_trust_all_certificates(client, mgr, net):
     mgr.reloading.discard(e)
     await wait_idle(mgr)
     assert mgr.devices[B]["status"] == "up-to-date"
+
+
+# ---------------------------------------------------------------- HTTPS certificate made by the app
+
+
+async def cert_ready(mgr, net):
+    """Kitchen (A) on firmware 2.0.0 reached over HTTP: "Set up HTTPS certificate" is offered."""
+    net.devices[A] = ("Kitchen", "192.168.1.10", "2.0.0", "2.0.0")
+    await mgr.scan()
+    assert mgr.cert_offer(A) == manager_checks.CERT_OFFER_SETUP
+
+
+async def wait_cert_job(mgr):
+    """Wait until the certificate job finished."""
+    for _ in range(300):
+        if mgr.cert_job is not None and mgr.cert_job["finished"]:
+            return mgr.cert_job
+        await asyncio.sleep(0.01)
+    raise AssertionError("certificate job did not finish")
+
+
+async def test_certificate_setup_route_runs_the_job(client, mgr, net, shelly_certs):
+    """POST create with confirm, acknowledged and replace false: {"started": true}, the job runs
+    in the background; the state shows cert_offer, cert_blocker, cert.origin and cert_job (no
+    user); close drops the finished job ({"closed": true})."""
+    await cert_ready(mgr, net)
+    view = next(d for d in (await (await client.get("/api/state")).json())["devices"] if d["id"] == A)
+    assert view["cert_offer"] == "setup" and view["cert_blocker"] is None and view["cert"] is None
+    r = await client.post(f"/api/devices/{A}/certificate/create", json={"confirm": True, "acknowledged": True,
+                                                                       "replace": False}, headers=hdr(client))
+    assert r.status == 200 and await r.json() == {"started": True} and r.headers["Cache-Control"] == "no-store"
+    await wait_cert_job(mgr)
+    state = await (await client.get("/api/state")).json()
+    job = state["cert_job"]
+    assert job["ok"] is True and job["kind"] == "setup" and job["device"] == "Kitchen" and "user" not in job
+    view = next(d for d in state["devices"] if d["id"] == A)
+    assert view["cert"]["origin"] == "app" and view["cert"]["state"] == "trusted" and view["cert_offer"] == "manage"
+    assert mgr.events.entries[-1]["action"] == "certificate_created"
+    r = await client.post("/api/devices/certificate/close", json={}, headers=hdr(client))
+    assert r.status == 200 and await r.json() == {"closed": True}
+    assert (await (await client.get("/api/state")).json())["cert_job"] is None
+
+
+async def test_certificate_routes_refuse_what_does_not_fit(client, mgr, net, shelly_certs):
+    """409 with the text: replace on an http device and remove on it (CERT_STATE_MOVED), a device
+    that cannot take one (CERT_NOT_SUPPORTED), another job running (CERT_JOB_RUNNING), a busy
+    device (its blocker); close while the job runs leaves it."""
+    await cert_ready(mgr, net)
+    full = {"confirm": True, "acknowledged": True}
+    for url, body in ((f"/api/devices/{A}/certificate/create", {**full, "replace": True}),
+                      (f"/api/devices/{A}/certificate/remove", full)):
+        r = await client.post(url, json=body, headers=hdr(client))
+        assert r.status == 409 and await r.text() == manager_checks.CERT_STATE_MOVED
+    r = await client.post(f"/api/devices/{B}/certificate/create", json={**full, "replace": False}, headers=hdr(client))
+    assert r.status == 409 and await r.text() == manager_checks.CERT_NOT_SUPPORTED  # firmware 1.5.0
+    mgr.password_actions[A] = 1
+    r = await client.post(f"/api/devices/{A}/certificate/create", json={**full, "replace": False}, headers=hdr(client))
+    assert r.status == 409 and await r.text() == manager_checks.CERT_PASSWORD_RUNNING
+    del mgr.password_actions[A]
+    mgr.reserve_certificate(A, manager_installs.CERT_SETUP, "u")  # running (not started here)
+    r = await client.post(f"/api/devices/{A}/certificate/create", json={**full, "replace": False}, headers=hdr(client))
+    assert r.status == 409 and await r.text() == manager_checks.CERT_JOB_RUNNING
+    assert (await client.post("/api/devices/certificate/close", json={}, headers=hdr(client))).status == 200
+    assert mgr.cert_job is not None and not mgr.cert_job["finished"]
+    await mgr.run_certificate_job()
+
+
+async def test_certificate_remove_route(client, mgr, net, shelly_certs):
+    """POST remove on a trusted https device: started; afterwards the device shows the factory
+    certificate for review (after "factory")."""
+    net.https[B] = bytes(range(32))
+    net.devices[B] = ("Hall", "192.168.1.11", "2.0.0", "2.0.0")
+    await mgr.scan()
+    await mgr.trust_certificate(B, bytes(range(32)).hex(), user="u")
+    await mgr.check_device(B)
+    r = await client.post(f"/api/devices/{B}/certificate/remove", json={"confirm": True, "acknowledged": True},
+                          headers=hdr(client))
+    assert r.status == 200 and await r.json() == {"started": True}
+    job = await wait_cert_job(mgr)
+    assert job["ok"] is True and job["after"] == "factory"
+    view = next(d for d in (await (await client.get("/api/state")).json())["devices"] if d["id"] == B)
+    assert view["cert"]["state"] == "untrusted" and view["cert_offer"] is None
+
+
+# ---------------------------------------------------------------- "Try again" and the recently updated card
+
+
+async def test_try_again_at_a_new_address_checks_the_device(client, mgr, net, monkeypatch):
+    """POST /api/devices/{id}/probe: a device that answers at a new address from Home
+    Assistant is checked in the background (step check ok) and takes over the address;
+    while its check cannot start the step names the reason and no check runs."""
+    net.asleep.add(A)
+    await mgr.scan()
+    net.asleep.discard(A)
+    net.devices[A] = ("Kitchen", "192.168.1.30", "1.4.0", "1.5.0")
+
+    async def port_ok(_ip, _port):
+        return 0.01
+
+    async def answers(_session, _origin):
+        return 0.1
+
+    monkeypatch.setattr(shelly, "port_open", port_ok)
+    monkeypatch.setattr(shelly, "answers", answers)
+    url = f"/api/devices/{A}/probe"
+    mgr.reserve_check("all")
+    r = await client.post(url, json={}, headers=hdr(client))
+    assert r.status == 200 and (await r.json())["check"]["state"] == "skipped" and not mgr.device_checks
+    mgr.progress = None
+    r = await client.post(url, json={}, headers={**hdr(client), "X-Remote-User-Name": "alice"})
+    steps = await r.json()
+    assert r.status == 200 and steps["address"]["moved"] is True and steps["check"] == {"state": "ok"}
+    await wait_idle(mgr)
+    assert mgr.devices[A]["origin"] == "http://192.168.1.30" and mgr.devices[A]["status"] == "ready"
+    entry = [e for e in mgr.events.entries if e["kind"] == "check"][-1]
+    assert entry["user"] == "alice" and entry["devices"] == 1
+    r = await client.post(url, json={}, headers=hdr(client))
+    steps = await r.json()
+    assert steps["address"]["moved"] is False and "check" not in steps and not mgr.device_checks
+
+
+async def test_confirmed_installation_goes_to_recently_updated(client, mgr, net, updating):
+    """/api/state: a confirmed installation (also of a beta version) is shown in the recently
+    updated section with status "updated" until the next check, which decides then; the
+    device stays in the card while it is checked. An unconfirmed installation stays in
+    the updates."""
+
+    async def rows():
+        state = await (await client.get("/api/state")).json()
+        return {d["id"]: d for d in state["devices"]}
+
+    await mgr.scan()
+    assert await mgr.install(A, mgr.devices[A]["sha256"], "alice") is True
+    assert await mgr.install(C, mgr.devices[C]["sha256"], "alice") is True
+    mgr.devices[C]["beta"] = True  # a beta version installed
+    row = (await rows())[A]
+    assert (row["section"], row["status_shown"], row["installed_recently"]) == ("updated", "updated", True)
+    assert (await rows())[C]["section"] == "updated"
+    seen = []
+    real = mgr._check_entry
+
+    async def spy(*args, **kwargs):
+        seen.append((await rows())[A]["section"])
+        return await real(*args, **kwargs)
+
+    mgr._check_entry = spy
+    await mgr.check_device(A)
+    assert seen == ["updated"] and (await rows())[A]["section"] == "up_to_date"
+    net.offer_version = "1.6.0"  # the next check finds a newer version for C
+    await mgr.scan()
+    row = (await rows())[C]
+    assert row["section"] == "updates" and row["status_shown"] == "ready"
+    updating["accept"] = False  # the Shelly keeps its version: unconfirmed
+    assert await mgr.install(B, mgr.devices[B]["sha256"], "alice") is False
+    row = (await rows())[B]
+    assert mgr.devices[B]["status"] == manager_core.STATUS_UNCLEAR and row["section"] == "updates"

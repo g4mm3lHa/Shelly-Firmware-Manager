@@ -325,3 +325,34 @@ async def test_state_never_carries_the_raw_certificate_fields(client, mgr, net):
     text = await (await client.get("/api/state")).text()
     assert '"tls"' not in text and '"tls_seen"' not in text and bytes(range(32)).hex() not in text
     assert '"state": "trusted"' in text.replace('":"', '": "')
+
+
+async def test_certificate_job_routes_need_csrf_ingress_and_both_flags(client, mgr, net):
+    """Set up / replace / remove a certificate and closing its result: no CSRF token 403, a
+    request not from the Ingress proxy 403, without confirm or acknowledged (or replace not a
+    bool) 400 "Confirmation incomplete" – nothing reserved, nothing sent."""
+    import web_ui
+    from conftest import A
+
+    net.devices[A] = ("Kitchen", "192.168.1.10", "2.0.0", "2.0.0")
+    await mgr.scan()
+    routes = (f"/api/devices/{A}/certificate/create", f"/api/devices/{A}/certificate/remove",
+              "/api/devices/certificate/close")
+    full = {"confirm": True, "acknowledged": True, "replace": False}
+    for url in routes:
+        assert (await client.post(url, json=full)).status == 403
+    async with TestClient(TestServer(web_ui.build_ui_app(mgr, ingress_ip="172.30.32.2"))) as foreign:
+        for url in routes:
+            assert (await foreign.post(url, json=full, headers={"X-CSRF-Token": client.csrf})).status == 403
+    headers = {"X-CSRF-Token": client.csrf}
+    for body in ({"acknowledged": True, "replace": False}, {"confirm": True, "replace": False},
+                 {"confirm": True, "acknowledged": False, "replace": False},
+                 {"confirm": True, "acknowledged": True}, {"confirm": True, "acknowledged": True, "replace": "no"},
+                 {"confirm": "true", "acknowledged": True, "replace": False}):
+        r = await client.post(routes[0], json=body, headers=headers)
+        assert r.status == 400 and await r.text() == "Confirmation incomplete", body
+    for body in ({"acknowledged": True}, {"confirm": True}, {"confirm": True, "acknowledged": 1}):
+        r = await client.post(routes[1], json=body, headers=headers)
+        assert r.status == 400 and await r.text() == "Confirmation incomplete", body
+    assert (await client.post(f"/api/devices/{'f' * 32}/certificate/create", json=full, headers=headers)).status == 404
+    assert mgr.cert_job is None and not mgr.restarting

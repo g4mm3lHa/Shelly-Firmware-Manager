@@ -899,10 +899,53 @@ async def test_pin_accepted_drops_the_changed_certificate_only_under_the_own_pin
     ({"sha256": PIN_A, "since": "2026-11-30", "at": -1}, False),
     ({"sha256": PIN_A, "since": "2026-11-30", "at": "now"}, False),
     ({"sha256": PIN_A, "since": "2026-11-30", "x": 1}, False),
+    # issuer of the pinned certificate and the mark of a certificate made by this app (both optional)
+    ({"sha256": PIN_A, "since": "2026-11-30", "at": 1, "issuer": "CN=shelly, O=Allterco"}, True),
+    ({"sha256": PIN_A, "since": "2026-11-30", "at": 1, "issuer": None}, True),
+    ({"sha256": PIN_A, "since": "2026-11-30", "at": 1, "issuer": "CN=Shelly Plus1", "created": True}, True),
+    ({"sha256": PIN_A, "since": "2026-11-30", "created": True}, True),
+    ({"sha256": PIN_A, "since": "2026-11-30", "created": False}, False),
+    ({"sha256": PIN_A, "since": "2026-11-30", "created": 1}, False),
+    ({"sha256": PIN_A, "since": "2026-11-30", "issuer": 5}, False),
+    ({"sha256": PIN_A, "since": "2026-11-30", "issuer": "x" * 201}, False),
+    ({"sha256": PIN_A, "issuer": "CN=x"}, False),
 ])
 def test_pin_shape(pin, valid):
-    """A stored pin: SHA-256 and date, optionally the time it was trusted (seconds)."""
+    """A stored pin: SHA-256 and date, optionally the time it was trusted (seconds), the issuer
+    of the certificate and created (True: made by this app); pins without them stay valid."""
     assert manager_core.valid_pin(pin) is valid
+
+
+@pytest.mark.parametrize("pin, origin", [
+    ({"sha256": PIN_A, "since": "2026-11-30", "issuer": "CN=Shelly Plus1", "created": True}, "app"),
+    ({"sha256": PIN_A, "since": "2026-11-30", "issuer": "CN=shelly, O=Allterco"}, "factory"),
+    ({"sha256": PIN_A, "since": "2026-11-30", "issuer": "O=ALLTERCO Robotics"}, "factory"),
+    ({"sha256": PIN_A, "since": "2026-11-30", "issuer": "CN=Device CA, O=SHELLY Group"}, "factory"),
+    ({"sha256": PIN_A, "since": "2026-11-30", "issuer": "CN=Home CA, O=Me"}, "other"),
+    ({"sha256": PIN_A, "since": "2026-11-30", "issuer": "CN=Shelly SNSW-001X16EU"}, "other"),  # made here, trusted
+    ({"sha256": PIN_A, "since": "2026-11-30", "issuer": "CN=Shelly, OU=Shelly"}, "other"),
+    ({"sha256": PIN_A, "since": "2026-11-30", "at": 1}, None),
+    ({"sha256": PIN_A, "since": "2026-11-30", "issuer": None}, None),
+])
+def test_origin_of_a_pin(pin, origin):
+    """The certificate view names where the pinned certificate comes from: made by this app,
+    a factory certificate (issuer names Allterco, or Shelly as its organization O=, any case),
+    another issuer – also a certificate of this app trusted through the trust dialog (CN
+    "Shelly <model>" only) –, or None for a pin without a stored issuer; with the issuer of the pin."""
+    dev = {"origin": "https://192.168.1.10:443", "tls": pin}
+    view = manager_core.cert_view(dev)
+    assert view["origin"] == origin and view["issuer"] == pin.get("issuer")
+    assert view["state"] == manager_core.CERT_STATE_TRUSTED
+
+
+async def test_trusted_pin_keeps_the_issuer_without_created(mgr, net):
+    """A certificate trusted in the trust dialog keeps its issuer on the pin, never "created"."""
+    net.https[B] = bytes(range(32))
+    await mgr.scan()
+    await mgr.trust_certificate(B, bytes(range(32)).hex(), user="u")
+    pin = mgr.devices[B]["tls"]
+    assert pin["issuer"] == "CN=shelly, O=Allterco" and "created" not in pin and manager_core.valid_pin(pin)
+    assert manager_core.cert_view(mgr.devices[B])["origin"] == "factory"
 
 
 async def test_merged_second_entry_hands_over_its_pin_and_forget_drops_it(mgr, net):
@@ -1056,3 +1099,13 @@ def test_changelog_fetch_time_beyond_any_date_is_not_recent(tmp_path):
     path = tmp_path / "changelog.json"
     path.write_text(json.dumps({"2": {"fetched": 10**30, "versions": {}}}))
     assert not changelog.Changelogs(path)._recently_fetched(2, int(datetime.now(UTC).timestamp()))
+
+
+async def test_recently_updated_section_survives_a_restart(mgr, net, updating):
+    """The marker of a confirmed installation is stored: after a restart of the app the
+    device is still shown in the recently updated section until its next check."""
+    await mgr.scan()
+    assert await mgr.install(A, mgr.devices[A]["sha256"], "alice") is True
+    assert mgr.shown_section(A) == manager_core.SECTION_UPDATED == "updated"
+    again = manager.Manager(dict(OPTIONS), session=None, token="t")
+    assert again.devices[A]["updated"] is True and again.shown_section(A) == manager_core.SECTION_UPDATED

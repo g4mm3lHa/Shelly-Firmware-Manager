@@ -1466,7 +1466,7 @@ async def test_download_and_import_roundtrip(backed, net, shellys):
     with pytest.raises(ShellyError, match="expired"):  # its requests used up
         mgr.use_backup_download(again["token"])
     with pytest.raises(BackupError, match="no backup of this app"):
-        await mgr.stage_backup_import(A, chunks(b"PK\x03\x04" + bytes(200)), 204)
+        await mgr.stage_backup_import(A, chunks(b"SFMB" + bytes(200)), 204)
     with pytest.raises(ValueError, match="too large"):
         await mgr.stage_backup_import(A, chunks(bytes(10)), backup_store.MAX_FILE + 1)
     stored_file = next((net.data / "backups").glob("*.sfmb")).read_bytes()
@@ -2245,8 +2245,9 @@ async def test_backup_downloads_asked_for_again(backed, net, shellys):
         data = await r.read()
         assert r.status == 200 and len(data) == int(r.headers["Content-Length"])
         assert await status(path) == done
-        r = await c.get(path)
-        assert r.status == 200 and len(await r.read()) == len(data) and await status(path) == done
+        r = await c.get(path)  # each request builds its own export: its length may differ by a few bytes
+        again = await r.read()
+        assert r.status == 200 and len(again) == int(r.headers["Content-Length"]) and await status(path) == done
         r = await c.get(path)
         assert r.status == 409 and await r.text() == manager_transfer.EXPORT_EXPIRED and await status(path) == done
         assert len(backup_events(mgr, "store_exported")) == 1

@@ -677,6 +677,11 @@ button.cert-hint.cert-hint-off .svg{color:var(--error-color)}
 /* Table of "Trust n certificates?": headings wrap on phones, the fingerprint anywhere */
 .cert-table th{white-space:normal}
 .cert-table td.cert-short{font-size:var(--fs-small);overflow-wrap:anywhere}
+/* Section "HTTPS certificate" of the device details: its buttons side by side, wrapping on phones */
+.cert-btns{display:flex;flex-wrap:wrap;gap:8px}
+/* "Afterwards" of "Remove HTTPS certificate?": the explanations below the yellow outcomes in the
+   secondary colour (mockup), not in the primary text colour of a yellow check line */
+.prechk.cert-after>li.warn>div>span{color:var(--secondary-text-color)}
 .miss-list{display:flex;flex-direction:column}
 .miss-row{padding:8px 0}
 .miss-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:space-between}
@@ -959,10 +964,10 @@ button.icon.help{padding:2px;color:var(--secondary-text-color)}button.icon.help 
 .dsec+label.check{display:flex;margin-top:12px}
 /* Wide screens: sections "Device" and "Firmware" side by side, the other sections over the full width */
 @media (min-width:701px){
-  dialog:has(.prechk):has(dl.kv){width:min(820px,calc(100vw - 32px))}
-  #dlg-body:has(.prechk):has(dl.kv){display:grid;grid-template-columns:1fr 1fr;column-gap:28px;align-items:start}
-  #dlg-body:has(.prechk):has(dl.kv)>*{grid-column:1/-1}
-  #dlg-body:has(.prechk):has(dl.kv)>.dsec:has(>dl.kv){grid-column:auto}
+  dialog:has(.prechk:not(.cert-after)):has(dl.kv){width:min(820px,calc(100vw - 32px))}
+  #dlg-body:has(.prechk:not(.cert-after)):has(dl.kv){display:grid;grid-template-columns:1fr 1fr;column-gap:28px;align-items:start}
+  #dlg-body:has(.prechk:not(.cert-after)):has(dl.kv)>*{grid-column:1/-1}
+  #dlg-body:has(.prechk:not(.cert-after)):has(dl.kv)>.dsec:has(>dl.kv){grid-column:auto}
 }
 @media (max-width:700px){
   /* "Install n updates?": two-line entries instead of the five columns – name, below it

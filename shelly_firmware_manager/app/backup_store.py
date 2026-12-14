@@ -120,8 +120,10 @@ ID_RE = re.compile(r"^[0-9a-f]{16}$")  # ID of a backup (also checked for IDs fr
 MAC_RE = re.compile(r"^[0-9A-F]{12}$")  # MAC address as a backup names its device
 
 # Why a backup was made (meta "reason"): by hand, before an update or downgrade, by a
-# schedule, or before another backup was restored
-REASONS = ("manual", "update", "downgrade", "schedule", "restore")
+# schedule, before another backup was restored, or "uploaded": a device backup (ZIP file
+# of the device) imported from outside, whose origin cannot be checked (REASON_UPLOADED)
+REASONS = ("manual", "update", "downgrade", "schedule", "restore", "uploaded")
+REASON_UPLOADED = "uploaded"
 
 # scrypt cost of a password key (backup files, store and backup exports); only exactly these values are accepted
 SCRYPT = {"n": 2**15, "r": 8, "p": 1}

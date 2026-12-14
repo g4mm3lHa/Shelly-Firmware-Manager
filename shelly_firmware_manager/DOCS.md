@@ -212,7 +212,8 @@ in the first section that fits, **Removed** and **Ignored** first:
 
 | Section | What it holds |
 |---|---|
-| **Updates Available** | Devices with an offered, provided or running update. A device you just updated stays here as "Updated" (or "Unconfirmed", or "Error" with **Install** for another attempt) until you check it again or the next full check runs |
+| **Updates Available** | Devices with an offered, provided or running update. A device whose installation was not confirmed stays here as "Unconfirmed", or as "Error" with **Install** for another attempt, until you check it again |
+| **Recently Updated** | Devices with a confirmed installation (beta versions too), shown with "Updated" and the comparison after the update until the next check of the device decides; the section has no tick boxes |
 | **Beta Updates** | Devices with a beta version on offer (only while **Offer beta firmware** is on, see [Beta firmware](#beta-firmware)) |
 | **Attention** | Devices whose last check ended in an error, whose installation was not confirmed, that could not be reached, whose certificate needs your review (see [Certificate pinning](#certificate-pinning)), or that have no usable address (see below) |
 | **Not Checked** | Devices that were never checked, and Gen1 devices that are skipped while **Enable Gen1 updates** is off |
@@ -269,8 +270,10 @@ explain the common causes (battery device asleep, another network than Home Assi
 an outdated address in Home Assistant, a router that blocks pings or isolates Wi-Fi
 clients, see [FAQ](#faq)). **Try again** asks Home Assistant for the
 address and tests the port of the device (443 for a Shelly reached over HTTPS) and its
-answer, with the times. It changes nothing and starts no check; the status stays until
-the next check.
+answer, with the times. It changes nothing on the device and reads Home Assistant
+anew. If Home Assistant reports a new address and the same device answers there, the
+app takes it over and starts a check of the device at once (not while other work runs
+on it).
 
 **Details for a bug ticket** (bottom left in the device details) shows a text for a bug
 report or a forum question: app and Home Assistant version, model, firmware, status,
@@ -313,8 +316,8 @@ can hide it; on a phone it is a row in the details.
 **NTP server:** a click on the entry in the column (desktop) opens the dialog to change it.
 
 **Action icons** show and change power-on action, eco mode, password protection,
-access point, Bluetooth, cloud, actions and schedules and the websocket debug log, and
-restart the device. The popup of an icon starts with the current state; "?" means the
+access point, Bluetooth, cloud, actions and schedules, the websocket debug log and HTTPS,
+and restart the device. The popup of an icon starts with the current state; "?" means the
 value is unknown (also the power-on action while the outputs of a device have never been
 read). The tooltip of an icon names when the value was last read; a sleeping battery
 device shows its last known value. Every change is read back from the device; a value the device
@@ -324,7 +327,13 @@ power-on action (lightning) is green while every output restores its last state 
 follows its input (**Restore last state**, **Match input**; Gen1 **Restore last mode**,
 **Switch**), yellow with any other value. The lock is
 green if the device is protected and its password is stored in the app, yellow if the
-password is not stored here.
+password is not stored here. The **HTTPS** icon (certificate) is green while the app
+reaches the Shelly over HTTPS with a trusted certificate, yellow while the certificate
+is not trusted yet or changed or HTTPS is off on the Shelly, yellow **Not used** while HTTPS is on
+at a Shelly that the app reaches over HTTP, white while no certificate
+is set up, and dimmed where HTTPS is not available (Gen1, battery devices, firmware below
+2.0). Its popup, like the row menu entry **HTTPS**, shows the section **HTTPS
+certificate** of the device details with **Set up**, **Replace** and **Remove**.
 
 On a wide screen the icon in the head of the **Action** column chooses which icons the
 column shows and in which order – also entries of the device menu such as **Check for
@@ -433,7 +442,8 @@ meant to go over one connection per check.
 A single check (**Check for updates**, **Offer update now**, after an intermediate
 version) is meant to reuse Home Assistant answers up to 60 seconds old. A rename or
 area move in that minute then shows with the next check. **Check now**, the schedule
-and **Try again** are meant to always ask Home Assistant anew.
+and **Try again** are meant to always ask Home Assistant anew; so is a single check of
+a device that did not answer its last check.
 
 Every check that asks the Shelly update server also makes one reference request with
 fixed values (Plus1 1.0.7, which must be offered 1.3.3 – no data of your devices). If
@@ -489,6 +499,18 @@ downloads, and the free disk space.
    findings are listed, one line per check; a check that concerns more than one device
    shows their number and opens to list them.
 3. **Approve installation.** The Shelly downloads the firmware from the app and restarts.
+
+A Gen2+ Shelly that reports "restart required" (for example after a settings change) is
+restarted by the app before the update command; the log notes it ("Restarted by the app
+before the installation (the Shelly reported that a restart is required)"). If it does not answer
+again within 2 minutes, nothing is installed. A Gen2+ Shelly that refuses the update or
+downgrade command because it has not yet committed its running firmware (device answer
+"Not committed", code -109, for example right after a downgrade) is restarted by the app
+once; it checks that the same device still runs the checked firmware and sends the command
+once more. The log notes it ("Restarted by the app before the installation (the Shelly had
+not committed its firmware)"), on success and on failure. If the Shelly does not answer again
+within 2 minutes, nothing is installed. After a confirmed installation the device
+moves to **Recently Updated** until its next check.
 
 Right before the update command the app checks again that the same device runs the
 checked firmware. A Shelly on weak Wi-Fi may not answer for a moment: the app then tries
@@ -773,7 +795,8 @@ The download icon saves one backup as a file (`.sfmb`). The app generates a pass
 shows it once and seals the file with it – without the password the file cannot be
 imported. The dialog shows whether the file was sent or why not (see
 [Troubleshooting](#troubleshooting)). **Import backup** in the **Backups** dialog of a device takes such a file and
-its password; the file must come from this device. An imported backup is marked
+its password; the file must come from this device. It also takes a device backup (`.zip`,
+see [Device backups (native)](#device-backups-native)). An imported backup is marked
 **Imported** and **Kept**; restoring it is a separate step. All backups together move to
 another instance with **Export backups** (see [Moving the backups](#moving-the-backups)).
 
@@ -827,6 +850,18 @@ backups](#moving-the-backups)).
 **Download** of a device backup saves the device's own file (`device-backup-…zip`), still
 encrypted with the device key – no password of this app. The dialog asks you to tick **I
 understand** and, while keys are stored, shows the key of the backup on request.
+
+**Import backup** in the **Backups** dialog of a device also takes a device backup
+(`.zip`) that a Shelly of the same model made itself, for example in its own web interface
+or with this app on another system. It needs no password: the file stays encrypted with the
+key of the device that made it. The check reads only the list of files and the manifest:
+the backup must be encrypted, and the manifest must name the model and app of the device.
+The backup is stored for this device with the date and firmware of its manifest, listed as
+**Uploaded** and **Kept**. While **Store keys of device backups** is on, you can enter its
+key in the same step; it is stored with the backup and used at the restore. The app cannot
+check where the file comes from or whether the key fits – only the device checks it, at the
+restore (a wrong key is refused and nothing is changed) – so keep the key safe anyway. Its restore always shows **Another device of the same
+model**: set up cloud, Bluetooth pairings and Matter again afterwards.
 
 **Restore** of a device backup first asks where to restore it (**Restore to**): the device
 of the backup is preselected while it is listed; you can also choose another listed device
@@ -1201,7 +1236,7 @@ Gen2+ firmware is downloaded over HTTPS only.
 | Not reachable (device details) | The device did not answer its last check. **Try again** shows whether Home Assistant still knows its address, whether the port is open and whether the device answers; check the device, its network and its address in the Shelly integration |
 | Back up now: "App backup stored (the device cannot do a device backup)" | The device does not list device backups (firmware older than 2.2.0, or a model without them); it got an app backup instead. Update the firmware and try again |
 | The device did not come back within 2 minutes (device backup) | The device restarted for its device backup and did not answer again in time; nothing was stored. Check that it is powered and in the Wi-Fi, then try again |
-| The device backup is not encrypted – it was discarded | The device delivered a backup without encryption, which would hold the Wi-Fi password in clear; the app never keeps one. A backup counts as encrypted when its manifest says so and every other file in it is encrypted. Try again; if it repeats, report the firmware version and the warning in the app log (it names the files of the backup and whether each one was encrypted, never their content) |
+| The device backup is not encrypted – it was discarded | The device delivered a backup without encryption, which would hold the Wi-Fi password in clear; the app never keeps one. **Import backup** says the same for a `.zip` file that is no encrypted device backup (no manifest, not encrypted, damaged); nothing is stored. A backup counts as encrypted when its manifest says so and every other file in it is encrypted. Try again; if it repeats, report the firmware version and the warning in the app log (it names the files of the backup and whether each one was encrypted, never their content) |
 | No device backup without stored keys (schedule) | **Store keys of device backups** was switched off, so schedules of device backups were paused. Switch it on again, or change the schedule to **App backup**, and save the schedule |
 | No device backup without stored keys (schedule run) | **Store keys of device backups** was switched off while the schedule ran: the devices still waiting were not restarted, and a device backup made just then was not stored. Switch it on again and run the schedule again, or change it to **App backup** |
 | The device could not create the backup (…) | The Shelly refused or failed to write its device backup; nothing was stored. Check that the device has enough free space and runs current firmware, then try again |
@@ -1243,7 +1278,7 @@ Gen2+ firmware is downloaded over HTTPS only.
 | Connection to the Shelly lost before the update command – no answer in n attempts within n s. Nothing was installed. | The Shelly did not answer the check right before the update command, usually because of weak Wi-Fi. Improve the reception (access point, antenna position) and try the installation again |
 | Connection to the Shelly lost before the update command – nothing was installed | The Shelly asked for its password, or briefly blocked sign-ins, over the WebSocket. The connection then ended before the app could send the update command again. Nothing reached the device as a command. Try the installation again |
 | The Shelly restarted unexpectedly before the update command (running for n s). Nothing was installed. | The Shelly restarted on its own while the app was waiting for it (power supply, firmware fault, Wi-Fi loss). Check the device and try the installation again |
-| The Shelly must restart before the next update – use Restart & install | The Shelly refused the update command of an installation because it has not yet committed its running firmware (device answer "Not committed", code -109), for example right after a downgrade; a restart commits it. Nothing was installed. Click **Install** again: the Install dialog offers **Restart the device first** (ticked) and **Restart & install**. A downgrade refused this way shows the device's answer instead (**Device reports: Not committed (code -109)**): restart the Shelly (**Restart**) and start the downgrade again |
+| The Shelly must restart before the next update – use Restart & install | The Shelly refused the update command again with "Not committed" (code -109: it has not yet committed its running firmware) although the app had restarted it once, or the installation had already restarted it. Nothing was installed. Click **Install** again: the Install dialog offers **Restart the device first** (ticked) and **Restart & install**. A downgrade refused this way shows the device's answer instead (**Device reports: Not committed (code -109)**): restart the Shelly (**Restart**) and start the downgrade again |
 | The password contains a character the Shelly cannot use: … (access point form) | Use only letters without umlauts or accents, digits and common symbols (printable ASCII) |
 | The device did not answer within 2 minutes after its restart – nothing was installed | **Restart the device first** restarted the Shelly, but it did not come back in time. Check that it is online, then try the installation again |
 | No update is held back for this device | **Offer update now** found no held version any more (e.g. the device was checked meanwhile). Reload the page |
@@ -1278,6 +1313,15 @@ Gen2+ firmware is downloaded over HTTPS only.
 | HTTPS is not switched off on this Shelly (Back to HTTP) | The Shelly is no longer in the state **HTTPS switched off**, e.g. a check found it answering over HTTPS again. Reload the page |
 | The Shelly answers over HTTPS again – check it again (Back to HTTP) | When you confirmed, the Shelly accepted the encrypted connection again. Nothing was changed. Run **Check for updates** in its row menu ⋮ |
 | The Shelly did not answer over HTTP as the same device – nothing was changed (Back to HTTP) | When you confirmed, no Shelly with the same MAC address answered over plain HTTP at its address (or port 443 did not answer at all). Check that the device is on and has not changed its address, then try again |
+| Another certificate action is running – wait until it has ended | Only one certificate action runs at a time in the app. |
+| This Shelly cannot take a certificate from the app (Gen2 or later with firmware 2.0 or later, no battery device) | The buttons of the section **HTTPS certificate** need Gen2 or later with firmware 2.0 or later; update the Shelly first. |
+| The certificate state of the Shelly changed meanwhile – open the dialog again | A check or another browser changed the state (e.g. the certificate was trusted or removed). Open the dialog again. |
+| The Shelly did not accept the certificate and key (…) – nothing was pinned | The Shelly refused the upload (the device text is in the brackets) and was not restarted. If it took the certificate but refused the key, the app removes the certificate again, and at its next restart the Shelly presents its factory certificate or none. Check the password and try again. |
+| The Shelly did not answer over HTTPS after its restart – nothing was pinned; check it again later | The Shelly did not come back within the time limit. Check it again later; a Shelly that answers over HTTPS then asks for the normal certificate review. |
+| The Shelly took the removal but did not restart ({error}) – the certificate changes at its next restart | The Shelly accepted **Remove certificate**, but the restart failed (the device text is in the brackets). The pin stays. Restart the Shelly, or wait for its next restart, then check it again: the check shows the certificate it presents then. |
+| The Shelly presents a different certificate than the one just created – nothing was pinned | After the restart another certificate than the created one answered; the app pins nothing. Check the Shelly and try again. |
+| The Shelly did not accept the removal of the certificate (…) | The Shelly refused to remove it; nothing changed. |
+| The Shelly did not answer after its restart – check it again later | After the removal the Shelly answered neither over HTTPS nor over HTTP in time. Check it again later. |
 | The Shelly is reached over HTTP – it has no certificate to review | The app reaches this Shelly over plain HTTP now, e.g. after its address changed in Home Assistant. There is no certificate to trust; reload the page |
 | Unknown device (Trust n certificates, Device passwords) | The Shelly left the list while the dialog was open, e.g. it was removed from the list or merged with another entry of the same Shelly. Reload the page and open the dialog again |
 | The Shelly answered with a redirect (HTTP …) – redirects are not followed | Something at the device address sends the request elsewhere, e.g. another web server or a proxy. The app never follows a redirect: check the address of the device in the Shelly integration |
@@ -1310,6 +1354,7 @@ Gen2+ firmware is downloaded over HTTPS only.
 | Schedule run: … not reachable / refused (notification) | Some devices did not answer or refused the change. The log entry of the run names them; check those devices |
 | Backup before the installation failed – nothing was installed: … | The device could not be backed up (not reachable, password missing). Solve the reason named after the colon and install again, or switch **Back up before every installation** off in the Settings tab |
 | No Backup: Protected, and its password is not stored in this app | Store the device password in the row menu → **Device password**; then **Back up now** |
+| Other model / Model not known (Import backup) | The manifest of the device backup names another model or app than the device, or one of them is not known (e.g. the device was not checked yet). A device backup can only be imported for a device of the same model: open **Import backup** in the dialog of such a device, or check the device first |
 | Another device (Restore backup? / Import backup) | The backup was made on another device (MAC address or model differ). A backup can only be restored or imported for the device it was made on |
 | Device not reachable (Restore backup?) | The comparison needs the device. Check that it is on and reachable, then open **Restore** again |
 | … not applied (result of a restore) | The device refused a value or does not know the setting (other firmware). The result names each one; set it in the Shelly's own web interface if needed. The state before is stored as backup **Before restore** |
@@ -1424,7 +1469,8 @@ Before anything is sent to the device, you confirm its certificate once. From th
 the app accepts only that certificate for this device (see
 [Certificate pinning](#certificate-pinning)). Such a Shelly is never asked over plain
 HTTP again, also not at a new address, unless HTTPS was switched off on it and you chose
-**Back to HTTP** (see [Shellys reached over HTTPS](#shellys-reached-over-https)).
+**Back to HTTP** (see [Shellys reached over HTTPS](#shellys-reached-over-https)), or you
+removed the app's certificate with **Remove certificate** and the Shelly answers over HTTP.
 
 **Why an IP address instead of a host name?** Many Shellys cannot resolve host names of
 your network. The download then fails with a connection error (see
@@ -1457,6 +1503,8 @@ in the firmware store and **Allow downgrades** is switched on (see
   documentation are English only.
 - The connection test of the download server needs a Shelly of Gen 2 or newer; Gen1
   devices cannot fetch a test address.
+- An imported device backup (`.zip`): where it was made and whether its key fits cannot be
+  checked before the restore; it is assigned to the device it was imported for.
 - Exports and backup downloads: the dialog follows a download until the app has sent the
   file; whether the browser saved it is not shown – check the downloads of the browser.
 - Scheduled installations: at most 7 days ahead, once, and not for devices removed from
@@ -1511,6 +1559,8 @@ in the firmware store and **Allow downgrades** is switched on (see
   that only accept HTTPS (see [Certificate pinning](#certificate-pinning)).
 - HTTPS is used on port 443 only, like the Home Assistant Shelly integration does. An
   HTTPS address with another port in the Shelly integration counts as no usable address.
+- The app sets up, replaces and removes the certificate of Gen2 or later with firmware 2.0 or
+  later only, not of battery devices; the key travels once unencrypted at setup.
 - A Shelly reached over HTTPS still downloads its firmware from the app's download
   server, which serves plain HTTP only, like every other Shelly. This was tested on a
   real device with Enhanced Security switched on.
@@ -1592,10 +1642,58 @@ accepts only that exact certificate for that device (pinned by its SHA-256 finge
   certificate again, the state ends by itself; if it redirects to HTTPS again later, it
   is treated like a new HTTPS device.
 
-The device details show the row **Certificate** (trusted since a date, not trusted yet,
-changed or HTTPS switched off) for every Shelly reached over HTTPS. Each trusted certificate is recorded
+The device details show the section **HTTPS certificate** with **Status** (none for a
+Shelly reached over HTTP; for HTTPS trusted since a date, not trusted yet, changed or HTTPS
+switched off), **Origin** and the pinned **SHA-256** fingerprint. **Origin** says
+**Created by this app**, **Factory certificate (Shelly)** or names the issuer; it is
+missing for a certificate you trusted with an older version. Each trusted certificate is recorded
 in the activity log with a shortened fingerprint. Certificate checks cannot be switched
 off.
+
+#### Set up, replace or remove a certificate
+
+A Shelly with a factory certificate, none or one of its own can get a certificate made
+by this app. It works for Gen2 or later with firmware 2.0 or later, not for battery
+devices. The buttons below the section **HTTPS certificate** are:
+
+- **Set up HTTPS certificate** (Shelly reached over HTTP): at each check the app tries a
+  TLS handshake on port 443 (3 s at most, nothing is sent); if it succeeds, the action shows
+  **Not used** and Set up replaces the present certificate. The app creates a self-signed
+  certificate (EC P-256, valid for 10 years, issued for the IP address of the Shelly),
+  sends it with its key to the Shelly (`Shelly.PutHTTPServerCert` and
+  `Shelly.PutHTTPServerKey`), restarts it and reads the certificate over HTTPS. Only if it is
+  exactly the one just created, the app pins it – without the trust dialog, as your
+  tick in the set-up dialog is the confirmation. Otherwise nothing is pinned.
+- **Replace certificate** and **Remove certificate** (Shelly with a trusted certificate):
+  replace sends a new certificate over the pinned HTTPS connection. Remove deletes
+  certificate and key from the Shelly and restarts it. A Shelly with a factory
+  certificate falls back to it and the app asks you to trust it (**Review certificate**);
+  any other Shelly switches HTTPS off and the app reaches it over HTTP again at once; the
+  result says so, and no **Back to HTTP** step follows. The password hint in the dialog
+  appears only for a Shelly with a password.
+
+Please note:
+
+- At setup the private key travels **once unencrypted** over HTTP, because the Shelly
+  speaks nothing else until then. Anyone who can read along in your network at that moment
+  can copy it. Set up a certificate only in a network you trust. Replace sends the key over
+  the pinned, encrypted connection.
+- The key exists only in the memory of the app while the action runs. It is never
+  stored, logged, exported or shown.
+- Replacing a factory certificate makes browsers, apps and other Shellys that trust it
+  stop doing so. **Remove certificate** brings it back.
+- The Shelly restarts and is not reachable for about a minute. You can close the progress
+  dialog; a message reports the end. Nothing is checked, installed or backed up on that
+  Shelly meanwhile, and only one certificate action runs at a time.
+- After set up or replace, HTTP stays on in the Shelly and Home Assistant keeps using
+  it; only this app uses HTTPS. To encrypt Home Assistant too, **Reconfigure** the Shelly
+  integration with port 443 and **Verify SSL certificate** off: the connection is
+  encrypted, Home Assistant does not check the certificate. With Enhanced Security on,
+  port 80 redirects to HTTPS: check the device again in the app.
+- The way back: **Remove certificate** – a Shelly with a factory certificate asks you to
+  review it, any other Shelly is on HTTP again at once. Or the web UI of the Shelly
+  (**Settings**, TLS configuration): the app then asks you to review the certificate, or
+  shows **HTTPS switched off** and you decide in **Back to HTTP?**.
 
 ## Privacy and network connections
 
@@ -1707,9 +1805,11 @@ the app. The app does not connect there and nothing about your system is sent.
   installations, backups and settings of the device until you decide; certificate checks
   cannot be switched off. A pinned Shelly is never asked over plain HTTP with its
   password – not at a new address, and after HTTPS was switched off only once you chose
-  **Back to HTTP**.
+  **Back to HTTP** or removed the app's certificate with **Remove certificate**.
   Certificates are read only from devices at private addresses, like every device
-  request, and their fingerprints are kept in the state file.
+  request, and their fingerprints are kept in the state file. A certificate the app
+  makes goes to the Shelly only after your confirmation; its private key stays in memory
+  for that action, is never stored or logged and is sent over plain HTTP once at setup.
 - A known device is compared with the Shelly that answers at its address before any
   password is sent: another MAC address (of Home Assistant's device registry, else the
   one stored) or another generation ends the check, the reload, the password dialog,
@@ -1823,10 +1923,13 @@ the following open-source components:
 | [aiohappyeyeballs](https://github.com/aio-libs/aiohappyeyeballs) | PSF-2.0 |
 | [aiosignal](https://github.com/aio-libs/aiosignal) | Apache-2.0 |
 | [attrs](https://github.com/python-attrs/attrs) | MIT |
+| [cffi](https://github.com/python-cffi/cffi) | MIT-0 |
+| [cryptography](https://github.com/pyca/cryptography) (with a statically linked OpenSSL, Apache-2.0) | Apache-2.0 OR BSD-3-Clause |
 | [frozenlist](https://github.com/aio-libs/frozenlist) | Apache-2.0 |
 | [idna](https://github.com/kjd/idna) | BSD-3-Clause |
 | [multidict](https://github.com/aio-libs/multidict) | Apache-2.0 |
 | [propcache](https://github.com/aio-libs/propcache) | Apache-2.0 |
+| [pycparser](https://github.com/eliben/pycparser) | BSD-3-Clause |
 | [typing-extensions](https://github.com/python/typing_extensions) | PSF-2.0 |
 | [yarl](https://github.com/aio-libs/yarl) | Apache-2.0 |
 | [Material Design Icons](https://pictogrammers.com/library/mdi/) (inlined icons) | Apache-2.0 |

@@ -270,6 +270,19 @@ def _sent_texts() -> list[str]:
         manager_checks.CERT_SKIP_TRUSTED,
         manager_checks.CERT_SKIP_UNKNOWN,
         manager_checks.CERT_SKIP_HTTPS_OFF,
+        # HTTPS certificate made by this app (set up, replace, remove): refusals and ends of the job
+        manager_checks.CERT_JOB_RUNNING,
+        manager_checks.CERT_NOT_SUPPORTED,
+        manager_checks.CERT_STATE_MOVED,
+        manager_installs.CERT_REJECTED.format(error="X"),
+        manager_installs.CERT_REJECTED.format(error=manager_installs.CERT_NO_RESTART),
+        manager_installs.CERT_TIMEOUT,
+        manager_installs.CERT_MISMATCH,
+        manager_installs.CERT_REMOVE_REJECTED.format(error="X"),
+        manager_installs.CERT_REMOVE_TIMEOUT,
+        manager_installs.CERT_REMOVE_NO_RESTART.format(error="X"),
+        # A protected Shelly without a stored password
+        shelly.PASSWORD_NEEDED,
         # A pinned Shelly that no longer answers over HTTPS, and the refusals of "Back to HTTP"
         shelly.HTTPS_GONE,
         manager_checks.HTTP_NOT_OFF,

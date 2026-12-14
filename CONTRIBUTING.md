@@ -56,7 +56,7 @@ check, version match, backend tests, optionally the UI checks against the demo s
 ```
 tools/dev/check.sh          # lint + build check + backend tests (seconds)
 tools/dev/check.sh build    # rebuild app/static from ui-src first
-tools/dev/check.sh ui       # ... + UI quick matrix and feature checks (about a minute)
+tools/dev/check.sh ui       # ... + UI quick matrix and feature checks (about two minutes)
 tools/dev/check.sh full     # ... + full UI matrix, all feature viewports and the layout gate
 ```
 

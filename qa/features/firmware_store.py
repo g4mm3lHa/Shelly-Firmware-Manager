@@ -7,20 +7,24 @@ from features.base import FEATURES, FULL, IDLE, MISSING, OVERFLOW_JS, check, men
 from features.devices import (
     _action_popups,
     _battery,
+    _cert_actions,
     _certificates,
     _device_health,
     _device_list,
     _download_line,
+    _https_action,
     _install_steps,
     _keep_listed,
     _layout,
     _name_tips,
     _next_steps,
+    _recently_updated,
     _sections,
     _security_strip,
     _short_versions,
     _test_now_device,
     _touch_fade,
+    _try_again,
 )
 from features.firmware_tab import _downgrade, _firmware_delete_and_upload, _firmware_tab, _sorting_and_downgrade
 from features.logs import _logs
@@ -58,16 +62,20 @@ def firmware_store(browser, out):
 
         c = SimpleNamespace(case=case, f=f, page=page, out=out, width=width, index=index, last=last, errors=errors)
         _device_list(c)
+        _recently_updated(c)
         _security_strip(c)
         _layout(c)
         _keep_listed(c)
         _action_popups(c)
+        _https_action(c)
         _name_tips(c)
         _short_versions(c)
         _battery(c)
         _device_health(c)
         _sections(c)
         _certificates(c)
+        _try_again(c)
+        _cert_actions(c)
         _install_steps(c)
         _download_line(c)
         _test_now_device(c)
