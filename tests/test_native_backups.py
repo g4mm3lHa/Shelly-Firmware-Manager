@@ -1153,6 +1153,54 @@ async def test_http_device_backups_and_keys(net, shellys):
         await c.close()
 
 
+async def test_http_import_of_a_device_zip_with_its_key(net, shellys):
+    """Backups API, import of a device ZIP while keys are stored: the raw file to
+    /api/devices/{id}/backups/import (CSRF token, binary body), the check without a password,
+    then /api/backups/import/confirm hands the key over – an invalid one is a 400 with the
+    text of the check and leaves the file staged, a valid one (blanks around it) is stored
+    with the backup (key true, never in the answer); an empty one stores none."""
+    mgr = await native_manager(net, shellys, backup_keys_store=True)
+    dev = mgr.devices[A]
+    fields = {**fake_shelly.NATIVE_MANIFEST, "model": dev["model"], "app_name": dev["type"], "encrypt": True}
+    c = await web_client(mgr)
+    hdr = {"X-CSRF-Token": c.csrf}
+    binary = {**hdr, "Content-Type": "application/octet-stream"}
+
+    async def staged(created):
+        """Upload and check one device ZIP over HTTP; returns its token."""
+        archive = native_zip(manifest={**fields, "created_at": created}, files=(f"data/{created}.bin",))
+        r = await c.post(f"/api/devices/{A}/backups/import", data=archive, headers=binary)
+        answer = await r.json()
+        assert r.status == 200 and answer["native"] is True and answer["size"] == len(archive)
+        r = await c.post("/api/backups/import/check", json={"token": answer["token"], "password": ""}, headers=hdr)
+        checked = await r.json()
+        assert r.status == 200 and checked["native"] is True and checked["backup"]["reason"] == "uploaded"
+        return answer["token"]
+
+    try:
+        archive = native_zip(manifest={**fields, "created_at": 1_790_000_000})
+        no_csrf = {"Content-Type": "application/octet-stream"}
+        assert (await c.post(f"/api/devices/{A}/backups/import", data=archive, headers=no_csrf)).status == 403
+        token = await staged(1_790_000_000)
+        body = {"token": token, "key": f"  {NATIVE_KEY} "}
+        assert (await c.post("/api/backups/import/confirm", json=body)).status == 403
+        for bad in ("bad\nkey", 7):
+            r = await c.post("/api/backups/import/confirm", json={**body, "key": bad}, headers=hdr)
+            assert r.status == 400 and "Enter the key" in await r.text(), bad
+        assert mgr.backups.of("AABBCC00000A") == []  # still staged: the valid key below imports it
+        r = await c.post("/api/backups/import/confirm", json=body, headers=hdr)
+        text = await r.text()
+        entry = json.loads(text)["backup"]
+        assert r.status == 200 and entry["key"] is True and NATIVE_KEY not in text
+        assert mgr.backup_keys.get(entry["id"]) == NATIVE_KEY and entry["reason"] == "uploaded"
+        token = await staged(1_790_000_100)
+        r = await c.post("/api/backups/import/confirm", json={"token": token, "key": "  "}, headers=hdr)
+        entry = (await r.json())["backup"]
+        assert r.status == 200 and entry["key"] is False and mgr.backup_keys.get(entry["id"]) is None
+    finally:
+        await c.close()
+
+
 # ---------------------------------------------------------------- Devices over HTTPS
 
 

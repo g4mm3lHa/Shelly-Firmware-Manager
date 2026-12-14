@@ -2,57 +2,53 @@
 
 ## 3.15.5
 
-Release candidate. The app can set up, replace and remove an HTTPS certificate on a
+Released 2026-12-15. The app can set up, replace and remove an HTTPS certificate on a
 Shelly (Gen2 or later, firmware 2.0 or later) and pins it without a trust dialog.
-
-Changes in rc4
-
-Changed
-- HTTPS action turns yellow "Not used" when HTTPS is on at a Shelly that the app
-  reaches over HTTP; Set up then notes that it replaces the Shelly's present certificate.
-- Each check of such a Shelly (Gen2 or later, firmware 2.0 or later, not battery) tries
-  a TLS handshake on port 443 for up to 3 s; nothing is sent over it.
-
-Changes in rc3
-
-Changed
-- Update or downgrade of a Gen2+ Shelly refused with "Not committed" (code -109): the
-  app restarts it once and sends the command again (own log line).
-
-Changes in rc2
+**Import backup** also takes a device backup (ZIP file) of a Shelly of the same model.
 
 Added
+- Backups dialog of a device: **Import backup** takes a device backup (`.zip`) without
+  a password; it must be encrypted and its manifest must name the device's model.
+- An imported device backup is stored for the device of the dialog, listed as "Uploaded"
+  and "Kept", with firmware and date of its manifest.
+- While **Store keys of device backups** is on, an optional key field stores its key
+  with it; only the device checks the key, at the restore.
+- Restore of an imported device backup: always "Another device of the same model"
+  (yellow), as its origin cannot be checked.
 - Devices tab: new card "Recently Updated" below "Updates Available" for devices with a
   confirmed installation; they stay there until their next check decides.
 - New HTTPS action (icon certificate) and row menu entry: a popup shows the HTTPS
   details and the buttons set up, replace, remove. Green: in use; yellow: certificate
-  not trusted; white: not set up; dimmed: not available.
-
-Changed
-- Try again with a new address from Home Assistant starts the check of the device and
-  takes over the address. A single check of an unreachable device reads Home Assistant anew.
-- Update of a Gen2+ Shelly with "restart required" pending: the app restarts it before
-  the update command (own log line); if it is not back within 2 minutes, nothing is installed.
-- Remove without a factory certificate: the app goes straight back to HTTP (no "Back to
-  HTTP" step); the password sentence appears only for a device with a password. The
-  note "until you trust it, nothing is checked …" stands with the factory certificate only.
-- HTTPS not available for a Shelly whose firmware version is not known yet: the reason
-  says to check it first.
-- After Set up or Replace: hint that HTTP stays on, Home Assistant keeps using it, and
-  the tip to reconfigure the Shelly integration with port 443 and "Verify SSL certificate" off.
-
-Changes in rc1
-
-Added
+  not trusted; yellow "Not used": HTTPS is on at a Shelly reached over HTTP and Set up
+  is offered; white: not set up; dimmed: not available.
 - Device details: new section "HTTPS certificate" (status, origin, SHA-256) replaces
   the row "Certificate"; buttons set up, replace or remove a certificate of the app.
 - Set up on a Shelly reached over HTTP: the app creates a self-signed EC P-256
   certificate for its IP address, sends it with its key (`Shelly.PutHTTPServerCert`,
   `Shelly.PutHTTPServerKey`) and restarts the Shelly.
 - Replace and remove on a Shelly with a trusted certificate; after removal a factory
-  certificate is reviewed again, otherwise "Back to HTTP" follows.
-- Gen2 or later with firmware 2.0 or later, not battery devices; progress dialog with
-  four steps, result with the fingerprint, new activity log entries.
+  certificate is reviewed again.
+- HTTPS works on Gen2 or later with firmware 2.0 or later, not battery devices; progress
+  dialog with four steps, result with the fingerprint, new activity log entries.
+
+Changed
+- Set up notes that it replaces the Shelly's present certificate if HTTPS is already on.
+- Each check of such a Shelly (Gen2 or later, firmware 2.0 or later, not battery) tries
+  a TLS handshake on port 443 for up to 3 s; nothing is sent over it.
+- Update or downgrade of a Gen2+ Shelly refused with "Not committed" (code -109): the
+  app restarts it once and sends the command again (own log line).
+- Try again with a new address from Home Assistant takes it over and starts the check;
+  a single check of an unreachable device reads Home Assistant anew.
+- Gen2+ Shelly with "restart required" pending: the app restarts it before the update
+  (own log line); if it is not back within 2 minutes, nothing is installed.
+- Remove without a factory certificate: the app goes straight back to HTTP (no "Back to
+  HTTP" step); the password sentence appears only for a device with a password.
+- Remove: the note "until you trust it, nothing is checked …" appears only when a
+  factory certificate follows.
+- HTTPS not available for a Shelly whose firmware version is not known yet: the reason
+  says to check it first.
+- After Set up or Replace: HTTP stays on and Home Assistant keeps using it; tip to set
+  up the Shelly integration again with port 443 and "Verify SSL certificate" off.
 
 Security
 - The private key exists only in memory while the action runs and is never stored or
@@ -60,21 +56,6 @@ Security
 - A certificate is pinned without the trust dialog only when the Shelly presents exactly
   the one just created; otherwise nothing is pinned.
 - New package `cryptography` (with `cffi`, `pycparser`) makes the key and certificate.
-
-## 3.15.4
-
-Released 2026-12-13. **Import backup** also takes a device backup (ZIP file) that a Shelly
-of the same model made itself, optionally with its key.
-
-Added
-- Backups dialog of a device: **Import backup** takes a device backup (`.zip`) without a
-  password; it must be encrypted and its manifest must name the model of the device.
-- An imported device backup is stored for the device of the dialog, listed as "Uploaded"
-  and "Kept", with firmware and date of its manifest.
-- While **Store keys of device backups** is on, an optional key field stores its key with
-  it; only the device checks the key, at the restore.
-- Restore of an imported device backup: always "Another device of the same model"
-  (yellow), as its origin cannot be checked.
 
 ## 3.15.3
 

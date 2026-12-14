@@ -1503,6 +1503,35 @@ def _https_action(c):
         check(f"{case}: no overflow (Set up with HTTPS not used)", f.evaluate(OVERFLOW_JS) <= 0)
         page.screenshot(path=out / f"{case}-https-unused-setup.png")
     f.locator("#dlg-btns button", has_text="Cancel").click()
+    # HTTPS on on the Shelly but no set-up offer (state faked: Terrace ignored): greyed out "Not available"
+    # with its reason, not "Not used"
+
+    def ignored(route):
+        headers = {k: v for k, v in route.request.headers.items() if k.lower() != "if-none-match"}
+        s = route.fetch(headers=headers).json()
+        for dev in s["devices"]:
+            if dev["name"] == "Terrace":
+                dev.update(ignored=True, cert_offer=None)
+        try:
+            route.fulfill(json=s)
+        except PlaywrightError:   # unrouted (or the poll dropped) while it was fetched
+            pass
+
+    page.route("**/api/state", ignored)
+    refresh_state(page, f)
+    icon = action("Terrace")
+    icon.scroll_into_view_if_needed()
+    klass, label = icon.get_attribute("class") or "", icon.get_attribute("aria-label") or ""
+    check(f"{case}: HTTPS icon of an ignored Shelly with HTTPS on – greyed out, not “Not used”", "c-plain" in klass and "c-warn" not in klass
+          and icon.get_attribute("aria-disabled") == "true" and label == "HTTPS: not available – the device is ignored", f"{klass} {label}")
+    title, strip, body, btns = _popup(f, icon)
+    sec = f.evaluate(HTTPS_POPUP_JS)
+    check(f"{case}: HTTPS popup of an ignored Shelly with HTTPS on – “Not available” with its reason", strip and strip["pill"] == "Not available"
+          and "t-off" in strip["tone"] and "HTTPS: not available – the device is ignored" in body and sec["buttons"] == [],
+          f"{strip} {sec} {body[:200]}")
+    f.locator("#dlg-btns button", has_text="Close").click()
+    page.unroute("**/api/state")
+    refresh_state(page, f)
     _popup(f, action("Office desk"))
     f.locator("#dlg .cert-btns button", has_text="Remove certificate").click()
     check(f"{case}: HTTPS popup – Remove opens “Remove HTTPS certificate?”", wait_until(lambda: dialog(f)["title"] == "Remove HTTPS certificate?"))

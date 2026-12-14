@@ -270,9 +270,10 @@ explain the common causes (battery device asleep, another network than Home Assi
 an outdated address in Home Assistant, a router that blocks pings or isolates Wi-Fi
 clients, see [FAQ](#faq)). **Try again** asks Home Assistant for the
 address and tests the port of the device (443 for a Shelly reached over HTTPS) and its
-answer, with the times. It changes nothing and reads Home Assistant anew. If Home
-Assistant reports a new address and the same device answers there, the app takes it
-over and starts a check of the device at once (not while other work runs on it).
+answer, with the times. It changes nothing on the device and reads Home Assistant
+anew. If Home Assistant reports a new address and the same device answers there, the
+app takes it over and starts a check of the device at once (not while other work runs
+on it).
 
 **Details for a bug ticket** (bottom left in the device details) shows a text for a bug
 report or a forum question: app and Home Assistant version, model, firmware, status,
@@ -1315,8 +1316,9 @@ Gen2+ firmware is downloaded over HTTPS only.
 | Another certificate action is running – wait until it has ended | Only one certificate action runs at a time in the app. |
 | This Shelly cannot take a certificate from the app (Gen2 or later with firmware 2.0 or later, no battery device) | The buttons of the section **HTTPS certificate** need Gen2 or later with firmware 2.0 or later; update the Shelly first. |
 | The certificate state of the Shelly changed meanwhile – open the dialog again | A check or another browser changed the state (e.g. the certificate was trusted or removed). Open the dialog again. |
-| The Shelly did not accept the certificate and key (…) – nothing was pinned | The Shelly refused the upload (the device text is in the brackets), was not restarted and keeps its old setup. Check the password and try again. |
+| The Shelly did not accept the certificate and key (…) – nothing was pinned | The Shelly refused the upload (the device text is in the brackets) and was not restarted. If it took the certificate but refused the key, the app removes the certificate again, and at its next restart the Shelly presents its factory certificate or none. Check the password and try again. |
 | The Shelly did not answer over HTTPS after its restart – nothing was pinned; check it again later | The Shelly did not come back within the time limit. Check it again later; a Shelly that answers over HTTPS then asks for the normal certificate review. |
+| The Shelly took the removal but did not restart ({error}) – the certificate changes at its next restart | The Shelly accepted **Remove certificate**, but the restart failed (the device text is in the brackets). The pin stays. Restart the Shelly, or wait for its next restart, then check it again: the check shows the certificate it presents then. |
 | The Shelly presents a different certificate than the one just created – nothing was pinned | After the restart another certificate than the created one answered; the app pins nothing. Check the Shelly and try again. |
 | The Shelly did not accept the removal of the certificate (…) | The Shelly refused to remove it; nothing changed. |
 | The Shelly did not answer after its restart – check it again later | After the removal the Shelly answered neither over HTTPS nor over HTTP in time. Check it again later. |
@@ -1650,9 +1652,9 @@ off.
 
 #### Set up, replace or remove a certificate
 
-A Shelly with a factory certificate or none can get a certificate made by this app. It
-works for Gen2 or later with firmware 2.0 or later, not for battery devices. The buttons
-below the section **HTTPS certificate** are:
+A Shelly with a factory certificate, none or one of its own can get a certificate made
+by this app. It works for Gen2 or later with firmware 2.0 or later, not for battery
+devices. The buttons below the section **HTTPS certificate** are:
 
 - **Set up HTTPS certificate** (Shelly reached over HTTP): at each check the app tries a
   TLS handshake on port 443 (3 s at most, nothing is sent); if it succeeds, the action shows
@@ -1678,8 +1680,8 @@ Please note:
   the pinned, encrypted connection.
 - The key exists only in the memory of the app while the action runs. It is never
   stored, logged, exported or shown.
-- Replacing or removing a factory certificate makes browsers, apps and other Shellys that
-  trust it stop doing so. **Remove certificate** brings it back.
+- Replacing a factory certificate makes browsers, apps and other Shellys that trust it
+  stop doing so. **Remove certificate** brings it back.
 - The Shelly restarts and is not reachable for about a minute. You can close the progress
   dialog; a message reports the end. Nothing is checked, installed or backed up on that
   Shelly meanwhile, and only one certificate action runs at a time.

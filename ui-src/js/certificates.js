@@ -235,16 +235,17 @@ export function certificateSection(d) {
 // What HTTPS means for the device, derived from cert, https_unused and cert_offer: on = reached over HTTPS with a
 // trusted certificate (the app uses it); review = reached over HTTPS, but the certificate is not
 // trusted yet, changed or HTTPS is switched off (the app sends nothing until it is decided);
-// unused = reached over HTTP although HTTPS is on on the Shelly (https_unused); setup = reached over
-// HTTP and the app can set up a certificate (the rule of the button "Set up HTTPS certificate");
-// none = not available (Gen1, firmware below 2.0, battery device, …).
+// unused = reached over HTTP although HTTPS is on on the Shelly (https_unused) and the app can set up a
+// certificate; setup = reached over HTTP and the app can set up a certificate (the rule of the button
+// "Set up HTTPS certificate"); none = not available, also with https_unused (Gen1, firmware below 2.0,
+// battery device, removed, ignored, …).
 const HTTPS_LOOKS = {on: ["c-good", "good"], review: ["c-warn", "warn"], unused: ["c-warn", "warn"], setup: ["c-plain", "neutral"],
   none: ["c-plain", "off"]};
 /** HTTPS state of a device for its action icon and popup: on | review | unused | setup | none. */
 function httpsState(d) {
   if (d.cert) return d.cert.state === "trusted" ? "on" : "review";
-  if (!d.cert && d.https_unused) return "unused";
-  return d.cert_offer === "setup" ? "setup" : "none";
+  if (d.cert_offer !== "setup") return "none";
+  return d.https_unused ? "unused" : "setup";
 }
 /** Why a device reached over HTTP cannot get a certificate from the app (cert_offer null). */
 function unavailableReason(d) {

@@ -1511,13 +1511,13 @@ export default {
   "The Shelly applied the update but did not restart within {seconds} s": "Der Shelly hat das Update eingespielt, aber innerhalb von {seconds} s nicht neu gestartet",
   "The Shelly cannot reach the download server. An installation would fail like this.": "Der Shelly erreicht den Download-Server nicht. Eine Installation würde so fehlschlagen.",
   "The Shelly did not accept the certificate and key ({error}) – nothing was pinned":
-    "Der Shelly hat Zertifikat und Schlüssel nicht angenommen ({error}) – nichts wurde festgelegt",
+    "Der Shelly hat Zertifikat und Schlüssel nicht angenommen ({error}) – es wurde kein Zertifikat gebunden",
   "The Shelly did not accept the removal of the certificate ({error})": "Der Shelly hat das Entfernen des Zertifikats nicht angenommen ({error})",
   "The Shelly did not answer after its restart – check it again later": "Der Shelly hat nach seinem Neustart nicht geantwortet – prüfe ihn später noch einmal",
   "The Shelly did not answer over HTTP as the same device – nothing was changed":
     "Der Shelly hat über HTTP nicht als dasselbe Gerät geantwortet – nichts wurde geändert",
   "The Shelly did not answer over HTTPS after its restart – nothing was pinned; check it again later":
-    "Der Shelly hat nach seinem Neustart nicht über HTTPS geantwortet – nichts wurde festgelegt; prüfe ihn später noch einmal",
+    "Der Shelly hat nach seinem Neustart nicht über HTTPS geantwortet – es wurde kein Zertifikat gebunden; prüfe ihn später noch einmal",
   "The Shelly downloaded the firmware but still reports {version} – check the device log or the Shelly's web interface and try again with enabled websocket debugging": "Der Shelly hat die Firmware geladen, meldet aber weiter {version} – sieh im Geräte-Log oder in der Weboberfläche des Shelly nach und versuche es mit eingeschaltetem Websocket-Debugging erneut",
   "the Shelly downloads and writes the firmware": "der Shelly lädt und schreibt die Firmware",
   "the Shelly installs the update a second time (two-step update)": "der Shelly installiert das Update ein zweites Mal (Update in zwei Schritten)",
@@ -1538,7 +1538,7 @@ export default {
   "The Shelly only accepts HTTPS and its certificate is not trusted yet – review it in the device's status":
     "Der Shelly akzeptiert nur HTTPS und sein Zertifikat ist noch nicht vertrauenswürdig – prüfe es im Status des Geräts",
   "The Shelly presents a different certificate than the one just created – nothing was pinned":
-    "Der Shelly zeigt ein anderes Zertifikat vor als das gerade erzeugte – nichts wurde festgelegt",
+    "Der Shelly zeigt ein anderes Zertifikat vor als das gerade erzeugte – es wurde kein Zertifikat gebunden",
   "The Shelly presents a different certificate than the one you trusted – nothing is checked, installed or backed up until you decide":
     "Der Shelly zeigt ein anderes Zertifikat als das, dem du vertraut hast – bis du entscheidest, wird nichts geprüft, installiert oder gesichert",
   "The Shelly presents its factory certificate now.": "Der Shelly zeigt jetzt sein Werkszertifikat vor.",
