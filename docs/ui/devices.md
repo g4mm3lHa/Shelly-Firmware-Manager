@@ -650,9 +650,9 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   `https_unused` and `cert_offer`: green = reached over HTTPS with a trusted certificate (the app uses it);
   yellow = reached over HTTPS, certificate not trusted yet, changed or HTTPS switched off;
   yellow = "unused": no `cert`, but `https_unused` (HTTPS is on on the Shelly, the app reaches
-  it over HTTP; checked before the set-up rule; approved 2026-12-13);
+  it over HTTP) and "Set up HTTPS certificate" offered (`cert_offer` setup; approved 2026-12-13);
   neutral (dark/white like the row menu icons) = HTTP, "Set up HTTPS certificate" offered
-  (`cert_offer` setup); greyed out = not available (HTTP without that offer; reason in the
+  (`cert_offer` setup); greyed out = not available (HTTP without that offer, also with `https_unused`; reason in the
   tooltip and popup: Gen1, battery device, removed, ignored, no usable address, another Shelly
   at the address, firmware version not known yet ("the firmware version is not known yet –
   check the Shelly first"), else "needs a Shelly of Gen2 or later with firmware 2.0 or later").

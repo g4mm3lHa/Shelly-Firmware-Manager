@@ -2,7 +2,10 @@
 later, firmware 2.0.0 or later, no battery device) port 443 at its IP gets one TLS handshake
 (nothing sent, at most HTTPS_ON_WAIT_S); a completed one sets the marker https_on, a refusal
 or a failed handshake drops it, a timeout keeps it. The marker lives in state.json only; the
-UI gets the flag https_unused."""
+UI gets the flag https_unused. "Back to HTTP", the removal of the app's certificate that
+ends over plain HTTP and a set-up or replace that pins the new certificate drop the marker.
+
+The certificate jobs use the FakeNet Shellys of conftest.shelly_certs."""
 
 import asyncio
 import json
@@ -13,11 +16,14 @@ import device_tls
 import manager
 import manager_checks
 import manager_core
+import manager_installs
 import pytest
 from conftest import OPTIONS, A, B
+from test_device_cert import capable, run, trusted_hall
 
 CERT_ONE, CERT_TWO = bytes(range(32)), bytes(range(1, 33))
 KITCHEN_IP = "192.168.1.10"
+MARKER = {"at": 1, "sha256": CERT_ONE.hex()}  # a valid https_on marker, set by hand before the action under test
 
 
 class Port443:
@@ -173,3 +179,44 @@ def test_damaged_marker_is_dropped_at_the_start(net, caplog):
         m = manager.Manager(dict(OPTIONS), session=None, token="t")
     assert m.devices[A]["https_on"] == good and "https_on" not in m.devices[B]
     assert sum("damaged certificate data (https_on)" in r.getMessage() for r in caplog.records) == 1
+
+
+@pytest.mark.parametrize("kind", [manager_installs.CERT_SETUP, manager_installs.CERT_REPLACE])
+async def test_certificate_setup_or_replace_drops_the_marker(mgr, net, shelly_certs, kind):
+    """Certificate set-up (Kitchen over http) or replace (Hall over its pinned https origin):
+    the job that pins the new certificate drops https_on; https_unused stays False."""
+    if kind == manager_installs.CERT_SETUP:
+        await capable(mgr, net, A)
+        device_id = A
+    else:
+        await trusted_hall(mgr, net)
+        device_id = B
+    dev = mgr.devices[device_id]
+    dev["https_on"] = dict(MARKER)
+    job = await run(mgr, device_id, kind)
+    assert job["ok"] is True and dev["origin"].startswith("https://") and dev["tls"]["created"] is True
+    assert "https_on" not in dev and view_of(mgr, device_id)["https_unused"] is False
+
+
+async def test_back_to_http_drops_the_marker(mgr, net):
+    """"Back to HTTP" for a device that switched HTTPS off drops https_on together with the
+    pin; at the http origin the device shows no https_unused until a check sets it anew."""
+    hall = await trusted_hall(mgr, net)
+    net.https_off.add(B)
+    await mgr.check_device(B)
+    assert manager_core.cert_state(hall) == manager_core.CERT_STATE_HTTPS_OFF
+    hall["https_on"] = dict(MARKER)
+    await mgr.back_to_http(B, acknowledged=True, user="u")
+    assert hall["origin"] == "http://192.168.1.11:80" and "tls" not in hall and "https_on" not in hall
+    assert view_of(mgr, B)["https_unused"] is False
+
+
+async def test_removal_back_to_http_drops_the_marker(mgr, net, shelly_certs):
+    """Removal of the certificate that ends over plain HTTP (straight back to http, like
+    "Back to HTTP") drops https_on with the pin."""
+    hall = await trusted_hall(mgr, net)
+    hall["https_on"] = dict(MARKER)
+    net.boot[B] = "http"
+    job = await run(mgr, B, manager_installs.CERT_REMOVE)
+    assert job["ok"] is True and job["after"] == "http" and hall["origin"] == "http://192.168.1.11:80"
+    assert "tls" not in hall and "https_on" not in hall and view_of(mgr, B)["https_unused"] is False

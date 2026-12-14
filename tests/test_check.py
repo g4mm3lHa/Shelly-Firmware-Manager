@@ -212,7 +212,7 @@ async def test_reservation_blocks_second_check(mgr, net):
 
 
 async def test_progress_counts_during_full_check(mgr, net):
-    """Global progress: total, done and errors; 3.0 checks up to CHECK_PARALLEL
+    """Global progress: total, done and errors; the app checks up to CHECK_PARALLEL
     devices at once, so all three devices are being checked together."""
     net.gate = asyncio.Event()
     net.unreachable.add(B)
@@ -1066,7 +1066,7 @@ def _second_entry(net, of, new, name="Garage", ip="192.168.1.12", modified=None)
 
 
 async def test_second_registry_entry_of_a_listed_shelly_is_merged(mgr, net, caplog):
-    """Issue #19: Home Assistant lists a Shelly twice (same MAC, two device IDs). The app
+    """Home Assistant lists a Shelly twice (same MAC, two device IDs). The app
     lists it once: the entry it already lists stays with its data, password and schedules,
     the second one is neither listed nor checked nor marked removed; noted in the app log only."""
     await mgr.scan()

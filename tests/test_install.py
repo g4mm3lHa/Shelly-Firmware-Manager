@@ -645,6 +645,18 @@ async def test_not_committed_restarts_and_sends_once_more(mgr, monkeypatch, unco
     assert steps.index("restart") < steps.index("install") and dev["version"] == ("1.3.0" if downgrade else "1.5.0")
 
 
+@pytest.mark.parametrize("downgrade", [False, True])
+async def test_not_committed_sends_the_same_url_once_more(mgr, monkeypatch, uncommitted, downgrade):
+    """Install, "Not committed": the command sent once more after the restart is the same
+    Shelly.Update with the same params.url as the first (the file of the approved version,
+    for a downgrade too), over the real OTA channel."""
+    ok, _dev, fake, _entry = await run_uncommitted(mgr, monkeypatch, uncommitted, [NOT_COMMITTED], downgrade)
+    first, again = fake.frames
+    assert ok and first["method"] == again["method"] == "Shelly.Update"
+    assert again["params"]["url"] == first["params"]["url"] and first["params"]["url"].startswith("http://")
+    assert again["params"] == first["params"]
+
+
 async def test_not_committed_device_not_back_installs_nothing(mgr, monkeypatch, uncommitted):
     """The device does not answer within the limit after the restart: no second command,
     the installation fails, the log notes the restart (not_committed)."""

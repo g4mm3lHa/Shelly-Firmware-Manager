@@ -1,5 +1,5 @@
 """Changelogs: page fetch limits, changelog of one version (kept with the stored
-firmware since 3.1.0), display between installed and offered version."""
+firmware), display between installed and offered version."""
 
 import json
 import time
