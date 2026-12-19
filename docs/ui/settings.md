@@ -281,11 +281,17 @@ as the UI change). Read when you change the Settings tab, the firmware store or 
   Bluetooth, Websocket debug log, Access point, HTTPS certificate), New value (radios "Turn on" / "Turn off"; NTP: text
   field with hint; Access point: fixed "Off" with hint), Devices (like the device passwords: "All devices that fit
   (n of m)", row with name, "Gen n · now: <value>" and "→ turn off" right; devices that already have the value follow
-  without tick as "already off/on/set" and can be ticked; "n not possible" folded with the reason), a hint per setting
-  (Cloud text; yellow Bluetooth proxy box only when turning off; always "Every device is set and read back on its own.
-  No device is restarted automatically."). Blue "Continue" opens the question ("Turn <setting> off on n devices?",
-  names, Setting / New value) with red "Apply to n devices"; then "Working on n devices …", then the result (see
-  `devices.md`). The dialog is locked while the run works.
+  without tick as "already off/on/set" and can be ticked; "n not possible" folded, row "Gen n" with the reason: not
+  supported by this device, Bluetooth runs automatically – no switch, not on Gen 1, battery device asleep, not
+  reachable or an error at the last check (each "– check it first"), value unknown – reload device info, busy), a hint
+  per setting (Cloud text; yellow Bluetooth proxy box only when turning off; always "Every device is set and read back
+  on its own. No device is restarted automatically."). Blue "Continue" opens the question ("Turn <setting> off on n
+  devices?", names, Setting / New value) with "Back" (to the dialog, ticks kept) and red "Apply to n devices"; then a
+  spinner with "Working on n devices …", then the result (see `devices.md`). The dialog is locked while the run works.
+- **Start from the Settings card (approved 2026-12-19):** the select starts with "Choose action" (it leaves the list
+  after the first choice); nothing is preset. New value, Devices and the hints show once a setting is chosen; the
+  switch radios start unticked and the devices show once a value is chosen; NTP needs a server in the field. "Continue"
+  is enabled once a setting, a value and at least one device are chosen. From a popup setting and value stay preset.
 - **Card "Home Assistant"** between "Backups" and "Logs": ticks "Sensors in Home Assistant" and "Device list in the
   update sensor" (greyed out while the first is unticked; no popup; both apply without a restart). Under the first the
   three entities (`sensor.shelly_firmware_manager_updates`, `sensor.shelly_firmware_manager_last_check`,

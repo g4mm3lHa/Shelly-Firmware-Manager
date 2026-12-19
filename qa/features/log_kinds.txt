@@ -778,7 +778,7 @@ div.log key=0000000000b1
           li.okc
             "Attic fan: off → on · restart required"
           li.warnc
-            "Garden plug: skipped – Not supported by this device or its firmware"
+            "Garden plug: skipped – not supported by this device"
           li.bad
             "Hall: failed – Device not reachable: timeout"
           li.okc
@@ -793,7 +793,7 @@ div.log key=0000000000b1
 | Warning
 | Multiple devices · Eco mode: on · 4 devices · 2 changed · 1 failed · 1 skipped
 | Attic fan: off → on · restart required
-| Garden plug: skipped – Not supported by this device or its firmware
+| Garden plug: skipped – not supported by this device
 | Hall: failed – Device not reachable: timeout
 | Kitchen light: off → on
 | demo
@@ -3670,7 +3670,7 @@ div.log-m key=0000000000b1
         li.okc
           "Attic fan: off → on · restart required"
         li.warnc
-          "Garden plug: skipped – Not supported by this device or its firmware"
+          "Garden plug: skipped – not supported by this device"
         li.bad
           "Hall: failed – Device not reachable: timeout"
         li.okc
@@ -3683,7 +3683,7 @@ div.log-m key=0000000000b1
 | demo
 | 2 changed · 1 failed · 1 skipped
 | Attic fan: off → on · restart required
-| Garden plug: skipped – Not supported by this device or its firmware
+| Garden plug: skipped – not supported by this device
 | Hall: failed – Device not reachable: timeout
 | Kitchen light: off → on
 ## entry

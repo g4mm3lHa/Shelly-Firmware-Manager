@@ -32,9 +32,10 @@ Restoring a device backup (also to another device of the same model): app backup
 system and restarts.
 
 Default configurations (the copy of its whole setup a device keeps on itself, see
-shelly_backup): set or replaced per device from its dialog, or for several devices as the
-third type of "Back up now" (KIND_DEFAULT_CONFIG, while "Manage default configurations" is
-on): one device after the other, each restarts once; devices without one get the password
+shelly_backup): set or replaced per device from its dialog, or for several devices by a run
+of default configurations (button "Set default config" of the Backups tab, route type
+default_config: KIND_DEFAULT_CONFIG, while "Manage default configurations" is on): one
+device after the other, each restarts once; devices without one get the password
 typed for the run, devices with one are replaced with their stored password. The password
 of the run stays in memory only until the run ends – never in the state, the log or an
 answer; nothing is stored in this app but, while passwords are stored, the password.
@@ -135,9 +136,10 @@ RESULT_REFUSED = "refused"
 
 # Kinds of a backup as a run or a schedule asks for them ("Backup type")
 BACKUP_TYPES = (backup_store.KIND_APP, backup_store.KIND_NATIVE)
-# Third type of "Back up now" (never of a schedule): the default configuration of each chosen device
+# Run of default configurations (button "Set default config"; route type default_config; never of a
+# schedule): the default configuration of each chosen device
 KIND_DEFAULT_CONFIG = "default_config"
-# Types of a run of "Back up now"
+# Types of a run for several devices (backup runs and the run of default configurations)
 RUN_TYPES = (*BACKUP_TYPES, KIND_DEFAULT_CONFIG)
 # Refusals of a run with an unknown type, and of a run of default configurations without a list of devices
 TYPE_EXPECTED = 'type: "app", "native" or "default_config" expected'
@@ -862,9 +864,10 @@ class Backups(DeviceSettings):
         return ok
 
     def backup_run_blocker(self) -> str | None:
-        """Why "Back up now" for several devices cannot start now (BLOCK_* code), else None –
-        the rule of the button of the Backups tab (state field backup_blocker) and of
-        reserve_backup_run: an unfinished backup run, the full check, a schedule run, a restore."""
+        """Why a run for several devices cannot start now (BLOCK_* code), else None – the rule of
+        the buttons "Back up now" and "Set default config" of the Backups tab (state field
+        backup_blocker) and of reserve_backup_run: an unfinished backup run, the full check, a
+        schedule run, a restore."""
         if self.backup_job is not None and not self.backup_job["finished"]:
             return BLOCK_BACKUP_RUN
         if self.checking:

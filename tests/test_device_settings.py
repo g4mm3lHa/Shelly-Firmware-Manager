@@ -1740,15 +1740,15 @@ async def test_set_settings_skips_devices_that_do_not_fit(mgr, boxes):
     results = await mgr.set_settings("ble", False, [A, B, C], confirm=True, user="u")
     assert [(r["result"], r["message"]) for r in results] == [
         ("skipped", manager_core.BLOCKER_TEXTS["restarting"]),
-        ("skipped", "Bluetooth runs automatically on this firmware – it has no switch"),
-        ("skipped", "Not supported by this device or its firmware"),
+        ("skipped", "Bluetooth runs automatically – no switch"),
+        ("skipped", "not supported by this device"),
     ]
     assert all(not b["written"] for b in boxes["box"].values())
     entry = mgr.events.entries[-1]
     assert (entry["severity"], entry["result"], entry["skipped"]) == ("warning", "0 changed · 3 skipped", 3)
     hall = next(f for f in entry["findings"] if f["device"] == "Hall")
     assert hall == {"device": "Hall", "result": "skipped", "old": "auto", "new": "off", "restart_required": None,
-                    "detail": "Bluetooth runs automatically on this firmware – it has no switch"}
+                    "detail": "Bluetooth runs automatically – no switch"}
 
 
 async def test_set_settings_unconfirmed_and_unexpected_errors_stay_per_device(mgr, boxes, caplog):
@@ -1773,5 +1773,104 @@ async def test_set_settings_turns_the_access_point_off(mgr, boxes):
     boxes["box"][A]["values"]["ap"] = mgr.devices[A]["ap"] = True
     results = await mgr.set_settings("ap", False, [A, B], confirm=True, user="u")
     assert [r["result"] for r in results] == ["ok", "skipped"]
-    assert results[1]["message"] == "Not available on Gen1 devices"
+    assert results[1]["message"] == "not on Gen 1"
     assert boxes["box"][A]["written"] == [{"ap": False}] and mgr.devices[A]["ap"] is False
+
+
+async def test_set_settings_sends_nothing_to_devices_asleep_unreachable_or_with_an_error(mgr, boxes):
+    """A battery device asleep, a device not reachable and one with an error at the last check
+    are skipped with their reason (health_blocker, also in the state of every device) – no
+    request reaches them; the reasons come after the fit of the setting itself."""
+    mgr.devices[A]["status"] = manager_core.STATUS_ASLEEP
+    mgr.devices[B]["unreachable"] = True
+    mgr.devices[C].update(status=manager_core.STATUS_ERROR, device_failed=True)
+    state = {d["id"]: d for d in mgr.public_state()["devices"]}
+    assert [state[i]["health_blocker"] for i in (A, B, C)] == ["asleep", "unreachable", "device_error"]
+    assert state[A]["setting_blocker"]["eco"] == "asleep" and state[C]["setting_blocker"]["cloud"] == "device_error"
+    results = await mgr.set_settings("eco", True, [A, B, C], confirm=True, user="u")
+    assert [(r["result"], r["message"]) for r in results] == [
+        ("skipped", "battery device asleep – wake it up and check it first"),
+        ("skipped", "not reachable at the last check – check it first"),
+        ("skipped", "error at the last check – check it first"),
+    ]
+    assert all(not b["written"] for b in boxes["box"].values())
+    mgr.devices[A]["ble"] = shelly.AUTO
+    assert mgr.setting_step(A, "ble") == "ble_auto"
+    mgr.devices[A]["status"] = manager_core.STATUS_CURRENT
+    assert view_health(mgr, A) is None
+
+
+async def test_only_an_error_of_the_device_itself_at_the_last_check_blocks_a_run(mgr, net):
+    """An error of the Shelly update server at the last check (no answer, a full disk) leaves the
+    device selectable for a run (no health_blocker); an error of the device itself (a refused
+    password) makes it "not possible" (device_error) until a check succeeds; a failed installation
+    is no error of the device at its last check."""
+    net.offer_error = TimeoutError()
+    await mgr.scan()
+    dev = mgr.devices[A]
+    assert dev["status"] == manager_core.STATUS_ERROR and dev["message"].startswith("Shelly update server: ")
+    assert view_health(mgr, A) is None and dev["device_failed"] is False
+    net.offer_error = OSError(28, "No space left on device")
+    await mgr.check_device(A)
+    assert dev["status"] == manager_core.STATUS_ERROR and view_health(mgr, A) is None
+    net.offer_error = None
+    net.settings_error = shelly.AuthError("The Shelly rejected the password")
+    await mgr.check_device(A)
+    assert dev["status"] == manager_core.STATUS_ERROR and view_health(mgr, A) == "device_error"
+    assert mgr.setting_steps(A)["cloud"] == "device_error"
+    net.settings_error = None
+    await mgr.check_device(A)
+    assert view_health(mgr, A) is None and "device_failed" not in dev
+    dev["device_failed"] = True  # as if left by an earlier check
+    mgr._install_failed(dev, None, False, "Installation failed")
+    assert dev["status"] == manager_core.STATUS_ERROR and view_health(mgr, A) is None
+
+
+def view_health(mgr, device_id):
+    """health_blocker of the device as api/state delivers it."""
+    return next(d for d in mgr.public_state()["devices"] if d["id"] == device_id)["health_blocker"]
+
+
+async def test_set_settings_takes_an_empty_ntp_server_that_was_read(mgr, boxes):
+    """An NTP server without a value after a successful read of the settings is empty and fits
+    (it can be set); never read, it stays unknown – like any other setting without a value."""
+    dev = mgr.devices[A]
+    dev["ntp"] = boxes["box"][A]["values"]["ntp"] = None
+    dev["settings_at"] = 1
+    assert mgr.setting_step(A, "ntp") is None
+    results = await mgr.set_settings("ntp", "pool.ntp.org", [A], confirm=True, user="u")
+    assert results[0]["result"] == "ok" and mgr.events.entries[-1]["findings"][0]["old"] is None
+    dev.pop("settings_at")
+    dev["ntp"] = None
+    assert mgr.setting_step(A, "ntp") == "unknown_value"
+    dev["settings_at"], dev["eco"] = 1, None
+    assert mgr.setting_step(A, "eco") == "unknown_value"
+
+
+async def test_a_running_settings_write_holds_the_device(mgr, boxes, monkeypatch):
+    """While settings are written to a device it is busy ("setting"): installation, restart
+    and another change are refused, another device stays free; the hold ends with the write,
+    also after an error."""
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def hanging(_session, _gen, _origin, _changes, _auth=None):
+        started.set()
+        await release.wait()
+        raise ShellyError("Device refused it")
+
+    monkeypatch.setattr(shelly, "write_settings", hanging)
+    task = asyncio.create_task(mgr.change_settings(A, {"eco": True}, user="u"))
+    await started.wait()
+    text = manager_core.BLOCKER_TEXTS[manager_core.BLOCK_SETTING]
+    assert mgr.device_busy(A) == "setting" and mgr.install_blocker(A) == "setting" and mgr.device_busy(B) is None
+    assert view_health(mgr, A) is None
+    with pytest.raises(ShellyError, match=text):
+        await mgr.restart_device(A)
+    with pytest.raises(ShellyError, match=text):
+        await mgr.change_settings(A, {"eco": False}, user="u")
+    results = await mgr.set_settings("cloud", False, [A], confirm=True, user="u")
+    assert (results[0]["result"], results[0]["message"]) == ("skipped", text)
+    release.set()
+    with pytest.raises(ShellyError, match="Device refused it"):
+        await task
+    assert mgr.device_busy(A) is None and not mgr.setting_actions

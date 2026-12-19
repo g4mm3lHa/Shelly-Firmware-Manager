@@ -57,6 +57,16 @@ CONTRAST_JS = """sels => { const cv = document.createElement('canvas').getContex
     return [sel, Math.round((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) * 100) / 100]; }); }"""
 
 
+def _fulfill(route, **answer):
+    """Answer a request; a request the page gave up meanwhile (a newer poll, the route
+    removed or the page closed) stays as it is."""
+    try:
+        route.fulfill(**answer)
+    except PlaywrightError as err:
+        if "already handled" not in str(err) and "closed" not in str(err):
+            raise
+
+
 def _open_tab(c):
     """The Backups tab with its cards rendered."""
     c.f.locator("#tab-backups").click()
@@ -240,7 +250,7 @@ def _download_interrupted(c, row):
         """Three answers "sending", then the transfer broken off."""
         answers.append(route.request.url)
         state = {"state": "sending", "message": ""} if len(answers) <= 3 else {"state": "failed", "message": "Transfer interrupted"}
-        route.fulfill(status=200, content_type="application/json", body=json.dumps(state))
+        _fulfill(route, status=200, content_type="application/json", body=json.dumps(state))
 
     page.route("**/api/backups/download/*/status", interrupted)
     row.locator("button").nth(1).click()
@@ -268,7 +278,7 @@ def _download_interrupted(c, row):
         n = len(android)
         state = "sending" if n in (1, 5) else "interrupted" if n <= 4 else "done"
         message = "Transfer interrupted" if state == "interrupted" else ""
-        route.fulfill(status=200, content_type="application/json", body=json.dumps({"state": state, "message": message}))
+        _fulfill(route, status=200, content_type="application/json", body=json.dumps({"state": state, "message": message}))
 
     page.route("**/api/backups/download/*/status", asked_again)
     row.locator("button").nth(1).click()
@@ -432,27 +442,35 @@ def _import_zip(c):
 
 
 def _back_up_now_blocked(c):
-    """"Back up now" of the tab (state faked): greyed out with the reason during a schedule
-    run; while a backup run goes on it stays enabled (it opens that run)."""
+    """"Back up now" and "Set default config" of the tab (state faked): "Set default config"
+    only while default configurations are managed; both greyed out with the reason during a
+    schedule run; while a backup run goes on "Back up now" stays enabled (it opens that run)
+    and "Set default config" is greyed out."""
     case, f, page = c.case, c.f, c.page
-    fake = {}
-
-    def state(route):
-        headers = {k: v for k, v in route.request.headers.items() if k.lower() != "if-none-match"}
-        s = route.fetch(headers=headers).json()
-        s.update(fake)
-        route.fulfill(json=s)
-
-    page.route("**/api/state", state)
+    fake = {"default_config_manage": False}
+    _fake_state(page, fake)
     _open_tab(c)
+    refresh_state(page, f)
+    config = f.locator("#bk-config")
+    check(f"{case}: Set default config hidden while default configurations are not managed", config.is_hidden())
+    fake["default_config_manage"] = True
+    refresh_state(page, f)
+    check(f"{case}: Set default config right of Back up now", config.is_visible() and config.is_enabled()
+          and config.evaluate("b => (b.previousElementSibling || {}).id") == "bk-now" and config.inner_text().strip() == "Set default config",
+          config.inner_text())
     fake.update(backup_blocker="schedule_running", schedule_running="Night")
     refresh_state(page, f)
     button = f.locator("#bk-now")
     tip = button.get_attribute("data-tip")
     check(f"{case}: Back up now greyed out with the reason", button.is_disabled() and tip == "Schedule “Night” is running", tip)
-    fake.update(backup_blocker="backup_running", schedule_running=None)
+    check(f"{case}: Set default config greyed out with the same reason", config.is_disabled()
+          and config.get_attribute("data-tip") == tip, str(config.get_attribute("data-tip")))
+    fake.update(backup_blocker="backup_running", schedule_running=None,
+                backup_job={"kind": "backup", "total": 3, "done": 1, "finished": False, "devices": [], "steps": {}, "results": []})
     refresh_state(page, f)
     check(f"{case}: Back up now stays enabled during a backup run", button.is_enabled() and not button.get_attribute("data-tip"))
+    check(f"{case}: Set default config greyed out during a backup run", config.is_disabled()
+          and config.get_attribute("data-tip") == "A backup run is in progress", str(config.get_attribute("data-tip")))
     page.unroute("**/api/state")
     refresh_state(page, f)
 
@@ -477,6 +495,8 @@ def _back_up_now(c):
     d = dialog(f)
     check(f"{case}: Back up now – all Shellys chosen", d["buttons"][-1][0].startswith("Back up ") and "All Shellys (" in d["body"]
           and "Selected devices" in d["body"], f"{d['buttons']} {d['body'][:80]}")
+    types = f.evaluate("() => [...document.querySelectorAll('#dlg input[name=bk-type]')].map(i => i.value)")
+    check(f"{case}: Back up now – only the types app and device backup", types == ["app", "native"], str(types))
     devices = f.locator("#dlg input[type=radio][name=bk-dev]")   # section "Devices" (the "Backup type" radios come first)
     devices.nth(1).check()
     check(f"{case}: Back up now – nothing selected, nothing to start", f.locator("#dlg-btns button").last.is_disabled())
@@ -516,13 +536,12 @@ def _fake_state(page, fake):
 
     def state(route):
         headers = {k: v for k, v in route.request.headers.items() if k.lower() != "if-none-match"}
-        s = route.fetch(headers=headers).json()
-        s.update(fake)
         try:
-            route.fulfill(json=s)
-        except PlaywrightError as err:
-            if "already handled" not in str(err):
-                raise
+            s = route.fetch(headers=headers).json()
+        except PlaywrightError:
+            return   # page closed or the request given up
+        s.update(fake)
+        _fulfill(route, json=s)
 
     page.route("**/api/state", state)
 
@@ -539,15 +558,15 @@ def _run_keys(c):
     def keys(route):
         fetched.append(1)
         if len(fetched) == 1:
-            route.fulfill(status=503, body="Connection to the app lost")
+            _fulfill(route, status=503, body="Connection to the app lost")
         else:
-            route.fulfill(json={"keys": [{"id": KITCHEN, "device": "Kitchen light", "key": RUN_KEY}]},
+            _fulfill(route, json={"keys": [{"id": KITCHEN, "device": "Kitchen light", "key": RUN_KEY}]},
                           headers={"Cache-Control": "no-store"})
 
     def clear(route):
         cleared.append(route.request.post_data_json)
         fake["backup_job"] = None
-        route.fulfill(json={"ok": True})
+        _fulfill(route, json={"ok": True})
 
     _fake_state(page, fake)
     page.route("**/api/backups/run/keys", keys)
@@ -581,7 +600,7 @@ def _run_keys(c):
     bar = f.locator(".notice.bk-job", has_text="the keys of the device backups are not saved yet")
     check(f"{case}: keys – the bar of the run is gone after the close", wait_until(lambda: not bar.count()))
     page.unroute("**/api/backups/run/keys")
-    page.route("**/api/backups/run/keys", lambda route: route.fulfill(status=409, body=NO_KEYS_WAITING))
+    page.route("**/api/backups/run/keys", lambda route: _fulfill(route, status=409, body=NO_KEYS_WAITING))
     fake["backup_job"], cleared[:] = dict(RUN_JOB), []
     refresh_state(page, f)
     bar.locator("button").click()
@@ -607,7 +626,7 @@ def _restore_outcomes(c):
 
     def clear(route):
         fake["restore"] = None
-        route.fulfill(json={"ok": True})
+        _fulfill(route, json={"ok": True})
 
     _fake_state(page, fake)
     page.route("**/api/backups/restore/clear", clear)
@@ -646,7 +665,7 @@ def _logs(c):
             headers = {k: v for k, v in route.request.headers.items() if k.lower() != "if-none-match"}
             s = route.fetch(headers=headers).json()
             s["log_latest_error"] = s["log_latest"] if error else None
-            route.fulfill(json=s)
+            _fulfill(route, json=s)
         return answer
 
     page.route("**/api/state", state(False))

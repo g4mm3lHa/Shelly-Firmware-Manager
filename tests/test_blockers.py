@@ -290,7 +290,8 @@ async def test_password_state_reads_the_protection_live(client, mgr, monkeypatch
 async def test_setting_blocker_per_setting(mgr):
     """One setting on multiple devices: the state names per setting why it cannot be changed –
     work on the device first, then Gen1 (access point, websocket debug log), no such setting,
-    Bluetooth automatic, an unknown value."""
+    Bluetooth automatic, the health of the last check (asleep, unreachable, device_error), an
+    unknown value."""
     await mgr.scan()
     dev = mgr.devices[A]
     dev.update(ntp="time.local", eco=False, cloud=True, ble=False, debug_ws=False, ap=False)
@@ -301,6 +302,21 @@ async def test_setting_blocker_per_setting(mgr):
     }
     dev["ble"] = shelly.UNSUPPORTED
     assert mgr.setting_step(A, "ble") == "unsupported"
+    # The health of the last check after the fit of the setting, before an unknown value:
+    # asleep, then not reachable, then another error of the device itself (device_failed)
+    dev.update(status=manager_core.STATUS_ERROR, unreachable=True)
+    assert view(mgr, A)["setting_blocker"] == {
+        "ntp": "unreachable", "eco": "unsupported", "cloud": "unreachable", "ble": "unsupported", "debug_ws": "gen1",
+        "ap": "gen1",
+    }
+    dev["status"] = manager_core.STATUS_ASLEEP
+    assert mgr.setting_step(A, "ntp") == "asleep" and mgr.setting_step(A, "cloud") == "asleep"
+    dev.update(status=manager_core.STATUS_ERROR, unreachable=False)
+    assert mgr.setting_step(A, "ntp") is None and view(mgr, A)["health_blocker"] is None  # not of the device
+    dev["device_failed"] = True
+    assert mgr.setting_step(A, "ntp") == "device_error" and view(mgr, A)["health_blocker"] == "device_error"
+    dev["status"] = manager_core.STATUS_CURRENT
+    assert mgr.setting_step(A, "cloud") == "unknown_value" and view(mgr, A)["health_blocker"] is None
     mgr.restarting[A] = asyncio.Event()
     assert set(view(mgr, A)["setting_blocker"].values()) == {"restarting"}
     assert view(mgr, B)["setting_blocker"]["ntp"] is None

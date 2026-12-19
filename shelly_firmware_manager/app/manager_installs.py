@@ -54,6 +54,7 @@ from manager_core import (
     CERT_STATE_TRUSTED,
     CERTIFICATE_ERRORS,
     DOWNLOAD_BASE_MESSAGES,
+    HEALTH_BLOCK_TEXTS,
     PIN_ORIGIN_APP,
     PIN_ORIGIN_OTHER,
     STATUS_ASLEEP,
@@ -528,8 +529,10 @@ class Installs(Checks):
         log context, None if the installation never started). A failed update keeps its
         file for a retry (marker install_failed); a failed downgrade provides nothing (no
         marker, the store fallback was discarded at its start): the device shows the error
-        until its next check decides."""
+        until its next check decides. A failed installation is no error of the device at its
+        last check (the marker device_failed is dropped, see health_blocker)."""
         dev.update(status=STATUS_ERROR, message=message)
+        dev.pop("device_failed", None)
         if not downgrade and dev.get("file"):
             # Stays in "Updates available" with its file for a retry until the next
             # full check or a single check of this device
@@ -1153,7 +1156,8 @@ class Installs(Checks):
         ended then. Back in time: the row shows its status from before again. No answer
         within RESTART_WAIT_S: the device shows the error (the next check replaces it). Back
         with a certificate that needs a review: the device shows that error (it answered,
-        so it is not "not reachable") and the presented certificate is kept."""
+        so it is not "not reachable"; an error of the device itself, marker device_failed) and the
+        presented certificate is kept."""
         started = time.monotonic()
         dev = self.devices.get(device_id)
         try:
@@ -1166,7 +1170,8 @@ class Installs(Checks):
             if dev is not None:
                 log.warning("%s: after the restart: %s", dev.get("name"), err)
                 await self._note_certificate(dev, err)
-                dev.update(status=STATUS_ERROR, error_level="error", unreachable=False, message=error_text(err, 500))
+                dev.update(status=STATUS_ERROR, error_level="error", unreachable=False, device_failed=True,
+                           message=error_text(err, 500))
                 self.save()
         finally:
             self._restart_ended(device_id)
@@ -1312,8 +1317,10 @@ class Installs(Checks):
     async def _certificate_run_turn(self, job: dict[str, Any], run: dict[str, Any]) -> None:
         """The turn of the running device of a run (job["id"]): skipped with the reason when it
         is unknown now (CERT_SKIP_UNKNOWN), reached over HTTPS already (CERT_SKIP_HTTPS), no
-        set-up is offered for it (CERT_NOT_SUPPORTED, see cert_offer) or cert_blocker names a
-        reason other than the run itself (_run_blocker); else held as restarting while
+        set-up is offered for it (CERT_NOT_SUPPORTED, see cert_offer), it was asleep, not
+        reachable or had an error of the device itself at its last check (HEALTH_BLOCK_TEXTS of health_blocker: no
+        request goes to it) or cert_blocker names a reason other than the run itself
+        (_run_blocker); else held as restarting while
         _certificate_work sets up its certificate. Its result is appended to run["results"]:
         ok with the fingerprint and the validity, or the error with them when the certificate
         was sent (sent: job sha256 set after the upload) – never a key."""
@@ -1327,6 +1334,8 @@ class Installs(Checks):
             skipped = CERT_SKIP_HTTPS
         elif self.cert_offer(device_id) != CERT_OFFER_SETUP:
             skipped = CERT_NOT_SUPPORTED
+        elif health := self.health_blocker(device_id):
+            skipped = HEALTH_BLOCK_TEXTS[health]
         else:
             skipped = self._run_blocker(device_id)
         if skipped is not None:

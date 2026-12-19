@@ -535,7 +535,7 @@ async def test_http_routes_csrf_no_store_and_no_password(net, shellys, caplog):
         await c.close()
 
 
-# ---------------------------------------------------------------- "Back up now" of default configurations
+# ---------------------------------------------------------------- run of default configurations ("Set default config")
 
 
 async def default_run(mgr, devices, password=SECRET, user="alice"):
@@ -546,8 +546,9 @@ async def default_run(mgr, devices, password=SECRET, user="alice"):
 
 
 async def test_run_sets_and_replaces_one_device_after_the_other(net, shellys, monkeypatch):
-    """The third type of "Back up now": one device after the other (each restarts once);
-    a device without a default configuration takes the typed password, one with a default
+    """A run of default configurations (button "Set default config", route type default_config):
+    one device after the other (each restarts once); a device without a default configuration
+    takes the typed password, one with a default
     configuration is replaced with its stored password, a device that cannot keep one is
     skipped with the reason. Each device is logged with the kind "config"; the run writes
     no run entry. The typed password is stored afterwards (passwords are stored) and never

@@ -186,11 +186,14 @@ as the UI change). Read when you change the Backups tab, a backup dialog or the 
   but the device did not answer again." when it never answered) and not restored (red "…not
   restored – the restore command did not reach the device.", line "Restore").
 
-## Default configuration as third type of "Back up now" (3.16.0, mockups `3.16.0` sheets 24-30, approved 2026-12-19)
-- **Type:** radio "Default configuration" with the text "Each Shelly keeps a copy of its whole setup on itself; a
-  factory reset then restores that setup instead of emptying the device. Nothing is stored in this app. Every device
-  restarts once. Needs firmware 2.2.0 or later." Only while "Manage default configurations" is on; not in the dialog of
-  one device. No "All Shellys" / "Areas" choice: the devices are a tick list.
+## "Set default config": default configurations of several devices (3.16.0, mockups `3.16.0` sheets 24-30, approved 2026-12-19; own button approved 2026-12-19)
+- **Button:** "Set default config" (MDI file-cog) in the toolbar right of "Back up now" (`#bk-config`), only while
+  "Manage default configurations" is on. Greyed out with the reason like "Back up now" (`backup_blocker`), and while a
+  backup run of another kind goes on ("A backup run is in progress"); while a run of default configurations exists it
+  opens that run (progress or result). "Back up now" offers only App backup and Device backup (native).
+- **Dialog "Set default config"** (title icon file-cog): intro "Each Shelly keeps a copy of its whole setup on itself;
+  a factory reset then restores that setup instead of emptying the device. Nothing is stored in this app. Every device
+  restarts once. Needs firmware 2.2.0 or later." No "All Shellys" / "Areas" choice: the devices are a tick list.
 - **List (section Devices):** "All devices without a default configuration (n of m)"; a device without one is ticked,
   "Gen n · no default configuration", "→ set default configuration"; with one and a stored password unticked
   "set on <time> – tick to replace it", ticked "→ replace with the current setup". "n not possible" folded with the
@@ -198,11 +201,12 @@ as the UI change). Read when you change the Backups tab, a backup dialog or the 
   the dialog of the device", status unknown – check first, busy.
 - **Password section** (two fields, hint) only while a ticked device has no default configuration; stored passwords
   are used for replaced devices. Yellow box (restart one after the other, access data after a factory reset), required
-  tick "I understand that the devices restart now and that a factory reset no longer empties them", one step, blue
-  "Set on n devices".
-- **Progress and result:** "Setting default configurations … x of n devices" with a bar and a list; the tab bar and
-  "Show" lead back, "Show result" after the end. Result "n of m devices now have a default configuration of today's
-  setup (k replaced)." with one line per device ("Default configuration set · confirmed by the device", "Replaced with
-  the current setup · confirmed by the device", "Not set – <error>") and a hint on the password.
+  tick "I understand that the devices restart now and that a factory reset no longer empties them", Cancel and blue
+  "Set on n devices" (enabled once a device is ticked, the tick is given and the passwords are typed where needed).
+- **Progress and result** (title "Set default config", icon file-cog): "Setting default configurations … x of n
+  devices" with a bar and a list; the tab bar and "Show" lead back, "Show result" after the end. Result "n of m devices
+  now have a default configuration of today's setup (k replaced)." with one line per device ("Default configuration
+  set · confirmed by the device", "Replaced with the current setup · confirmed by the device", "Not set – <error>"), a
+  hint on the password and the blue "Close".
 ## German (F17)
 Backups, Jetzt sichern, Wiederherstellen, Anlass, Behalten, Vor Update, Kein Backup.

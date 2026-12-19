@@ -1068,6 +1068,88 @@ async def test_run_holds_only_the_running_device(mgr, net, shelly_certs, monkeyp
     assert mgr.cert_blocker(A) is None
 
 
+async def test_run_skips_devices_asleep_unreachable_or_with_an_error(mgr, net, shelly_certs):
+    """A device not reachable or with an error at its last check (health_blocker) is skipped at
+    its turn with the reason – nothing is sent to it, it is not held; the next device goes on."""
+    await capable(mgr, net, A, C)
+    d = "d" * 12
+    mgr.devices[d] = {**mgr.devices[C], "name": "Sleeper", "mac": d.upper()}
+    mgr.devices[A]["unreachable"] = True
+    mgr.devices[C].update(status=manager_core.STATUS_ERROR, device_failed=True)
+    mgr.devices[d]["status"] = manager_core.STATUS_ASLEEP
+    assert [mgr.cert_offer(i) for i in (A, C, d)] == ["setup"] * 3
+    job = await run_many(mgr, [A, C, d])
+    assert [(r["id"], r["result"], r["message"], r["sent"]) for r in job["run"]["results"]] == [
+        (A, "skipped", manager_core.HEALTH_BLOCK_TEXTS["unreachable"], False),
+        (C, "skipped", manager_core.HEALTH_BLOCK_TEXTS["device_error"], False),
+        (d, "skipped", manager_core.HEALTH_BLOCK_TEXTS["asleep"], False),
+    ]
+    assert job["finished"] and not net.reboots and not net.put_calls and not mgr.restarting
+    assert all("tls" not in mgr.devices[i] for i in (A, C, d))
+
+
+async def test_run_sets_up_a_device_whose_last_check_failed_at_the_update_server(mgr, net, shelly_certs):
+    """An error of the Shelly update server at the last check (no internet) is no error of the
+    device: the run sets it up; an error of the device itself at its last check skips it."""
+    await capable(mgr, net, A, C)
+    net.offer_error = TimeoutError()
+    await mgr.check_device(A)
+    net.settings_error = shelly.AuthError("The Shelly rejected the password")
+    await mgr.check_device(C)
+    net.offer_error = net.settings_error = None
+    assert [mgr.devices[i]["status"] for i in (A, C)] == [manager_core.STATUS_ERROR] * 2
+    assert mgr.health_blocker(A) is None and mgr.health_blocker(C) == manager_core.HEALTH_BLOCK_ERROR
+    job = await run_many(mgr, [A, C])
+    assert [(r["id"], r["result"], r["message"], r["sent"]) for r in job["run"]["results"]] == [
+        (A, "ok", "", True),
+        (C, "skipped", manager_core.HEALTH_BLOCK_TEXTS["device_error"], False),
+    ]
+    assert "tls" in mgr.devices[A] and "tls" not in mgr.devices[C]
+
+
+async def test_run_cancelled_at_shutdown_ends_finished(mgr, net, shelly_certs):
+    """A run cancelled at the app stop ends finished: the running device is released, it and
+    the devices after it keep no result (the devices not reached stay pending); closing the
+    dialog while the run went on had no effect."""
+    await capable(mgr, net, A, C)
+    net.boot[A] = "silent"
+    mgr.reserve_certificate_run([A, C], "u")
+    job = mgr.cert_job
+    task = asyncio.create_task(mgr.run_certificate_run())
+    while not net.reboots:
+        await asyncio.sleep(0.005)
+    assert A in mgr.restarting
+    mgr.clear_cert_job()
+    assert mgr.cert_job is job and not job["finished"]
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert mgr.cert_job is job and job["finished"] and A not in mgr.restarting and not mgr.restarting
+    assert job["run"]["results"] == [] and [p["id"] for p in job["run"]["pending"]] == [C]
+    assert net.reboots == [A] and "tls" not in mgr.devices[C]
+    mgr.clear_cert_job()
+    assert mgr.cert_job is None
+
+
+async def test_closing_the_dialog_during_a_run_has_no_effect(mgr, net, shelly_certs, monkeypatch):
+    """clear_cert_job while the run is reserved or at the turn of each device leaves the run as it
+    is: every device gets its result."""
+    await capable(mgr, net, A, C)
+    real = manager_installs.Installs._create_certificate
+
+    async def create(self, device_id, dev, job):
+        self.clear_cert_job()
+        assert self.cert_job is job
+        return await real(self, device_id, dev, job)
+
+    monkeypatch.setattr(manager_installs.Installs, "_create_certificate", create)
+    mgr.reserve_certificate_run([A, C], "u")
+    mgr.clear_cert_job()
+    assert mgr.cert_job is not None
+    await mgr.run_certificate_run()
+    assert [r["result"] for r in mgr.cert_job["run"]["results"]] == ["ok", "ok"]
+
+
 @pytest.mark.parametrize("devices", [None, "abc", [], [1], ["unknown"], ["x"] * (manager_installs.CERT_RUN_MAX + 1)])
 async def test_run_request_must_name_known_devices(mgr, net, shelly_certs, devices):
     """A run needs a list of 1 to CERT_RUN_MAX IDs of known devices: else ValueError, nothing reserved."""

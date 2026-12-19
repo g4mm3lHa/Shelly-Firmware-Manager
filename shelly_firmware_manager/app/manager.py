@@ -157,6 +157,9 @@ class Manager(Schedules):
                     # one setting for multiple devices: why each setting cannot be changed now
                     # ({setting: code or None}; the current values are the device fields themselves)
                     "setting_blocker": self.setting_steps(key),
+                    # why a run for multiple devices (one setting, HTTPS certificates) sends no request
+                    # to the device after its last check (asleep, unreachable, device_error; None: none)
+                    "health_blocker": self.health_blocker(key),
                     # Running downgrade: its target version (the offer of the last check stays offer_version)
                     "target": dev.get("pending_version") if dev.get("downgrade") else None,
                     "password_set": self.credentials.has_device_password(key),  # flag only

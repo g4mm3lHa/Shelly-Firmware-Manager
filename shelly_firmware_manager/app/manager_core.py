@@ -349,7 +349,7 @@ def refuse_other(dev: Device, gen: object, mac: object, known_mac: object = None
 
 # Fields of the shown state a check replaces with the error ANOTHER_SHELLY; the marker
 # other_shelly keeps them as they were (see note_other_shelly, own_shelly_answered)
-OTHER_SHELLY_KEPT = ("status", "message", "error_level", "unreachable")
+OTHER_SHELLY_KEPT = ("status", "message", "error_level", "unreachable", "device_failed")
 
 
 def note_other_shelly(dev: Device) -> None:
@@ -609,6 +609,7 @@ BLOCK_BACKUP_RUN = "backup_running"  # "Back up now" for several devices runs
 BLOCK_FIRST_START = "first_start"  # the first-start question (import a firmware store or backups?) is not answered
 BLOCK_CERTIFICATE = "certificate"  # certificate not trusted yet or changed, or HTTPS switched off (needs_review)
 BLOCK_OTHER_SHELLY = "other_shelly"  # a check found another Shelly at its address (other_shelly_found)
+BLOCK_SETTING = "setting"  # settings of the device are being written (setting_actions)
 BLOCKER_TEXTS = {
     BLOCK_INSTALLING: "Installation in progress – please try again afterwards",
     BLOCK_CHECKING: "Device is being checked – please try again afterwards",
@@ -622,6 +623,21 @@ BLOCKER_TEXTS = {
     BLOCK_BACKUP_RUN: "A backup run is in progress – please wait",
     BLOCK_CERTIFICATE: "The certificate of the Shelly needs your review",
     BLOCK_OTHER_SHELLY: ANOTHER_SHELLY,
+    BLOCK_SETTING: "Settings are being changed – please try again in a moment",
+}
+
+# Why a run for multiple devices (one setting, HTTPS certificates) sends no request to a device
+# after its last check (health_blocker): a battery device asleep, a device not reachable, another
+# error of the device itself (marker device_failed; an error of the Shelly update server, of the offer
+# or its file, or a failed installation is none). The UI translates the code, the run shows the text
+# as its reason.
+HEALTH_BLOCK_ASLEEP = "asleep"  # status STATUS_ASLEEP: the battery device sleeps
+HEALTH_BLOCK_UNREACHABLE = "unreachable"  # marker unreachable of the last check
+HEALTH_BLOCK_ERROR = "device_error"  # status STATUS_ERROR with the marker device_failed
+HEALTH_BLOCK_TEXTS = {
+    HEALTH_BLOCK_ASLEEP: "battery device asleep – wake it up and check it first",
+    HEALTH_BLOCK_UNREACHABLE: "not reachable at the last check – check it first",
+    HEALTH_BLOCK_ERROR: "error at the last check – check it first",
 }
 
 PART_PREFIX = ".part-"  # temporary download files (see shelly_cloud._store)
@@ -1042,9 +1058,14 @@ class ManagerCore:
         # installation sends one notification of its own), memory only
         self.notify_muted: set[str] = set()
         self.reloading: set[str] = set()  # device IDs whose Reload Device Info is running
+        # Device IDs whose running check has passed its requests to the device itself (Checks._scan_device):
+        # an error after that (Shelly update server, offer, file) is no error of the device, memory only
+        self.offer_phase: set[str] = set()
         # Restarted from the app until it answers again (event set: the restart ended), memory only
         self.restarting: dict[str, asyncio.Event] = {}
         self.password_actions: dict[str, int] = {}  # device IDs: running password actions (count)
+        # device IDs: running writes of settings (count; DeviceSettings.change_settings), see device_busy
+        self.setting_actions: dict[str, int] = {}
         self._trusting: set[str] = set()  # device IDs whose certificate is being trusted (read again)
         self._duplicate_of: dict[str, str] = {}  # second registry entry of a Shelly -> kept ID (last read)
         # Device whose backup is being restored (one at a time): nothing else touches it meanwhile
@@ -1979,8 +2000,8 @@ class ManagerCore:
         """Work running on this device that leaves no room for another (BLOCK_* code),
         else None: an installation, a check of the device (queued, or its turn in the
         full check: Shelly update server, download), Reload Device Info, a restore, a
-        restart from the app (Manager.restarting). A device that only waits for its turn in
-        the full check is not busy itself."""
+        restart from the app (Manager.restarting), a write of its settings (setting_actions).
+        A device that only waits for its turn in the full check is not busy itself."""
         dev = self.devices.get(device_id, {})
         activity = self.activity.get(device_id)
         if device_id in self.installing or dev.get("status") == STATUS_INSTALLING:
@@ -1993,6 +2014,26 @@ class ManagerCore:
             return BLOCK_RESTORING
         if device_id in self.restarting:
             return BLOCK_RESTARTING
+        if device_id in self.setting_actions:
+            return BLOCK_SETTING
+        return None
+
+    def health_blocker(self, device_id: str) -> str | None:
+        """Why a run for multiple devices sends no request to the device after its last check
+        (HEALTH_BLOCK_* code), else None: a battery device asleep (status STATUS_ASLEEP), a device
+        not reachable (marker unreachable), another error of the device itself (status STATUS_ERROR
+        with the marker device_failed: set by the check when the device part failed, see
+        Checks._attempt_check; an error of the Shelly update server, of the offer or of its file,
+        or a failed installation, leaves the device selectable) – checked in this order. A device
+        unknown now has none."""
+        dev = self.devices.get(device_id, {})
+        status = dev.get("status")
+        if status == STATUS_ASLEEP:
+            return HEALTH_BLOCK_ASLEEP
+        if dev.get("unreachable") is True:
+            return HEALTH_BLOCK_UNREACHABLE
+        if status == STATUS_ERROR and dev.get("device_failed") is True:
+            return HEALTH_BLOCK_ERROR
         return None
 
     async def restart_end(self, device_id: str) -> None:

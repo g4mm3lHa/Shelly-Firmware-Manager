@@ -24,8 +24,8 @@ Suites, in this order (the last three change the demo state in their last case):
                       possible, confirmation, working, result, Restart now), the popup button
                       "… on multiple devices", HTTPS certificates on multiple devices (progress,
                       result), "Certificate sent to the Shelly", the log entry of a run, phone
-                      tiles with chosen icons, the tab strip at 360 px and "Back up now" with
-                      "Default configuration". Demo "features" on 8805; every write and the runs
+                      tiles with chosen icons, the tab strip at 360 px and "Set default config"
+                      beside "Back up now". Demo "features" on 8805; every write and the runs
                       are answered by the suite (nothing changes in the demo).
 - firmware_store      downgrade from the device menu, upload, two-step delete, the
                       Install button behind a device and the changelog icon in the

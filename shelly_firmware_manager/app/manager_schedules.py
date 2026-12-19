@@ -67,6 +67,7 @@ from manager_core import (
     BLOCK_RESTORING,
     BLOCK_SCANNING,
     BLOCK_SCHEDULE,
+    BLOCK_SETTING,
     BLOCK_STORE_IMPORT,
     BLOCKER_TEXTS,
     PENDING,
@@ -95,7 +96,9 @@ PLAN_WAIT_TEXTS = {
     BLOCK_RELOADING: "the device was being checked",
     BLOCK_RESTORING: "a backup was being restored to the device",
     BLOCK_RESTARTING: "the device was restarting",
+    BLOCK_SETTING: "the settings of the device were being changed",
 }
+PLAN_WAIT_OTHER = "other work was running on the device"  # a device_busy code without a text of its own
 NOTIFY_TITLE_PLAN = "Shelly firmware: scheduled installation"
 # Why a scheduled installation does not start while a check found another Shelly at the device's
 # address (other_shelly_found): a check keeps the plan then (the entry stays as it is), at its time it lapses
@@ -345,13 +348,14 @@ class Schedules(Installs):
     def _plan_waits_for(self, device_id: str) -> str | None:
         """Running work a due scheduled installation waits for (None: nothing): the full
         check, a schedule run or work on the device itself (device_busy: an installation,
-        a check, Reload Device Info, a restore, a restart from the app)."""
+        a check, Reload Device Info, a restore, a restart from the app, a write of its
+        settings; a code without a text of its own reads PLAN_WAIT_OTHER)."""
         if self.checking:
             return "a full check was running"
         if self.schedule_running is not None:
             return f"the schedule “{self.schedule_running}” was running"
         busy = self.device_busy(device_id)
-        return PLAN_WAIT_TEXTS[busy] if busy else None
+        return PLAN_WAIT_TEXTS.get(busy, PLAN_WAIT_OTHER) if busy else None
 
     def _plan_invalid(self, device_id: str, dev: Device, plan: dict[str, Any]) -> str | None:
         """Why a scheduled installation no longer fits its approval (None: it does):

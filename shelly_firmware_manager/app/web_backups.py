@@ -86,12 +86,13 @@ class BackupRoutes(Handlers):
         return web.json_response({"seen": True})
 
     async def backups_run(self, request: web.Request) -> web.StreamResponse:
-        """"Back up now" for several devices ({"devices": "all" or [IDs], "type": "app",
-        "native" or "default_config"}; a device backup of one device is such a run too): runs
-        in the background, progress and result per device are part of the state. A run of
-        default configurations takes [IDs] only, "acknowledged": true and "password" while a
-        chosen device has none; the password stays in memory until the run ends and no answer
-        carries it ("Cache-Control: no-store" on every answer, also the refusals: 400/409)."""
+        """Run for several devices: "Back up now" ({"devices": "all" or [IDs], "type": "app" or
+        "native"}; a device backup of one device is such a run too) or the button "Set default
+        config" (type "default_config"): runs in the background, progress and result per device
+        are part of the state. A run of default configurations takes [IDs] only, "acknowledged":
+        true and "password" while a chosen device has none; the password stays in memory until
+        the run ends and no answer carries it ("Cache-Control: no-store" on every answer, also
+        the refusals: 400/409)."""
         body = await json_body(request)
         devices, kind = body.get("devices"), body.get("type", "app")
         password, acknowledged = body.get("password"), body.get("acknowledged")

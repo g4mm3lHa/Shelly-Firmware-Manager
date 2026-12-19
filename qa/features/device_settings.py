@@ -3,20 +3,27 @@
 - Settings tab: cards "Device Settings" (after "Device Passwords"), "Home Assistant" (two
   options, the second greyed out while the first is off, the three entities) and the row
   "Action icons" of the card "Display" (opens the list of the Devices tab).
-- Dialog "Device settings": setting list, new value, tick list with "already …" and the
-  collapsed "n not possible", hints and the yellow Bluetooth proxy box, confirmation,
-  "Working on …", result with "restart required" and "Restart now" (toast).
+- Dialog "Device settings" from the Settings tab: starts with "Choose action" (nothing else
+  shown, Continue greyed out), the switch values unticked and the devices shown once a value
+  is chosen; tick list with "already …" and the collapsed "n not possible" (sub line "Gen n",
+  lowercase reasons: asleep, not reachable – state faked – and an error of the device itself at
+  the last check; a device with an error of the update server stays selectable),
+  hints and the yellow Bluetooth proxy box, confirmation with "Back" (ticks kept), "Working on …"
+  with a spinner, result with "restart required" and "Restart now" (toast).
+- "Settings are being changed" as the reason of a greyed-out action icon (state faked).
 - The button "Turn off/on on multiple devices" in a single-device popup (preset choice).
 - "HTTPS certificate" in the same dialog: list, confirmation with the required tick, progress
-  of the run ("device x of n") and its result with the full fingerprints (state faked).
+  of the run ("device x of n") and its result with the full fingerprints (state faked); the
+  reasons of devices not fine at their last check (two of them faked to take a certificate).
 - The failure of a single set-up whose certificate was sent: "Certificate sent to the Shelly".
 - The log entry of a run (expandable per device) on a desktop and a phone tile.
 - Phones: tile buttons follow the chosen action icons; the tab strip scrolls sideways.
-- "Back up now" with the type "Default configuration": list, password section, progress and
-  result (state faked).
+- "Set default config" beside "Back up now" (Backups & Config tab): list, password section,
+  progress and result with a blue Close (state faked).
 Screenshots <width>-<view>.png go to the shots directory."""
 
 import json
+import re
 from types import SimpleNamespace
 
 from playwright.sync_api import Error as PlaywrightError
@@ -33,10 +40,16 @@ from features.base import (
     wait_until,
 )
 
-SHUTTER, TERRACE, KITCHEN, LIVING, HALL = (f"{i:032x}" for i in (6, 11, 0, 1, 2))
+SHUTTER, TERRACE, KITCHEN, LIVING, HALL, FRIDGE, GUEST = (f"{i:032x}" for i in (6, 11, 0, 1, 2, 14, 19))
 SHA_A = ":".join(f"{b:02X}" for b in bytes(range(10, 42)))
 SHA_B = ":".join(f"{b:02X}" for b in bytes(range(100, 132)))
 SETTINGS = ["NTP server", "Eco mode", "Cloud", "Bluetooth", "Websocket debug log", "Access point", "HTTPS certificate"]
+CHOOSE = "Choose action"   # first entry of the setting list opened from the Settings tab
+# Reasons of devices not fine at their last check (asleep, marker unreachable, an error of the device itself)
+ASLEEP = "battery device asleep – wake it up and check it first"
+UNREACHABLE = "not reachable at the last check – check it first"
+DEVICE_ERROR = "error at the last check – check it first"
+UNSUPPORTED = "not supported by this device"   # skip text of the server (SETTING_TEXTS["unsupported"])
 GENERAL = "Every device is set and read back on its own. No device is restarted automatically."
 CERT_TIMEOUT = "The Shelly did not answer over HTTPS after its restart – nothing was pinned; check it again later"
 JOB_KEY = "shelly-firmware-manager:cert-job"   # sessionStorage key of the certificate job of a tab (certificates.js)
@@ -46,7 +59,7 @@ RESULTS = [{"id": KITCHEN, "name": "Kitchen light", "result": "ok", "message": "
             "restart_required": False},
            {"id": HALL, "name": "Hall", "result": "error", "message": "Device not reachable: timeout – nothing changed",
             "restart_required": False},
-           {"id": SHUTTER, "name": "Bedroom shutter", "result": "skipped", "message": "Not supported by this device or its firmware",
+           {"id": SHUTTER, "name": "Bedroom shutter", "result": "skipped", "message": UNSUPPORTED,
             "restart_required": False}]
 
 
@@ -59,9 +72,23 @@ def _fulfill(route, **answer):
             raise
 
 
-def _fake_state(page, fake, devices=None):
+def _health(d):
+    """Fridge not reachable at its last check (marker unreachable; in the demo its error came with
+    a failed installation, which does not block): every setting the device has gets the code
+    "unreachable", as the server gives it; Fridge and Guest room (address error of the device
+    itself, marker device_failed in the demo) could take an HTTPS certificate otherwise."""
+    if d["id"] == FRIDGE:
+        blockers = d.get("setting_blocker") or {}
+        d.update(unreachable=True, health_blocker="unreachable", setting_blocker={
+            k: v if v in ("gen1", "unsupported", "ble_auto") else "unreachable" for k, v in blockers.items()})
+    if d["id"] in (FRIDGE, GUEST):
+        d["cert_offer"] = "setup"
+
+
+def _fake_state(page, fake, devices=None, edit=None):
     """Answer /api/state with the demo's state plus the values of fake; devices: per device
-    ID values merged into that device (both dicts changed by the caller)."""
+    ID values merged into that device (both dicts changed by the caller); edit: called with
+    every device afterwards."""
 
     def state(route):
         try:
@@ -72,6 +99,8 @@ def _fake_state(page, fake, devices=None):
         s.update(fake)
         for d in s.get("devices", []):
             d.update((devices or {}).get(d["id"], {}))
+            if edit:
+                edit(d)
         _fulfill(route, json=s)
 
     page.route("**/api/state", state)
@@ -129,20 +158,40 @@ def _rows(f):
 
 
 def _device_settings(c):
-    """Dialog "Device settings" from the Settings tab: list, value, hints, not possible, Bluetooth
-    proxy box, confirmation, progress, result with restart required and "Restart now"."""
+    """Dialog "Device settings" from the Settings tab: "Choose action" first, value, hints, not
+    possible (Gen n, lowercase reasons), Bluetooth proxy box, confirmation with Back, progress
+    with spinner, result with restart required and "Restart now"."""
     case, f, page = c.case, c.f, c.page
+    _fake_state(page, {}, edit=_health)
     f.click("#tab-settings")
+    refresh_state(page, f)
     f.locator("#set-device-settings").click()
-    f.wait_for_selector("#dlg-body .bulk-row")
+    select = f.locator("#dlg-body select")
+    select.wait_for()
     d = dialog(f)
     options = f.evaluate("() => [...document.querySelector('#dlg-body select').options].map(o => o.textContent)")
-    check(f"{case}: Device settings – title, setting list, Cloud preset", d["title"] == "Device settings" and options == SETTINGS
-          and f.locator("#dlg-body select").input_value() == "cloud"
-          and f.locator("#dlg-body select").get_attribute("aria-label") == "Setting", f"{d['title']} {options}")
-    check(f"{case}: Device settings – Turn off preset, general hint, buttons", f.locator("input[name=ds-value][value=off]").is_checked()
-          and GENERAL in d["body"] and [b[0] for b in d["buttons"]] == ["Cancel", "Continue"], f"{d['buttons']} {d['body'][-300:]}")
+    check(f"{case}: Device settings – title, Choose action first, nothing preset", d["title"] == "Device settings"
+          and options == [CHOOSE, *SETTINGS] and select.input_value() == "" and select.get_attribute("aria-label") == "Setting",
+          f"{d['title']} {options} {select.input_value()}")
+    check(f"{case}: Choose action – no value, devices or hint, Continue greyed out",
+          not f.locator("input[name=ds-value]").first.is_visible() and not f.locator("#dlg-body .bulk-row").first.is_visible()
+          and GENERAL not in d["body"] and d["buttons"] == [["Cancel", False], ["Continue", True]], f"{d['buttons']} {d['body'][:200]}")
+    _shot(c, "ds-start")
+    select.select_option("cloud")
+    options = f.evaluate("() => [...document.querySelector('#dlg-body select').options].map(o => o.textContent)")
+    unticked = not any(f.locator(f"input[name=ds-value][value={v}]").is_checked() for v in ("on", "off"))
+    check(f"{case}: Cloud chosen – Choose action gone, values unticked, devices hidden, Continue greyed out", options == SETTINGS
+          and unticked and f.locator("input[name=ds-value]").first.is_visible() and not f.locator("#dlg-body .bulk-row").first.is_visible()
+          and dialog(f)["buttons"][-1] == ["Continue", True], f"{options} {unticked} {dialog(f)['buttons']}")
+    f.locator("#dlg-body label", has_text="Turn off").first.click()
+    f.wait_for_selector("#dlg-body .bulk-row")
+    d = dialog(f)
+    check(f"{case}: Turn off chosen – devices, general hint, Continue", f.locator("input[name=ds-value][value=off]").is_checked()
+          and GENERAL in d["body"] and d["buttons"] == [["Cancel", False], ["Continue", False]], f"{d['buttons']} {d['body'][-300:]}")
     rows = _rows(f)
+    entrance = [r for r in rows if r[0] == "Entrance"]
+    check(f"{case}: error of the update server at the last check (Entrance, stored version offered) – still selectable",
+          len(entrance) == 1 and entrance[0][2] == "→ turn off" and entrance[0][3] and not entrance[0][4], str(entrance))
     head = f.locator("#dlg-body .bulk-all").inner_text()
     go = [r for r in rows if r[2] == "→ turn off"]
     same = [r for r in rows if r[2] == "already off"]
@@ -155,8 +204,13 @@ def _device_settings(c):
     check(f"{case}: not possible collapsed with reasons", not off.evaluate("d => d.open") and summary.endswith("not possible"), summary)
     _shot(c, "ds-dialog")
     off.locator("summary").click()
-    reasons = {r[2] for r in _rows(f) if r[4]}
-    check(f"{case}: reasons of the devices not possible", "value unknown – reload device info" in reasons, str(reasons))
+    unfit = [r for r in _rows(f) if r[4]]
+    reasons = {r[2] for r in unfit}
+    check(f"{case}: reasons of the devices not possible (lowercase, also asleep, not reachable, error)",
+          {ASLEEP, UNREACHABLE, DEVICE_ERROR, "value unknown – reload device info"} <= reasons
+          and all(r[0].islower() for r in reasons), str(sorted(reasons - {ASLEEP, UNREACHABLE, DEVICE_ERROR})))
+    check(f"{case}: rows not possible – only Gen n below the name", unfit and all(re.fullmatch(r"Gen \d", r[1]) for r in unfit),
+          str([r[1] for r in unfit][:5]))
     off.scroll_into_view_if_needed()
     _shot(c, "ds-not-possible")
     # Bluetooth off with the proxy device ticked: yellow box
@@ -182,11 +236,18 @@ def _device_settings(c):
     wait_until(lambda: "Apply to" in str(dialog(f)["buttons"]))
     d = dialog(f)
     n = len(ticked)
-    check(f"{case}: confirmation – question, names, value list, red button",
+    check(f"{case}: confirmation – question, names, value list, Back, red button",
           f"Turn Eco mode on on {n} devices?" in d["body"] and ticked[0] in d["body"] and "New value" in d["body"]
-          and d["buttons"][-1][0] == f"Apply to {n} devices"
+          and [b[0] for b in d["buttons"]] == ["Back", f"Apply to {n} devices"]
           and "danger" in f.locator("#dlg-btns button").last.get_attribute("class"), f"{d['buttons']} {d['body'][:300]}")
     _shot(c, "ds-confirm")
+    f.locator("#dlg-btns button", has_text="Back").click()
+    wait_until(lambda: dialog(f)["title"] == "Device settings" and f.locator("#dlg-body .bulk-row").first.is_visible())
+    check(f"{case}: Back – the dialog again with Eco mode, Turn on and the same ticks", select.input_value() == "eco"
+          and f.locator("input[name=ds-value][value=on]").is_checked() and [r[0] for r in _rows(f) if r[3]] == ticked,
+          f"{select.input_value()} {[r[0] for r in _rows(f) if r[3]][:5]}")
+    f.locator("#dlg-btns button", has_text="Continue").click()
+    wait_until(lambda: "Apply to" in str(dialog(f)["buttons"]))
     held, sent = [], []
 
     def settings(route):
@@ -196,7 +257,8 @@ def _device_settings(c):
     page.route("**/api/devices/settings", settings)
     f.locator("#dlg-btns button").last.click()
     working = wait_until(lambda: held and f"Working on {n} devices" in dialog(f)["body"])
-    check(f"{case}: Working on n devices …", working, dialog(f)["body"][:100])
+    spinner = f.locator("#dlg-body div.progress[role=status] span.spinner")
+    check(f"{case}: Working on n devices … with a spinner", working and spinner.is_visible(), dialog(f)["body"][:100])
     _shot(c, "ds-working")
     body = sent[0] if sent else {}
     check(f"{case}: request – setting, value, devices, confirm", body.get("setting") == "eco" and body.get("value") is True
@@ -207,7 +269,7 @@ def _device_settings(c):
     d = dialog(f)
     check(f"{case}: result – line, counts, rows", "Eco mode → On" in d["body"] and "2 done · 1 failed · 1 skipped" in d["body"]
           and "Saved and read back · restart required to apply" in d["body"] and "Device not reachable: timeout – nothing changed" in d["body"]
-          and "Skipped: Not supported by this device or its firmware" in d["body"], d["body"][:500])
+          and f"Skipped: {UNSUPPORTED}" in d["body"], d["body"][:500])
     box = f.locator("#dlg-body .warnbox").all_inner_texts()
     check(f"{case}: result – yellow box names the device, Close and red Restart now",
           len(box) == 1 and "1 device reports that a restart is required to apply the change: Kitchen light." in box[0]
@@ -228,6 +290,23 @@ def _device_settings(c):
     f.evaluate("() => { document.getElementById('toast').hidden = true; }")   # not in the next screenshots
     page.unroute("**/api/devices/settings")
     page.unroute("**/api/devices/*/restart")
+    page.unroute("**/api/state")
+    refresh_state(page, f)
+
+
+def _setting_blocker(c):
+    """While settings of a device are being changed (edit_blocker "setting", state faked) its
+    action icons are greyed out with the reason "Settings are being changed"."""
+    case, f, page = c.case, c.f, c.page
+    _fake_state(page, {}, {HALL: {"edit_blocker": "setting", "install_blocker": "setting", "menu_blocker": "setting"}})
+    f.click("#tab-devices")
+    refresh_state(page, f)
+    icon = f.locator("#dev-cards tr", has_text="Hall").first.locator("td.c-action [aria-label^='Cloud']")
+    shown = wait_until(lambda: "Settings are being changed" in (icon.get_attribute("aria-label") or ""))
+    check(f"{case}: blocker – Settings are being changed", shown and "Not available – Settings are being changed"
+          in icon.get_attribute("aria-label"), str(icon.get_attribute("aria-label")))
+    page.unroute("**/api/state")
+    refresh_state(page, f)
 
 
 def _popup_entry(c):
@@ -266,11 +345,13 @@ def _https_run(c):
     required tick, progress and result of the run (state faked)."""
     case, f, page = c.case, c.f, c.page
     fake = {}
-    _fake_state(page, fake)
+    _fake_state(page, fake, edit=_health)
     f.click("#tab-settings")
+    refresh_state(page, f)
     f.locator("#set-device-settings").click()
-    f.wait_for_selector("#dlg-body .bulk-row")
+    f.locator("#dlg-body select").wait_for()
     f.locator("#dlg-body select").select_option("https")
+    f.wait_for_selector("#dlg-body .bulk-row")
     rows = _rows(f)
     go = [r[0] for r in rows if r[3]]
     reasons = {r[2] for r in rows if r[4]}
@@ -279,11 +360,19 @@ def _https_run(c):
           and dict((r[0], r[2]) for r in rows)["Bedroom shutter"] == "→ set up certificate", str(rows[:3]))
     check(f"{case}: HTTPS – reasons not possible", {"needs firmware 2.0 or later", "already reached over HTTPS", "not on Gen 1"} <= reasons,
           str(reasons))
+    named = dict((r[0], r[2]) for r in rows)
+    check(f"{case}: HTTPS – devices not fine at their last check", named.get("Fridge") == UNREACHABLE
+          and named.get("Guest room") == DEVICE_ERROR, f"{named.get('Fridge')} / {named.get('Guest room')}")
     body = dialog(f)["body"]
     check(f"{case}: HTTPS – no new value, explanation and yellow box", not f.locator("input[name=ds-value]").first.is_visible()
           and "The app creates an own certificate with an own key for every chosen Shelly" in body
           and "Each private key is sent to its Shelly once without encryption" in f.locator("#dlg-body .warnbox").inner_text(), body[:300])
     _shot(c, "https-list")
+    off = f.locator("#dlg-body details.bulk-off")
+    off.locator("summary").click()
+    f.locator("#dlg-body .bulk-row", has_text="Fridge").scroll_into_view_if_needed()
+    _shot(c, "https-not-possible")
+    off.locator("summary").click()
     f.locator("#dlg-btns button", has_text="Continue").click()
     wait_until(lambda: dialog(f)["title"] == "Set up HTTPS certificates?")
     d = dialog(f)
@@ -377,7 +466,7 @@ def _log_entry(c):
                or "Hall: failed" in dialog(f)["body"])
     shown = entry.inner_text() + (dialog(f)["body"] if c.width < 700 else "")
     check(f"{case}: findings per device", "Attic fan: off → on · restart required" in shown
-          and "Garden plug: skipped – Not supported by this device or its firmware" in shown
+          and f"Garden plug: skipped – {UNSUPPORTED}" in shown
           and "Hall: failed – Device not reachable: timeout" in shown, shown[:500])
     _shot(c, "log-setting-run", entry if c.width > 700 else None)
     if c.width < 700 and f.evaluate("() => document.getElementById('dlg').open"):
@@ -448,17 +537,27 @@ def _dc_devices():
 
 
 def _default_config(c):
-    """"Back up now" with the type "Default configuration" (state and answers faked): tick list
+    """"Set default config" beside "Back up now" (state and answers faked): the button, tick list
     with "n not possible", password section only with a ticked device without one, the
-    required tick, progress and result."""
+    required tick, progress and result with a blue Close."""
     case, f, page = c.case, c.f, c.page
     fake = {"default_config_manage": True, "default_config_passwords_store": True, "backup_job": None}
     _fake_state(page, fake, _dc_devices())
     f.click("#tab-backups")
     refresh_state(page, f)
-    f.locator("#bk-now").click()
-    f.locator("input[name=bk-type][value=default_config]").check()
+    config = f.locator("#bk-config")
+    wait_until(config.is_visible)
+    check(f"{case}: Set default config – button right of Back up now", config.inner_text().strip() == "Set default config"
+          and config.is_enabled() and config.evaluate("b => (b.previousElementSibling || {}).id") == "bk-now"
+          and config.locator("svg").count() == 1, config.inner_text())
+    _shot(c, "tabs-backups-config")
+    _shot(c, "bk-toolbar", config.locator("xpath=.."))
+    config.click()
     f.wait_for_selector("#dlg-body .bulk-row")
+    d = dialog(f)
+    check(f"{case}: Set default config – title, no backup type, buttons", d["title"] == "Set default config"
+          and f.locator("#dlg-body input[name=bk-type]").count() == 0 and [b[0] for b in d["buttons"]] == ["Cancel", "Set on 2 devices"],
+          f"{d['title']} {d['buttons']}")
     rows = _rows(f)
     names = {r[0]: r for r in rows}
     check(f"{case}: default configuration – rows", names["Kitchen light"][2] == "→ set default configuration" and names["Kitchen light"][3]
@@ -506,7 +605,8 @@ def _default_config(c):
     check(f"{case}: request – type, devices, password, acknowledged", body.get("type") == "default_config" and len(body.get("devices", [])) == 3
           and body.get("password") == "Secret-Default-1" and body.get("acknowledged") is True, str({k: v for k, v in body.items() if k != "password"}))
     d = dialog(f)
-    check(f"{case}: default configuration – progress", "Default configuration set · confirmed by the device" in d["body"]
+    check(f"{case}: default configuration – progress", d["title"] == "Set default config"
+          and "Default configuration set · confirmed by the device" in d["body"]
           and "Restart – waiting for the device …" in d["body"], d["body"][:400])
     _shot(c, "dc-progress")
     fake["backup_job"] = dict(job, done=3, finished=True, steps={}, results=[*job["results"],
@@ -519,6 +619,9 @@ def _default_config(c):
     check(f"{case}: default configuration – result", "3 of 3 devices now have a default configuration of today's setup (1 replaced)." in d["body"]
           and "Replaced with the current setup · confirmed by the device" in d["body"]
           and "The new password is stored encrypted in this app and used automatically." in d["body"], d["body"][:500])
+    close = f.locator("#dlg-btns button", has_text="Close")
+    check(f"{case}: default configuration – result title and blue Close", d["title"] == "Set default config"
+          and "primary" in (close.get_attribute("class") or ""), f"{d['title']} {close.get_attribute('class')}")
     _shot(c, "dc-result")
     fake["backup_job"] = None
     f.locator("#dlg-btns button", has_text="Close").click()
@@ -536,6 +639,8 @@ def device_settings(browser, out):
         _settings_cards(c)
         _device_settings(c)
         _popup_entry(c)
+        if width > 700:
+            _setting_blocker(c)
         _https_run(c)
         _log_entry(c)
         _tab_strip(c)

@@ -736,7 +736,8 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   n devices", then the result.
 - **HTTPS certificate on multiple devices (1a):** choice "HTTPS certificate" in the same dialog: explanation,
   list "Gen n · ip · HTTP" with "→ set up certificate" (or "→ set up – replaces its present certificate"),
-  not possible: already HTTPS, Gen1, battery device, firmware older than 2.0, busy. Yellow box (each key sent
+  not possible: already HTTPS, Gen1, battery device, firmware older than 2.0, asleep, not reachable or an error at
+  the last check (approved 2026-12-19), busy. Yellow box (each key sent
   unencrypted once to its Shelly, never stored; restarts one after the other) and a hint; "Continue" opens
   "Set up HTTPS certificates?" (lock) with the required tick "I understand that each key is sent unencrypted
   once", red "Set up on n devices" and "Back". Progress "Setting up certificates … device x of n" with a bar,
