@@ -11,6 +11,12 @@ from common import demo_url
 # Demo servers of the suites by slot (port = SFM_DEMO_BASE + slot, see qa/common.py)
 IDLE, MISSING, FEATURES, FIRST, PUBLIC, BACKUPS = (demo_url(slot) for slot in (1, 4, 5, 6, 7, 8))
 OVERFLOW_JS = "document.documentElement.scrollWidth - document.documentElement.clientWidth"
+# The tab strip: per tab [left, right, label cut, active] (rounded), whether the strip scrolls
+# sideways and the box of the strip (left, right) – the strip scrolls where its tabs do not fit (phones)
+TAB_STRIP_JS = """() => { const strip = document.querySelector('.tabs'), b = strip.getBoundingClientRect();
+  return {tabs: [...strip.querySelectorAll('.tab')].map(t => { const r = t.getBoundingClientRect();
+    return [Math.round(r.left), Math.round(r.right), t.scrollWidth > t.clientWidth, t.classList.contains('active')]; }),
+    scrolls: strip.scrollWidth > strip.clientWidth, box: [Math.round(b.left), Math.round(b.right)]}; }"""
 results = []  # (suite: name, ok, detail)
 SUITE = [""]  # name of the running suite (prefix of the result names)
 FULL = "--full" in sys.argv  # final gate: all viewports
@@ -38,6 +44,18 @@ def refresh_state(page, f):
     with page.expect_response("**/api/state"):
         f.evaluate("() => document.dispatchEvent(new Event('visibilitychange'))")
     page.wait_for_timeout(100)  # render after the answer (same task queue, no event to wait for)
+
+
+def tabs_fit(info, width, count=6):
+    """True if the tab strip read by TAB_STRIP_JS has count tabs with whole labels, the active
+    tab lies inside the visible part of the strip and inside the viewport, and tabs outside the
+    viewport occur only while the strip scrolls sideways."""
+    tabs, (left, right) = info["tabs"], info["box"]
+    active = [t for t in tabs if t[3]]
+    inside = all(t[0] >= 0 and t[1] <= width for t in tabs)
+    return (len(tabs) == count and not any(t[2] for t in tabs) and len(active) == 1
+            and left - 1 <= active[0][0] and active[0][1] <= right + 1 and active[0][0] >= -1 and active[0][1] <= width + 1
+            and (inside or info["scrolls"]))
 
 
 def check(name, ok, detail=""):

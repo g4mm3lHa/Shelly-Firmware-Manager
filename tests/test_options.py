@@ -378,3 +378,39 @@ def test_take_over_keeps_valid_values_only():
                                               "download_base_url": 5})
     assert dropped == ["backup_keep", "download_base_url", "pinned_certificates"]
     assert options == {**app_options.DEFAULTS, "resolve_host_names": True}
+
+
+async def test_sensor_options_are_off_and_apply_without_a_restart(net, monkeypatch):
+    """ha_sensors and ha_sensor_details: switches, off by default (also for a stored set
+    without them), shown by GET /api/settings and saved by POST /api/settings without a
+    restart, also while work runs; anything but a bool is refused."""
+    import web_settings
+    assert {"ha_sensors", "ha_sensor_details"} <= set(app_options.BOOLS) & app_options.NO_RESTART
+    assert app_options.with_defaults(dict(OPTIONS))["ha_sensors"] is False
+    assert app_options.with_defaults(dict(OPTIONS))["ha_sensor_details"] is False
+    assert not app_options.needs_restart(["ha_sensors", "ha_sensor_details"])
+    with pytest.raises(ValueError):
+        app_options.merge(app_options.with_defaults(dict(OPTIONS)), {"ha_sensors": "yes"})
+    monkeypatch.setattr(web_settings, "RESTART_DELAY_S", 0)
+    m = make_manager(net)
+    restarts = []
+
+    async def restart_app():
+        restarts.append(True)
+
+    m.restart_app = restart_app
+    client = await web_client(m)
+    try:
+        hdr = {"X-CSRF-Token": client.csrf}
+        shown = await (await client.get("/api/settings")).json()
+        assert shown["ha_sensors"] is False and shown["ha_sensor_details"] is False
+        m.installing.add(A)  # running work blocks only a save with a restart
+        r = await client.post("/api/settings", json={"ha_sensors": True, "ha_sensor_details": True}, headers=hdr)
+        assert r.status == 200 and (await r.json())["restarting"] is False
+        await asyncio.sleep(0.05)
+        assert restarts == [] and m.options["ha_sensors"] is True and m.sensors_changed.is_set()
+        stored = json.loads(data_paths.SETTINGS_FILE.read_text())
+        assert stored["ha_sensors"] is True and stored["ha_sensor_details"] is True
+    finally:
+        m.installing.discard(A)
+        await client.close()

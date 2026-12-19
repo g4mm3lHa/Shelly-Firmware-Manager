@@ -14,12 +14,22 @@ from types import SimpleNamespace
 
 from playwright.sync_api import Error as PlaywrightError
 
-from features.base import BACKUPS, FULL, OVERFLOW_JS, check, dialog, menu_items, open_page, refresh_state, wait_until
+from features.base import (
+    BACKUPS,
+    FULL,
+    OVERFLOW_JS,
+    TAB_STRIP_JS,
+    check,
+    dialog,
+    menu_items,
+    open_page,
+    refresh_state,
+    tabs_fit,
+    wait_until,
+)
 
 GERMAN = "shelly-firmware-manager:language"  # browser storage key of the language choice (i18n.js)
 TABS = ("devices", "firmware", "schedules", "backups", "logs", "settings")
-TABS_JS = """() => [...document.querySelectorAll('.tab')].map(t => { const r = t.getBoundingClientRect();
-  return [Math.round(r.left), Math.round(r.right), t.scrollWidth > t.clientWidth]; })"""
 # True if the content of a cell of a device row reaches into the next cell of the same line
 CELLS_OVERLAP_JS = """() => [...document.querySelectorAll('#bk-cards .bk-row:not(.bk-head):not(.bk-none)')].some(row => {
   const cells = [...row.querySelectorAll('.bk-c')];
@@ -774,9 +784,9 @@ def _contrast(c):
 
 
 def _languages(browser, out, width, scheme, embedded):
-    """Six tabs: every tab inside the viewport with its whole label, in English and
-    German; German terms of the Backups tab; no overflow. Only the dictionary of the page
-    language is loaded; a status message of the server is shown translated."""
+    """Six tabs: every tab with its whole label, the active one in view (the strip scrolls
+    sideways where the tabs do not fit), in English and German; German terms of the Backups tab; no overflow.
+    Only the dictionary of the page language is loaded; a status message of the server is shown translated."""
     for lang in ("en", "de"):
         case = f"backups-{lang}-{width}-{scheme}{'-embedded' if embedded else ''}"
         script = f"localStorage.setItem({json.dumps(GERMAN)}, {json.dumps(json.dumps(lang))})"
@@ -795,16 +805,16 @@ def _languages(browser, out, width, scheme, embedded):
         for tab in TABS:
             f.locator(f"#tab-{tab}").click()
             page.wait_for_timeout(200)
-            tabs = f.evaluate(TABS_JS)
-            check(f"{case}: six tabs inside the viewport, labels not cut ({tab})", len(tabs) == 6
-                  and all(left >= 0 and right <= width and not cut for left, right, cut in tabs), str(tabs))
+            tabs = f.evaluate(TAB_STRIP_JS)
+            check(f"{case}: six tabs, labels not cut, the active one in view, the strip scrolls where they do not fit ({tab})",
+                  tabs_fit(tabs, width), str(tabs))
             check(f"{case}: no overflow ({tab})", f.evaluate(OVERFLOW_JS) <= 0)
         f.locator("#tab-backups").click()
         f.wait_for_selector("#bk-cards .card.backups")
         if lang == "de":
             text = f.locator("#view-backups").inner_text()
             check(f"{case}: German terms", all(term in text for term in ("Jetzt sichern", "Kein Backup", "Verschlüsselt gespeichert")
-                                                 ) and f.locator("#tab-backups").inner_text().strip() == "Backups", text[:200])
+                                                 ) and f.locator("#tab-backups").inner_text().strip() == "Backups & Konfiguration", text[:200])
             f.locator("#bk-cards .bk-row:not(.bk-head)").first.locator(".bk-tog").click()
             f.locator("#bk-cards .bk-list .bk-item button").first.wait_for()
             text = f.locator("#bk-cards .bk-list").inner_text()

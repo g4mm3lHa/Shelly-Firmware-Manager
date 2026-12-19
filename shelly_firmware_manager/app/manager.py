@@ -154,6 +154,9 @@ class Manager(Schedules):
                     "probe_blocker": self.device_busy(key),
                     # password action for several devices: {mode: {"action", "blocker"}}
                     "bulk_step": self.bulk_steps(key),
+                    # one setting for multiple devices: why each setting cannot be changed now
+                    # ({setting: code or None}; the current values are the device fields themselves)
+                    "setting_blocker": self.setting_steps(key),
                     # Running downgrade: its target version (the offer of the last check stays offer_version)
                     "target": dev.get("pending_version") if dev.get("downgrade") else None,
                     "password_set": self.credentials.has_device_password(key),  # flag only

@@ -1,11 +1,11 @@
-# UI decisions: Backups tab
+# UI decisions: Backups & Config tab
 
 Part of `docs/UI_DECISIONS.md` (approved, binding; change only with approval, in the same commit
 as the UI change). Read when you change the Backups tab, a backup dialog or the restore.
 
-## Tab "Backups" (3.11.0, mockups `3.11.0-backups`, approved 2026-11-22)
-- **Tabs (F1):** Devices, Firmware, Schedules, Backups, Logs, Settings; phones label only
-  the active tab (see `common.md`).
+## Tab "Backups & Config" (3.11.0, mockups `3.11.0-backups`, approved 2026-11-22)
+- **Tabs (F1):** Devices, Firmware, Schedules, Backups & Config (renamed 3.16.0, approved 2026-12-19), Logs, Settings;
+  phones label only the active tab (see `common.md`).
 - **Layout (F2):** toolbar with search and filter (All, With backup, No backup, Older than
   30 days), summary "n backups of m devices · size" + lock "Stored encrypted", right
   "Back up now". Card "Backups · n" ("The newest N per device are kept"): one row per
@@ -75,7 +75,7 @@ as the UI change). Read when you change the Backups tab, a backup dialog or the 
   backups are not saved yet it opens that result with the keys.
 - **Back up now with areas (3.12.0, C1 8 c, approved 2026-11-24):** third choice "Areas"
   as in the schedule dialog, resolved to the devices when the run starts.
-- **Log (F9 a, approved 2026-11-23):** "Back up now" for several devices writes one log
+- **Log (F9 a, approved 2026-11-23):** "Back up now" for multiple devices writes one log
   entry per run ("Backup run · manual · n devices · duration · result"); it opens to one
   line per device (stored with size and parts, asleep, not backed up with the reason) and
   takes the worst result as its colour, an interrupted run is at least a warning. One
@@ -186,5 +186,23 @@ as the UI change). Read when you change the Backups tab, a backup dialog or the 
   but the device did not answer again." when it never answered) and not restored (red "…not
   restored – the restore command did not reach the device.", line "Restore").
 
+## Default configuration as third type of "Back up now" (3.16.0, mockups `3.16.0` sheets 24-30, approved 2026-12-19)
+- **Type:** radio "Default configuration" with the text "Each Shelly keeps a copy of its whole setup on itself; a
+  factory reset then restores that setup instead of emptying the device. Nothing is stored in this app. Every device
+  restarts once. Needs firmware 2.2.0 or later." Only while "Manage default configurations" is on; not in the dialog of
+  one device. No "All Shellys" / "Areas" choice: the devices are a tick list.
+- **List (section Devices):** "All devices without a default configuration (n of m)"; a device without one is ticked,
+  "Gen n · no default configuration", "→ set default configuration"; with one and a stored password unticked
+  "set on <time> – tick to replace it", ticked "→ replace with the current setup". "n not possible" folded with the
+  reason: not on Gen 1, needs firmware 2.2.0 or later, "set – its password is not stored in this app; replace it in
+  the dialog of the device", status unknown – check first, busy.
+- **Password section** (two fields, hint) only while a ticked device has no default configuration; stored passwords
+  are used for replaced devices. Yellow box (restart one after the other, access data after a factory reset), required
+  tick "I understand that the devices restart now and that a factory reset no longer empties them", one step, blue
+  "Set on n devices".
+- **Progress and result:** "Setting default configurations … x of n devices" with a bar and a list; the tab bar and
+  "Show" lead back, "Show result" after the end. Result "n of m devices now have a default configuration of today's
+  setup (k replaced)." with one line per device ("Default configuration set · confirmed by the device", "Replaced with
+  the current setup · confirmed by the device", "Not set – <error>") and a hint on the password.
 ## German (F17)
 Backups, Jetzt sichern, Wiederherstellen, Anlass, Behalten, Vor Update, Kein Backup.

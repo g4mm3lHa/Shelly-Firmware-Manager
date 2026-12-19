@@ -8,6 +8,8 @@ settings with Shellys in memory that answer a backup and a restore; docs: featur
 fewer open updates and other models, for the screenshots of the documentation; diagnosis: features
 plus Home Assistant areas, a device that did not answer, a comparison after an update, the card
 "Getting started" and a fake connection test (automatic: reachable, a chosen device: not reachable).
+features and docs also log a run of "Device settings" over multiple devices (expandable per device) and a
+check started by a Home Assistant event that was ignored (cooldown).
 Every scenario has three Shellys reached over HTTPS: Boiler and Basement with a certificate not
 trusted yet, Wallbox meter with a changed certificate (the certificates are read from memory);
 features (not diagnosis) adds Pool pump with HTTPS switched off, and complete downloads from the
@@ -398,6 +400,17 @@ if scenario in ("features", "docs"):  # backups of device settings and Shellys i
                             "parts": {"settings": True, "scripts": 1, "schedules": 1, "webhooks": 1}},
                            {"device": "Living room", "result": "stored", "severity": "success", "size": 1210,
                             "parts": {"settings": True, "scripts": 0, "schedules": 2, "webhooks": 0}}])
+if scenario in ("features", "docs"):  # one setting on multiple devices ("Device settings") and a check started by Home Assistant
+    m.events.add("setting", severity="warning", event="run", setting="Eco mode", value="on", devices=4, changed=2, failed=1, skipped=1,
+                 result="2 changed · 1 failed · 1 skipped", user="demo",
+                 findings=[{"device": "Attic fan", "result": "ok", "old": "off", "new": "on", "restart_required": True, "detail": None},
+                           {"device": "Garden plug", "result": "skipped", "old": None, "new": "on", "restart_required": None,
+                            "detail": "Not supported by this device or its firmware"},
+                           {"device": "Hall", "result": "error", "old": "off", "new": "on", "restart_required": None,
+                            "detail": "Device not reachable: timeout"},
+                           {"device": "Kitchen light", "result": "ok", "old": "off", "new": "on", "restart_required": None, "detail": None}])
+    m.events.add("check", severity="warning", trigger="ha_event", devices=0, skipped="Cooldown – at most one check every 15 minutes",
+                 result="Ignored: Cooldown – at most one check every 15 minutes", user="Home Assistant")
 # Shellys reached over HTTPS (every scenario): Boiler and Basement with a certificate not trusted
 # yet, Wallbox meter with a certificate other than the trusted one. The certificates they
 # present come from DEMO_CERTS (the demo reaches no device); probe and trust run the app's code.

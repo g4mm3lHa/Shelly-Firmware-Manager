@@ -226,3 +226,53 @@ async def test_run_timetable_wakes_on_change_and_cancels_jobs_on_stop(mgr, monke
     with pytest.raises(asyncio.CancelledError):
         await loop
     assert running.cancelled()
+
+
+async def test_sensor_loops_run_and_stop_with_the_app(app_env, monkeypatch, caplog):
+    """With the sensors on, main starts the sensor and event loops beside the schedulers; an
+    unreachable Home Assistant is only logged, and SIGTERM still ends main() normally."""
+    import logging
+
+    import manager_core
+    monkeypatch.setattr(manager_core, "SUPERVISOR", "http://127.0.0.1:9")  # nothing listens there
+    monkeypatch.setattr(main, "RECONNECT_MIN_S", 0.02)
+    data_paths.SETTINGS_FILE.write_text(json.dumps({**OPTIONS, "ha_sensors": True}))
+    caplog.set_level(logging.WARNING, logger="sfm")
+    task = asyncio.create_task(main.main())
+    await asyncio.sleep(0.5)
+    await _send_sigterm()
+    assert await asyncio.wait_for(task, 5) is None
+    messages = [r.getMessage() for r in caplog.records]
+    assert sum("Sensors not written to Home Assistant" in t for t in messages) == 1
+    assert sum("Event connection to Home Assistant lost" in t for t in messages) == 1
+
+
+async def test_sensor_loop_error_is_still_reported(app_env, monkeypatch, caplog):
+    """An unexpected error inside a round of the sensor loop or of the event connection does
+    not stop the app: each is logged once with its traceback, both loops go on after the
+    back-off (the write is tried again) and SIGTERM still ends main() normally."""
+    import logging
+
+    writes = 0
+
+    async def broken_write(_mgr):
+        nonlocal writes
+        writes += 1
+        raise RuntimeError("sensors broke")
+
+    async def broken_listen(_mgr, _connected):
+        raise RuntimeError("events broke")
+
+    monkeypatch.setattr(main, "write_states", broken_write)
+    monkeypatch.setattr(main, "listen_ha_events", broken_listen)
+    monkeypatch.setattr(main, "RECONNECT_MIN_S", 0.02)
+    data_paths.SETTINGS_FILE.write_text(json.dumps({**OPTIONS, "ha_sensors": True}))
+    caplog.set_level(logging.WARNING, logger="sfm")
+    task = asyncio.create_task(main.main())
+    await asyncio.sleep(0.5)
+    assert not task.done() and writes >= 2
+    await _send_sigterm()
+    assert await asyncio.wait_for(task, 5) is None
+    errors = [r for r in caplog.records if r.levelno == logging.ERROR and r.exc_info]
+    assert sum("updating the sensors" in r.getMessage() for r in errors) == 1
+    assert sum("event connection" in r.getMessage() for r in errors) == 1

@@ -989,6 +989,16 @@ class ManagerCore:
         # Device ID -> running step of its installation (see Installs.install_step_view; memory only)
         self.install_steps: dict[str, dict[str, Any]] = {}
         self.last_scan: int | None = None
+        # Time of the last full check that ran through (sensor last_check of Home Assistant; None:
+        # never) and whether the last full check failed; both persisted
+        self.last_full_check: int | None = None
+        self.last_check_failed = False
+        # Full check started by the event of Home Assistant (Checks.check_from_ha; memory only,
+        # cancelled by main.run_ha_events when it ends), the start of the last such check and the
+        # last time a discarded event was written to the activity log (time.monotonic)
+        self.ha_check: asyncio.Task[bool] | None = None
+        self.ha_check_at: float | None = None
+        self.ha_discard_logged_at: float | None = None
         self.devices: dict[str, Device] = {}  # HA device ID -> state
         # file name -> {"served": {ip: n}, "rejected": {ip, ...}, "attributed": {device id: n}}
         # ("attributed": GETs from an address of no known device while only that device installed the file)
@@ -1140,6 +1150,11 @@ class ManagerCore:
         # Set whenever a schedule or a scheduled installation changes: wakes the loop of
         # the Schedules tab in main.py (run_timetable)
         self.timetable_changed = asyncio.Event()
+        # Set whenever something the Home Assistant sensors show changes (check finished,
+        # check or installation started or ended, sensor options changed): wakes the
+        # sensor loop in main.py (run_ha_sensors). A separate Event because run_schedule
+        # clears schedule_changed.
+        self.sensors_changed = asyncio.Event()
         data_paths.FW_DIR.mkdir(parents=True, exist_ok=True)
         self._remove_partial_downloads()
         self.changelogs = Changelogs(data_paths.CHANGELOG_FILE)
@@ -1262,13 +1277,18 @@ class ManagerCore:
     @staticmethod
     def _check_certificates(dev: Device) -> None:
         """Drop a damaged certificate pin (tls), certificate of the last failed attempt
-        (tls_seen), marker of HTTPS switched off (https_off), of a new IP (new_ip) or of HTTPS
-        on at a Shelly reached over http (https_on) of a loaded device, with a warning (a state
+        (tls_seen), marker of HTTPS switched off (https_off), of a new IP (new_ip), of HTTPS
+        on at a Shelly reached over http (https_on) or of a removal of the certificate taken
+        without a restart (cert_removal, same shape as https_on) of a loaded device, with a warning (a state
         edited by hand); so is a damaged last complete download (served_ok). A device with a
         valid pin at an http origin (a state of an older version: a pinned device that moved
         and did not answer there) gets the https address of its IP with the marker new_ip –
-        no request with credentials goes to it over http (see Checks._kept_https)."""
-        markers = (("https_off", valid_https_off), ("new_ip", valid_https_off), ("https_on", valid_https_on))
+        no request with credentials goes to it over http (see Checks._kept_https); it loses the
+        marker https_on."""
+        markers = (
+            ("https_off", valid_https_off), ("new_ip", valid_https_off), ("https_on", valid_https_on),
+            ("cert_removal", valid_https_on),
+        )  # fmt: skip
         for key, valid in (("tls", valid_pin), ("tls_seen", valid_seen), *markers):
             if key in dev and not valid(dev[key]):
                 log.warning("%s: damaged certificate data (%s) dropped", plain(dev.get("name"), 64), key)
@@ -1277,6 +1297,7 @@ class ManagerCore:
         if valid_pin(dev.get("tls")) and isinstance(origin, str) and origin and not is_https(origin):
             dev["origin"] = https_origin(origin)
             dev["new_ip"] = {"at": int(time.time())}
+            dev.pop("https_on", None)  # marker of a Shelly reached over http only
             log.info("%s: pinned device at an http address – asked over HTTPS only", plain(dev.get("name"), 64))
         if "served_ok" in dev and not (valid_served(dev["served_ok"]) and "device" not in dev["served_ok"]):
             log.warning("%s: damaged download record dropped", plain(dev.get("name"), 64))
@@ -1376,6 +1397,9 @@ class ManagerCore:
                     dev.pop("host_name", None)
         last_scan = data.get("last_scan")
         self.last_scan = int(last_scan) if usable_time(last_scan) else None
+        last_full = data.get("last_full_check")
+        self.last_full_check = int(last_full) if usable_time(last_full) else None
+        self.last_check_failed = data.get("last_check_failed") is True
         self.firmware = data.get("firmware") or {}
         self.schedule = data["schedule"] if isinstance(data.get("schedule"), dict) else {}
         self.schedules = self._stored_schedules(data.get("schedules"))
@@ -1437,6 +1461,8 @@ class ManagerCore:
         state = {
             "devices": self.devices,
             "last_scan": self.last_scan,
+            "last_full_check": self.last_full_check,
+            "last_check_failed": self.last_check_failed,
             "firmware": self.firmware,
             "schedule": self.schedule,
             "schedules": self.schedules,
@@ -1806,11 +1832,15 @@ class ManagerCore:
             self.save()
         return changed
 
-    def options_saved(self, changed: list[str], user: str) -> None:
+    def options_saved(self, changed: list[str], user: str) -> None:  # noqa: ARG002 (user: for the layers above)
         """Saved options that need more than their new value (applied without a restart):
         the layers above extend it (switching the key storage of device backups off deletes
         the stored keys and pauses the schedules of device backups; switching the password
-        storage of default configurations off deletes the stored passwords)."""
+        storage of default configurations off deletes the stored passwords). A changed option of
+        the sensors in Home Assistant wakes their loop (sensors_changed): written, changed or
+        removed at once."""
+        if {"ha_sensors", "ha_sensor_details"} & set(changed):
+            self.sensors_changed.set()
 
     @property
     def download_base_issue(self) -> str | None:
@@ -1868,6 +1898,7 @@ class ManagerCore:
             if code:
                 raise ShellyError(self.block_text(code))
             self.progress = {"kind": kind, "total": 0, "done": 0, "errors": 0, "phase": "queued"}
+            self.sensors_changed.set()  # busy in Home Assistant from now on
             return
         if self.first_start_open:
             raise ShellyError(FIRST_START_BLOCK)
@@ -1893,6 +1924,7 @@ class ManagerCore:
         self.device_checks[device_id] = "queued"
         self.activity[device_id] = ACTIVITY_WAITING
         self.keep_section(device_id)
+        self.sensors_changed.set()  # busy in Home Assistant from now on
 
     def scan_blocker(self) -> str | None:
         """Why a full check ("Check now") cannot start now (BLOCK_* code), else None – the

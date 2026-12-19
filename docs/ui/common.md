@@ -15,7 +15,7 @@ as the UI change). Read when you change a dialog, the toolbar, card heads or too
   (new tab, `noopener noreferrer`), `card` / `cardHead` / `empty` / `emptyCard`, `isoDay`
   (YYYY-MM-DD), `labelTip` (tooltip and accessible name), `reloadAfter` (request, reload or
   error message), `reading` / `readFirst` (dialog "Reading … from the Shelly"),
-  `bulkResults` (result rows of a step over several devices).
+  `bulkResults` (result rows of a step over several devices; a row text may be nodes, e.g. the SHA-256 of a certificate).
 
 ## Dialogs (mockups approved 2026-11-12)
 - Divider lines under the title and over the buttons, titled sections, value lists
@@ -273,10 +273,11 @@ as the UI change). Read when you change a dialog, the toolbar, card heads or too
 - Device names: "Home Assistant device name: …" / "Shelly device name: …".
 
 ## Tabs, start of an installation, language (3.10.0, mockups `3.10.0`, approved 2026-11-22)
-- **Tabs (F8, F9, F11; 3.11.0 F1):** Devices, Firmware, Schedules, Backups, Logs, Settings;
-  "Schedules" with the calendar-clock icon, "Backups" with the backup-restore icon.
-  Phones: only the active tab shows its name, the others only their icon (variant B; icon
-  tabs 44 px wide, so that six tabs and the longest label fit 360 px in both languages).
+- **Tabs (F8, F9, F11; 3.11.0 F1; 3.16.0 approved 2026-12-19):** Devices, Firmware, Schedules, Backups & Config,
+  Logs, Settings; "Schedules" with the calendar-clock icon, "Backups & Config" with the backup-restore icon.
+  Phones: only the active tab shows its name, the others only their icon (variant B); the active tab keeps its
+  full name on every width. Where the strip does not fit (360 px) it swipes sideways (no visible scroll bar, no
+  sheet); the active tab is scrolled into view on a tab change and on resize.
   The device action icon for the Shelly's own schedules is named "Device schedules".
 - **Page behind a dialog (3.11.0, approved 2026-11-22):** while a dialog is open the page
   behind it does not scroll (the dialog scrolls inside); a click outside does not close
@@ -316,3 +317,8 @@ as the UI change). Read when you change a dialog, the toolbar, card heads or too
   Anzeige; unchanged: Firmware, Logs, Changelog, Downgrade, Beta, Cloud, Gen 2. The Status
   column of the Devices table is wider in German, so "Installieren" stays beside its
   pill (final build 3.10.0).
+
+## Approved details moved from DECISIONS
+- Status pill of an untrusted or changed certificate: variant C, pulsing (see `devices.md`, `cert-pulse`).
+- A "(beta)" label in red superscript only on pre-releases (see "App title" above); the user interface offers 8
+  languages (English plus seven machine translated, see "Language").

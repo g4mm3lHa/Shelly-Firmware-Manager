@@ -281,6 +281,19 @@ def _sent_texts() -> list[str]:
         manager_installs.CERT_REMOVE_REJECTED.format(error="X"),
         manager_installs.CERT_REMOVE_TIMEOUT,
         manager_installs.CERT_REMOVE_NO_RESTART.format(error="X"),
+        # One setting on multiple devices: skip reasons and device errors of the run, refusals of the route
+        *manager_devices.SETTING_TEXTS.values(),
+        manager_devices.SETTING_FAILED.format(error="X"),
+        manager_devices.SETTING_NOT_APPLIED.format(value="X"),
+        manager_devices.SETTING_UNVERIFIED,
+        "Unknown setting",
+        "The access point can only be turned off on multiple devices",
+        # HTTPS certificates on multiple devices: a device that is reached over HTTPS already is skipped
+        manager_installs.CERT_SKIP_HTTPS,
+        # Default configuration as a type of "Back up now": a device whose password is not stored, refusals of the route
+        manager_backups.DEFAULT_CONFIG_NO_PASSWORD,
+        "devices: a list of device IDs expected",
+        'type: "app", "native" or "default_config" expected',
         # A protected Shelly without a stored password
         shelly.PASSWORD_NEEDED,
         # A pinned Shelly that no longer answers over HTTPS, and the refusals of "Back to HTTP"

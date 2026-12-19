@@ -533,3 +533,174 @@ async def test_http_routes_csrf_no_store_and_no_password(net, shellys, caplog):
         assert SECRET not in logs and SECRET not in caplog.text
     finally:
         await c.close()
+
+
+# ---------------------------------------------------------------- "Back up now" of default configurations
+
+
+async def default_run(mgr, devices, password=SECRET, user="alice"):
+    """Reserve and carry out a run of default configurations; its job."""
+    ids = mgr.reserve_backup_run(devices, manager_backups.KIND_DEFAULT_CONFIG, password=password, acknowledged=True)
+    await mgr.run_backups(ids, user)
+    return mgr.backup_job
+
+
+async def test_run_sets_and_replaces_one_device_after_the_other(net, shellys, monkeypatch):
+    """The third type of "Back up now": one device after the other (each restarts once);
+    a device without a default configuration takes the typed password, one with a default
+    configuration is replaced with its stored password, a device that cannot keep one is
+    skipped with the reason. Each device is logged with the kind "config"; the run writes
+    no run entry. The typed password is stored afterwards (passwords are stored) and never
+    reaches the job, the state, the log or a file unencrypted."""
+    mgr = await checked_manager(net, shellys, default_config_manage=True, default_config_passwords_store=True)
+    kitchen, hall = fake(shellys, net, A), fake(shellys, net, B)
+    await set_default(mgr, A, password="Kitchen-first-1")
+    mgr.clear_default_config_job()
+    order, running = [], []
+    create = shelly_backup.default_config_create
+
+    async def serial(target, secret, step):
+        """Records that no two devices are set at the same time, and what each got."""
+        assert not running
+        running.append(target.origin)
+        try:
+            return await create(target, secret, step)
+        finally:
+            running.pop()
+            order.append(target.origin)
+
+    monkeypatch.setattr(shelly_backup, "default_config_create", serial)
+    before = len(mgr.events.entries)
+    job = await default_run(mgr, [B, A, C])
+    assert job["finished"] and job["kind"] == "default_config" and job["done"] == job["total"] == 3
+    assert job["devices"] == [{"id": i, "name": mgr.devices[i]["name"]} for i in (B, A, C)]
+    assert job["steps"] == {} and job["password_stored"] is True and mgr._run_password is None
+    results = {r["id"]: r for r in job["results"]}
+    assert [r["id"] for r in job["results"]] == [B, A, C] and len(order) == 2
+    assert results[B]["result"] == "set" and results[B]["severity"] == "success" and results[B]["created"]
+    assert results[A]["result"] == "replaced" and results[A]["detail"] == "" and results[A]["too_big"] is None
+    assert results[C] == {"id": C, "device": mgr.devices[C]["name"], "result": "skipped", "severity": "warning",
+                          "detail": manager_backups.DEFAULT_CONFIG_UNSUPPORTED, "too_big": None, "created": None}
+    assert hall.default_params == [{"password": SECRET}] and kitchen.default_params[-1] == {"password": "Kitchen-first-1"}
+    assert hall.restarts == 1 and kitchen.restarts == 2 and mgr.default_config_passwords.get(B) == SECRET
+    assert not mgr.restarting and mgr.default_config_view(B, mgr.devices[B])["exists"] is True
+    logged = mgr.events.entries[before:]
+    assert [(e["kind"], e["event"]) for e in logged] == [("config", "default_set")] * 2 + [("config", "default_failed")]
+    assert [e["replaced"] for e in logged] == [False, True, False]
+    mgr.save()
+    assert SECRET not in json.dumps(mgr.public_state()) and SECRET not in json.dumps(mgr.events.entries)
+    assert SECRET.encode() not in written_files()
+    mgr.clear_backup_run()
+    assert mgr.backup_job is None
+
+
+async def test_run_skips_what_cannot_be_set_and_goes_on_after_a_failure(net, shellys):
+    """Without stored passwords: a device whose default configuration is set is skipped
+    (its password is not stored here), one whose status is unknown too, one that is busy
+    as well; a device that refuses ("too big") fails on its own, the run goes on. The
+    typed password is not stored (password_stored False)."""
+    mgr = await checked_manager(net, shellys, default_config_manage=True)
+    kitchen, hall = fake(shellys, net, A), fake(shellys, net, B)
+    await set_default(mgr, A)
+    mgr.clear_default_config_job()
+    job = await default_run(mgr, [A], password=None)  # nothing new: no password needed
+    assert [r["result"] for r in job["results"]] == ["skipped"] and kitchen.restarts == 1
+    assert job["results"][0]["detail"] == manager_backups.DEFAULT_CONFIG_NO_PASSWORD
+    mgr.clear_backup_run()
+    hall.default_size = 61_234
+    job = await default_run(mgr, [B, A])
+    assert job["password_stored"] is False and kitchen.restarts == 1 and hall.restarts == 0
+    assert job["results"][1]["detail"] == manager_backups.DEFAULT_CONFIG_NO_PASSWORD
+    failed = job["results"][0]
+    assert failed["result"] == "failed" and failed["too_big"] == {"needed": 61_234, "limit": 57_344}
+    assert failed["severity"] == "warning" and "nothing was changed" in failed["detail"]
+    mgr.clear_backup_run()
+    hall.default_size = 100
+    mgr.devices[B]["default_config"].pop("status")
+    job = await default_run(mgr, [B])
+    assert job["results"][0]["detail"] == manager_backups.DEFAULT_CONFIG_UNKNOWN and hall.restarts == 0
+    mgr.clear_backup_run()
+    await mgr.check_device(B)
+    mgr.restarting[B] = asyncio.Event()  # e.g. its own dialog sets it right now
+    job = await default_run(mgr, [B])
+    assert job["results"][0]["result"] == "skipped" and hall.restarts == 0 and B in mgr.restarting
+    del mgr.restarting[B]
+    mgr.clear_backup_run()
+    assert not mgr.default_config_passwords.has(B)
+
+
+async def test_run_is_refused_before_anything_is_reserved(net, shellys):
+    """Refusals of a run of default configurations, in order: the option off, no list of
+    device IDs ("all" included), no tick, no password while a device has none, a password
+    against the rule of the device passwords; an unknown type names all three types."""
+    mgr = await checked_manager(net, shellys)
+    kind = manager_backups.KIND_DEFAULT_CONFIG
+    with pytest.raises(ShellyError, match="Default configurations are not managed"):
+        mgr.reserve_backup_run([A], kind, password=SECRET, acknowledged=True)
+    await mgr.save_options({"default_config_manage": True}, "alice")
+    for devices in ("all", [], [A, A], ["nope"], A):
+        with pytest.raises(ValueError, match="^devices: a list of device IDs expected$"):
+            mgr.reserve_backup_run(devices, kind, password=SECRET, acknowledged=True)
+    for acknowledged in (None, False, "true"):
+        with pytest.raises(ValueError, match="not acknowledged"):
+            mgr.reserve_backup_run([A], kind, password=SECRET, acknowledged=acknowledged)
+    with pytest.raises(ValueError, match="Enter the password"):
+        mgr.reserve_backup_run([A, C], kind, acknowledged=True)
+    with pytest.raises(ValueError, match="1–128 characters"):
+        mgr.reserve_backup_run([A], kind, password="x" * 129, acknowledged=True)
+    with pytest.raises(ValueError, match='^type: "app", "native" or "default_config" expected$'):
+        mgr.reserve_backup_run([A], "config")
+    assert mgr.backup_job is None and mgr._run_password is None
+    assert mgr.reserve_backup_run([A], kind, password=SECRET, acknowledged=True) == [A]
+    assert SECRET not in json.dumps(mgr.public_state())
+    assert mgr.default_config_blocker(B) == manager_backups.BLOCK_BACKUP_RUN  # its own dialog waits for the run
+    with pytest.raises(ShellyError):
+        mgr.reserve_default_config(B, SECRET, True, "alice")
+
+
+async def test_run_over_http_no_store_and_no_password(net, shellys):
+    """POST /api/backups/run with type "default_config": CSRF, the refusals (400), the start
+    (200, not cached) and no answer, the state or the log with the password."""
+    mgr = await checked_manager(net, shellys, default_config_manage=True)
+    c = await web_client(mgr)
+    hdr = {"X-CSRF-Token": c.csrf}
+    body = {"devices": [A, B], "type": "default_config", "password": SECRET, "acknowledged": True}
+    try:
+        assert (await c.post("/api/backups/run", json=body)).status == 403
+        for change in ({"acknowledged": False}, {"devices": "all"}, {"password": None}, {"type": "config"}):
+            r = await c.post("/api/backups/run", json={**body, **change}, headers=hdr)
+            assert r.status == 400 and r.headers["Cache-Control"] == "no-store" and SECRET not in await r.text()
+        r = await c.post("/api/backups/run", json=body, headers=hdr)
+        assert r.status == 200 and r.headers["Cache-Control"] == "no-store" and await r.json() == {"started": True,
+                                                                                                    "total": 2}
+        r = await c.post("/api/backups/run", json=body, headers=hdr)
+        assert r.status == 409 and r.headers["Cache-Control"] == "no-store"
+        for _ in range(300):
+            await asyncio.sleep(0.01)
+            if mgr.backup_job["finished"]:
+                break
+        state = await (await c.get("/api/state")).text()
+        job = json.loads(state)["backup_job"]
+        assert [r["result"] for r in job["results"]] == ["set", "set"] and SECRET not in state
+        assert SECRET not in json.dumps(mgr.events.entries)
+    finally:
+        await c.close()
+
+
+async def test_run_checks_a_device_again_that_failed_from_its_restart_on(net, shellys, monkeypatch):
+    """A device of a run whose restart step fails: its status is unknown; the next device
+    still gets its default configuration, and once the run has ended the failed device is
+    checked again (as after its dialog), which reads the status again."""
+    monkeypatch.setattr(manager_backups, "DEFAULT_CONFIG_RECHECK_S", 0.05)
+    monkeypatch.setattr(shelly_backup, "NATIVE_WAIT_S", 0.05)
+    mgr = await checked_manager(net, shellys, default_config_manage=True)
+    kitchen, hall = fake(shellys, net, A), fake(shellys, net, B)
+    monkeypatch.setattr(kitchen, "restart", lambda: setattr(kitchen, "uptime", 0))  # restarts, stores nothing
+    checks = len([e for e in mgr.events.entries if e["kind"] == "check"])
+    job = await default_run(mgr, [A, B])
+    first, second = job["results"]
+    assert first["result"] == "failed" and "no new default configuration" in first["detail"]
+    assert second["result"] == "set" and hall.default_exists and job["finished"]
+    assert A not in mgr.restarting and A not in mgr.device_checks
+    assert mgr.default_config_view(A, mgr.devices[A])["exists"] is False  # read again by the check
+    assert len([e for e in mgr.events.entries if e["kind"] == "check"]) == checks + 1

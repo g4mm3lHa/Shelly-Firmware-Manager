@@ -2,14 +2,16 @@
 // dialogs "Trust this certificate?", "Certificate changed", "Back to HTTP?" and "Trust n
 // certificates?", the hint lines above the device list, the section "HTTPS certificate" of the
 // device details and the dialogs that set up, replace or remove a certificate created by this
-// app. The server names the state of every device in the field cert (null
+// app, one device after the other on multiple devices (a run). The server names the state of every device in the field cert (null
 // for HTTP): {state: trusted|untrusted|changed|https_off, sha256 (pinned, "AB:CD:…"), since,
 // seen {sha256, issuer, not_before, not_after} (the certificate presented at the last failed
 // attempt), origin (app|factory|other|null: who made the pinned certificate), issuer (of the pin)};
 // https_off: the Shelly (pinned or not) refuses HTTPS while the same device answers over HTTP.
 // https_unused (bool): HTTPS is on on the Shelly, but the app reaches it over HTTP (cert stays null).
 // cert_offer (setup|manage|null) names what the app can do with the device's certificate,
-// cert_blocker why it cannot start now; the app-wide cert_job follows the one running action.
+// cert_blocker why it cannot start now; the app-wide cert_job follows the one running action: its
+// fields describe the device it works on, its run ({total, index, pending, results}) the devices of
+// a run (null for one device).
 import {
   api, attachTip, box, bulkResults, checkLine, checkbox, closeModal, confirmDialog, devUrl, el, icon, message, messageBody, modal, modalOpen, readFirst,
   section, setTip, shaRow, t, table, tn, toast, ui, valueList, warnBox,
@@ -404,10 +406,14 @@ const JOB_TITLES = {setup: [SETUP_TITLE, "lock"], replace: [REPLACE_TITLE, "lock
 const MISSING_POLLS = 3;
 // Key of the job this browser tab started (sessionStorage: kept across a reload of the page)
 const JOB_KEY = "shelly-firmware-manager:cert-job";
-/** The job this tab started: {id (the device ID = the job's id), toast (true: its dialog was
+/** The job this tab started: {id (the device ID = the job's id) or run: true (a run over several
+ *  devices; the job's id then changes with the device it works on), toast (true: its dialog was
  *  closed while it ran, its end shows a toast)}; null: none. certJobDone follows it. */
 let mine = (() => {
-  try { const v = JSON.parse(window.sessionStorage.getItem(JOB_KEY) || "null"); return v && typeof v.id === "string" ? v : null; }
+  try {
+    const v = JSON.parse(window.sessionStorage.getItem(JOB_KEY) || "null");
+    return v && (typeof v.id === "string" || v.run === true) ? v : null;
+  }
   catch (e) { return null; }   // storage blocked or damaged: nothing to follow
 })();
 // States read in a row without the job of this tab (certJobDone forgets it after MISSING_POLLS)
@@ -422,6 +428,10 @@ function keepJob(value) {
 const jobDevice = (s, job) => (s.devices || []).find(x => x.id === job.id) || (s.devices || []).find(x => x.name === job.device) || {name: job.device};
 /** Forget a finished job here and on the server (the close route has no effect while it runs). */
 const closeJob = () => { keepJob(null); return api("api/devices/certificate/close", {}).catch(() => {}); };
+/** The job of one device with the given id in the state (null: none, or a run is going on). */
+const singleJob = (s, id) => s.cert_job && s.cert_job.id === id && !s.cert_job.run ? s.cert_job : null;
+/** The run over several devices in the state (null: none). */
+const runJob = s => s.cert_job && s.cert_job.run ? s.cert_job : null;
 /** Lines of the check list per step of the job (title, text below it). */
 function stepLines(job, d) {
   const over = job.kind === "setup" ? t("Over HTTP to {ip}", {ip: d.ip || "–"}) : t("Over HTTPS to {ip}", {ip: d.ip || "–"});
@@ -432,6 +442,14 @@ function stepLines(job, d) {
   return [[t("Create key and certificate"), t("In this app, in memory only")], [t("Send both to the Shelly"), over], [t("Restart the Shelly"), null],
     [t("Read the certificate over HTTPS and compare it"), t("Trusted only if it is the one just created")]];
 }
+/** Check list of the steps of a job (current: kind, step, finished, ok) for device dev: done steps green, the
+ *  running one with a spinner (red once the job failed there), the others waiting. */
+function jobLines(current, dev) {
+  const steps = JOB_STEPS[current.kind] || JOB_STEPS.setup, failed = current.finished && !current.ok;
+  const pos = steps.indexOf(current.step), at = current.finished && current.ok ? steps.length : pos < 0 ? steps.length - 1 : pos;
+  const state = i => i < at ? "ok" : i === at ? (failed ? "err" : "run") : "wait";
+  return stepLines(current, dev).map(([name, text], i) => checkLine(state(i), name, text));
+}
 /** Progress of the certificate job of kind with the given id (the device ID; cert_job of the
  *  state): one line per step, the running one with a spinner. The dialog may be closed
  *  meanwhile – also before the state named the job – the job goes on and its end shows a toast;
@@ -441,12 +459,7 @@ function openProgress(kind, d, id) {
   head.setAttribute("role", "status");
   let job = null, missing = 0;
   const [title, titleIcon] = JOB_TITLES[kind] || JOB_TITLES.setup;
-  const draw = (current, dev) => {
-    const steps = JOB_STEPS[current.kind] || JOB_STEPS.setup, failed = current.finished && !current.ok;
-    const pos = steps.indexOf(current.step), at = current.finished && current.ok ? steps.length : pos < 0 ? steps.length - 1 : pos;
-    const state = i => i < at ? "ok" : i === at ? (failed ? "err" : "run") : "wait";
-    list.replaceChildren(...stepLines(current, dev).map(([name, text], i) => checkLine(state(i), name, text)));
-  };
+  const draw = (current, dev) => list.replaceChildren(...jobLines(current, dev));
   draw({kind, step: (JOB_STEPS[kind] || JOB_STEPS.setup)[0]}, d);
   note.textContent = t("The Shelly restarts once. This takes about a minute; you can close this dialog, the work goes on.");
   const close = async () => {
@@ -455,7 +468,7 @@ function openProgress(kind, d, id) {
   };
   modal(title(), [head, note], [{text: t("Close"), cancel: true, action: close}], titleIcon);
   follow(head, s => {
-    job = s.cert_job && s.cert_job.id === id ? s.cert_job : null;
+    job = singleJob(s, id);
     if (!job && ++missing < MISSING_POLLS) return false;   // the state may not name the job just started yet
     if (!job) { keepJob(null); closeModal(); return true; }   // closed elsewhere
     const dev = jobDevice(s, job);
@@ -476,6 +489,16 @@ const ERROR_HINTS = {
   remove: {[CERT_REMOVE_TIMEOUT]: () => [t("The removed certificate is no longer trusted."),
     t("Once the Shelly answers, its status asks you to trust its certificate or to go back to HTTP.")].join(" ")},
 };
+/** Section "Certificate sent to the Shelly" of a failed set-up or replacement whose certificate had already been
+ *  sent (sha256 set, not verified): device, validity and fingerprint with the hint how to recognise it later;
+ *  [] when nothing was sent. */
+function sentSection(job, d) {
+  if (!job.sha256 || job.ok || job.kind === "remove") return [];
+  return [section(t("Certificate sent to the Shelly"), valueList([[t("Device"), t("{name} · {ip}", {name: d.name || job.device || "–", ip: d.ip || "–"})],
+    [t("Valid"), validity(job)], shaRow(job.sha256)])),
+  el("p", t(
+    "This is the certificate the app created and sent; it is not trusted yet. If the Shelly presents a certificate with this fingerprint later (“Trust this certificate?” or the certificate details in your browser), it is this one."), "hint")];
+}
 /** Result of a finished job: the new certificate (setup, replace) with the hint on Home Assistant,
  *  the way on after a removal (blue button to "Review certificate"; back on HTTP: Close only;
  *  "Back to HTTP" while the device still shows HTTPS switched off), or the error with a hint. Every
@@ -488,7 +511,7 @@ function showResult(job, d) {
     const hint = (ERROR_HINTS[job.kind] || ERROR_HINTS.setup)[job.error];
     const error = job.error ? serverText(job.error) : t("The certificate was not changed.");
     const text = t("“{name}”: {error}", {name: d.name || job.device || "–", error});
-    modal(title(), [messageBody(text, "error"), hint ? el("p", hint(), "hint") : null].filter(Boolean), [closeButton], titleIcon);
+    modal(title(), [messageBody(text, "error"), hint ? el("p", hint(), "hint") : null, ...sentSection(job, d)].filter(Boolean), [closeButton], titleIcon);
     return;
   }
   if (job.kind === "remove") {
@@ -527,12 +550,22 @@ function showResult(job, d) {
  *  from MISSING_POLLS states in a row (closed elsewhere) is forgotten. */
 export function certJobDone(s) {
   if (!mine) return;
-  const job = s.cert_job && s.cert_job.id === mine.id ? s.cert_job : null;
+  const run = mine.run === true, job = run ? runJob(s) : singleJob(s, mine.id);
   if (!job) { if (++mineMissing >= MISSING_POLLS) keepJob(null); return; }
   mineMissing = 0;
-  if (!mine.toast) { if (!modalOpen()) openProgress(job.kind, jobDevice(s, job), job.id); return; }
+  if (!mine.toast) {
+    if (!modalOpen()) { if (run) openRunProgress(); else openProgress(job.kind, jobDevice(s, job), job.id); }
+    return;
+  }
   if (!job.finished) return;
   keepJob(null);
+  if (run) {   // the counts of the run, yellow when a device failed
+    const results = job.run.results || [], count = k => results.filter(r => r.result === k).length;
+    toast(`${RUN_RESULT_TITLE()}: ${t("{done} done · {failed} failed · {skipped} skipped",
+      {done: count("ok"), failed: count("error"), skipped: count("skipped")})}`, count("error") > 0);
+    closeJob();
+    return;
+  }
   const vars = {name: job.device};
   if (job.ok) {
     toast(job.kind === "remove" ? t("{name}: certificate removed", vars) : job.kind === "replace" ? t("{name}: certificate replaced", vars)
@@ -540,4 +573,96 @@ export function certJobDone(s) {
   }
   else toast(t("{name}: certificate action failed – {error}", {name: job.device, error: serverText(job.error) || "–"}), true);
   closeJob();
+}
+
+// ---- Set up certificates on multiple devices (a run)
+// Started from the dialog "Device settings" (choice "HTTPS certificate"): every chosen device gets
+// a certificate and a key of its own, one device after the other, exactly as the set-up of one
+// device; a device that fails or cannot be set up does not stop the run. The progress shows the
+// devices done, the running one with its four steps and the next ones; the result the full
+// fingerprint of every device (also of a certificate that was sent but could not be verified).
+const RUN_TITLE = () => t("Set up HTTPS certificates?");
+const RUN_RESULT_TITLE = () => t("Set up HTTPS certificates – result");
+// Line of a finished device of the run in the progress, by its result
+const RUN_STATES = {ok: "ok", error: "err", skipped: "warn"};
+/** Confirmation of a run over the devices with the given IDs (step 2 of "Device settings"): question, names, hint and
+ *  the required tick; red "Set up on n devices" starts it, "Back" runs back() (step 1 with the same choice). */
+export function openCertificateRun(ids, back) {
+  const devices = ids.map(id => ((ui.state && ui.state.devices) || []).find(d => d.id === id)).filter(Boolean), n = devices.length;
+  const [ack, ackLabel] = checkbox(t("I understand that each key is sent unencrypted once"));
+  confirmDialog({title: RUN_TITLE(), icon: "lock", button: tn(n, "Set up on {n} device", "Set up on {n} devices"), cancel: t("Back"), back, ack,
+    content: [messageBody(tn(n, "Set up a certificate on {n} device now? The Shelly restarts; it is not reachable for about a minute.",
+      "Set up a certificate on {n} devices now? The Shellys restart one after the other; each is not reachable for about a minute."), "warning"),
+    el("p", devices.map(d => d.name || "?").join(", "), "hint"),
+    el("p", t("Each private key travels through your network once without encryption. Every Shelly gets its own key and certificate."), "hint"),
+    ackLabel],
+    action: async () => {
+      const r = await api("api/devices/certificates/create", {devices: devices.map(d => d.id), confirm: true, acknowledged: ack.checked});
+      keepJob({run: true, toast: false}); openRunProgress(r.total || n);
+    }});
+}
+/** Line of a finished device in the progress: trusted with the short fingerprint, the error or why it was skipped. */
+function runLine(r) {
+  const text = r.result === "ok" ? (r.sha256 ? t("Answers over HTTPS · certificate trusted · {sha}", {sha: shortSha(r.sha256)})
+    : t("Answers over HTTPS · certificate trusted"))
+    : r.result === "skipped" ? t("Skipped: {reason}", {reason: serverText(r.message)}) : serverText(r.message);
+  return checkLine(RUN_STATES[r.result] || "wait", r.name || "?", text);
+}
+/** Progress of the run of this tab: "device x of n" with a bar, then "Done", the running device with its steps and
+ *  "Next". The dialog may be closed – the run goes on and its end shows a toast; once finished the result replaces it.
+ *  total: the number of devices while the state does not name the run yet. */
+function openRunProgress(total) {
+  const status = el("span"), bar = el("progress"), body = el("div");
+  const head = box("div", "progress bk-progress", el("span", null, "spinner"), status, bar);
+  head.setAttribute("role", "status");
+  if (total) { status.textContent = t("Setting up certificates … device {x} of {n}", {x: 1, n: total}); bar.max = total; bar.value = 0; }
+  let job = null, missing = 0;
+  const draw = (current, s) => {
+    const run = current.run, results = run.results || [], done = new Set(results.map(r => r.id));
+    status.textContent = t("Setting up certificates … device {x} of {n}", {x: run.index || Math.min(results.length + 1, run.total), n: run.total});
+    bar.max = run.total || 1; bar.value = results.length;
+    const dev = jobDevice(s, current), running = current.id && !done.has(current.id);
+    const next = (run.pending || []).filter(p => p.id !== current.id);
+    body.replaceChildren(...[
+      results.length ? section(t("Done"), box("ul", "prechk", ...results.map(runLine))) : null,
+      running ? section(dev.name || current.device || "–", box("ul", "prechk", ...jobLines({...current, finished: false}, dev))) : null,
+      next.length ? section(t("Next"), box("ul", "prechk", ...next.map(p => checkLine("wait", p.name || "?", t("Waiting"))))) : null].filter(Boolean));
+  };
+  const close = async () => {
+    if (job && job.finished) await closeJob(); else keepJob({run: true, toast: true});
+    closeModal();
+  };
+  modal(RUN_TITLE(), [head, body, el("p", t("The Shellys restart one after the other, about a minute per device. You can close this dialog, the work goes on."),
+    "hint")], [{text: t("Close"), cancel: true, action: close}], "lock");
+  follow(head, s => {
+    job = runJob(s);
+    if (!job && ++missing < MISSING_POLLS) return false;   // the state may not name the run just started yet
+    if (!job) { keepJob(null); closeModal(); return true; }   // closed elsewhere
+    if (job.finished) { showRunResult(job); return true; }
+    draw(job, s);
+    return false;
+  });
+}
+/** Result of a finished run per device (as the passwords of several devices): trusted with the full fingerprint, the
+ *  error (with the fingerprint of a certificate that was sent), or why it was skipped; then the hints. Every way of
+ *  closing forgets the run on the server. */
+function showRunResult(job) {
+  const results = job.run.results || [];
+  const fingerprint = (label, sha) => box("span", "cert-fp", el("span", label), el("span", sha, "mono sha"));
+  const text = r => r.result === "ok" ? [t("Answers over HTTPS · certificate trusted"), r.sha256 ? fingerprint("SHA-256", r.sha256) : null]
+    : r.result === "skipped" ? t("Skipped: {reason}", {reason: serverText(r.message)})
+    : [serverText(r.message), r.sent && r.sha256 ? fingerprint(t("Certificate sent: SHA-256"), r.sha256) : null];
+  const sentFailed = results.some(r => r.result === "error" && r.sent), trusted = results.some(r => r.result === "ok");
+  const close = async () => { await closeJob(); closeModal(); };
+  modal(RUN_RESULT_TITLE(), [...bulkResults(results, text),
+    sentFailed ? el("p", t(
+      "Check the failed Shelly, then use “Check for updates”: if it answers over HTTPS, the app asks you to trust its certificate – it is the one created here if the fingerprint matches."), "hint") : null,
+    ...(trusted ? [
+      el("p", t(
+        "The fingerprints stay in the device details (“HTTPS certificate”). Your browser shows them in the certificate details of each device page."), "hint"),
+      el("p", t("The Shellys keep HTTP on: Home Assistant keeps using HTTP, only this app uses HTTPS with the trusted certificates."), "hint"),
+      el("p", t("Tip: “Reconfigure” the Shelly integration with port 443 and “Verify SSL certificate” off – encrypted, no certificate check."),
+        "hint")]
+      : [])].filter(Boolean),
+  [{text: t("Close"), kind: "primary", cancel: true, action: close}], "lock");
 }

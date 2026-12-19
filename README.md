@@ -24,7 +24,7 @@ How this differs from the update entities of the Shelly integration is answered 
 
 <p align="center">
   <img src="docs/images/install-dialog.png" alt="Installation dialog with checks, SHA-256 and changelog" width="420">
-  <img src="docs/images/backups-phone.png" alt="Backups tab on a phone" width="250">
+  <img src="docs/images/backups-phone.png" alt="Backups & Config tab on a phone" width="250">
 </p>
 
 Six base colours (Settings → Display), each in the light and the dark theme of Home Assistant:
@@ -36,6 +36,7 @@ Six base colours (Settings → Display), each in the light and the dark theme of
 - All Shellys of the Shelly integration in one list, sorted by what needs your attention,
   with search, filters, Home Assistant areas, a security overview and CSV export.
 - Automatic check on a schedule; Home Assistant notifies you about new updates.
+- Optional sensors in Home Assistant (updates, last check, busy) and an event that starts a check.
 - Shellys only talk to Home Assistant – no internet access needed; a connection test checks it.
 - Every installation is approved by you, bound to the exact file (SHA-256) and verified
   afterwards; required intermediate versions are offered step by step.

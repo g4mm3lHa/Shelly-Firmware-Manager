@@ -32,7 +32,8 @@ Protection layers:
    device certificate confirm and the reviewed SHA-256 (a changed certificate and
    "Trust all" also acknowledged), switching a device that turned HTTPS off back to
    HTTP confirm and acknowledged, setting up, replacing or removing the HTTPS
-   certificate of a Shelly confirm and acknowledged (and "replace" matching the device)
+   certificate of a Shelly (also on multiple devices) confirm and acknowledged (and "replace"
+   matching the device), one setting on multiple devices confirm
    – checked on the server (never inferred from the UI alone).
 """
 
@@ -227,6 +228,7 @@ def build_ui_app(mgr: Manager, ingress_ip: str = INGRESS_PROXY_IP, app_version: 
     app.router.add_post("/api/devices/{id}/probe", devices.probe)
     app.router.add_post("/api/devices/certificates/trust", devices.certificates_trust)
     app.router.add_post("/api/devices/certificate/close", devices.certificate_close)
+    app.router.add_post("/api/devices/certificates/create", devices.certificates_create_many)
     app.router.add_post("/api/devices/{id}/certificate/probe", devices.certificate_probe)
     app.router.add_post("/api/devices/{id}/certificate/trust", devices.certificate_trust)
     app.router.add_post("/api/devices/{id}/certificate/http", devices.certificate_http)
@@ -251,6 +253,7 @@ def build_ui_app(mgr: Manager, ingress_ip: str = INGRESS_PROXY_IP, app_version: 
     app.router.add_post("/api/firmware/import/cancel", firmware.store_import_cancel)
     app.router.add_post("/api/first-start/skip", firmware.first_start_skip)
     app.router.add_post("/api/devices/passwords", devices.devices_passwords)
+    app.router.add_post("/api/devices/settings", devices.devices_settings)
     app.router.add_get("/api/firmware/{name}/changelog", firmware.firmware_changelog)
     app.router.add_get("/api/firmware/{name}/download", firmware.firmware_download)
     app.router.add_post("/api/firmware/{name}/delete", firmware.firmware_delete)

@@ -53,6 +53,7 @@ import aiohttp
 import shelly
 from shelly import (
     BLE_PROXY_SCRIPT,
+    AuthBlockedError,
     AuthError,
     CertificateChangedError,
     CertificateUntrustedError,
@@ -1241,6 +1242,18 @@ def native_key(value: object) -> str:
     return text
 
 
+def _starting(err: AuthError, restarted: bool, refused: bool) -> bool:
+    """Whether a refused sign-in while waiting for a restart (after Sys.CreateBackup or
+    Sys.CreateDefaultConfig) only means that the device is not ready yet: the nonce of the
+    challenge came from the process before the restart, or the clock of the starting device
+    jumped. True – ask again in the next round – unless the sign-in block of the device
+    (AuthBlockedError, HTTP 429) answered, the restart was already seen (its uptime was read
+    with these credentials) or the round before was refused as well (refused): then it is a
+    refused password, and the wait ends with it. So at most two more refused attempts reach
+    the device; certificate errors never come here (they end the wait at once)."""
+    return not isinstance(err, AuthBlockedError) and not restarted and not refused
+
+
 async def _backup_status(target: Target) -> tuple[object, object, float | None]:
     """(created, error, uptime) of the device backup as Sys.GetStatus reports it."""
     status = await target.rpc("Sys.GetStatus")
@@ -1260,7 +1273,8 @@ async def native_create(target: Target, step: Callable[[str], None]) -> tuple[by
     NATIVE_WAIT_S or delivers an archive that is not encrypted (native_encrypted). Every
     request goes through the transport of the shelly module (HTTPS with the device's pin
     where it has one); a refused password or a certificate that needs a review
-    (STOP_ERRORS) is raised at once, also while waiting for the restart."""
+    (STOP_ERRORS) is raised at once – while waiting for the restart a refused sign-in counts
+    as "not ready yet" as long as _starting says so."""
     before, _error, _uptime = await _backup_status(target)
     step(NATIVE_CREATE)
     answer = await target.rpc(NATIVE_METHOD, {"encrypt": True})
@@ -1278,15 +1292,22 @@ async def native_create(target: Target, step: Callable[[str], None]) -> tuple[by
     started = time.monotonic()
     step(NATIVE_WAIT)
     await asyncio.sleep(RESTART_FIRST_S)
-    answered = False
+    answered = refused = False  # refused: the round before was a refused sign-in
     while time.monotonic() - started < NATIVE_WAIT_S:
         try:
             created, error, uptime = await _backup_status(target)
+        except AuthError as err:
+            if not _starting(err, answered, refused):
+                raise  # a refused password: no silence, no further wait
+            refused = True
+            await asyncio.sleep(RESTART_POLL_S)
+            continue
         except STOP_ERRORS:
-            raise  # a refused password or a certificate to review: no silence, no further wait
+            raise  # a certificate to review: no silence, no further wait
         except (TimeoutError, ShellyError, aiohttp.ClientError, OSError):
             await asyncio.sleep(RESTART_POLL_S)
             continue
+        refused = False
         # Restarted: running for less time than has passed since the restart was asked for
         restarted = uptime is not None and uptime < time.monotonic() - started + RESTART_POLL_S
         answered = answered or restarted
@@ -1524,7 +1545,8 @@ async def default_config_create(
     the device's refusal (e.g. a wrong password) as DeviceError (nothing changed, no
     restart); ShellyError if the device reports an error of the default configuration after
     the restart or does not confirm it within NATIVE_WAIT_S. A refused password or a
-    certificate that needs a review (STOP_ERRORS) is raised at once, also while waiting."""
+    certificate that needs a review (STOP_ERRORS) is raised at once – while waiting for the
+    restart a refused sign-in counts as "not ready yet" as long as _starting says so."""
     before = await default_config_status(target)
     created_before = before["created"] if before and before["exists"] else None
     step(DEFAULT_REQUEST)
@@ -1543,15 +1565,22 @@ async def default_config_create(
         pass  # the device may restart before its answer arrives
     started = time.monotonic()
     await asyncio.sleep(RESTART_FIRST_S)
-    answered = False
+    answered = refused = False  # refused: the round before was a refused sign-in
     while time.monotonic() - started < NATIVE_WAIT_S:
         try:
             view, uptime = await _default_status(target)
+        except AuthError as err:
+            if not _starting(err, answered, refused):
+                raise  # a refused password: no silence, no further wait
+            refused = True
+            await asyncio.sleep(RESTART_POLL_S)
+            continue
         except STOP_ERRORS:
-            raise  # a refused password or a certificate to review: no silence, no further wait
+            raise  # a certificate to review: no silence, no further wait
         except (TimeoutError, ShellyError, aiohttp.ClientError, OSError):
             await asyncio.sleep(RESTART_POLL_S)
             continue
+        refused = False
         # Restarted: running for less time than has passed since the restart was asked for
         restarted = uptime is not None and uptime < time.monotonic() - started + RESTART_POLL_S
         answered = answered or restarted

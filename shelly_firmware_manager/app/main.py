@@ -1,5 +1,6 @@
-"""Entry point: load options, start both web servers, run the check schedule and the
-timetable of the Schedules tab (schedules and scheduled installations).
+"""Entry point: load options, start both web servers, run the check schedule, the
+timetable of the Schedules tab (schedules and scheduled installations) and the sensors
+of the app in Home Assistant (states and the check event, see ha_sensors.py).
 
 SIGTERM (stop by the Supervisor) and SIGINT shut the app down cleanly with exit
 code 0; see main()."""
@@ -11,11 +12,13 @@ import logging
 import os
 import signal
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 import aiohttp
 import app_options
+import ha_sensors
 import manager_core
 import schedule
 from aiohttp import web
@@ -26,7 +29,7 @@ from shelly import plain
 from tls import CertificatePins
 from web_ui import build_ui_app
 
-VERSION = "3.15.5"  # must match config.yaml
+VERSION = "3.16.0-rc1"  # must match config.yaml
 
 OPTIONS_FILE = Path("/data/options.json")
 UI_PORT = 8099  # Ingress (internal)
@@ -42,6 +45,21 @@ SHUTDOWN_TIMEOUT_S = 5
 # Longest single wait of the scheduler: protects against wall-clock jumps (the
 # wait itself uses the monotonic clock) while keeping idle wake-ups rare.
 MAX_IDLE_WAIT_S = 3600
+# Sensors in Home Assistant: after a wake-up the states are written this long later, so a
+# burst of changes (e.g. installations that start together) becomes one write
+SENSOR_SETTLE_S = 1.0
+# Wait before the Core WebSocket of the events is opened again: doubles after every failed
+# attempt from RECONNECT_MIN_S up to RECONNECT_MAX_S; back to the start after a connection
+# that lasted at least RECONNECT_MAX_S or after the option was turned off
+RECONNECT_MIN_S = 5.0
+RECONNECT_MAX_S = 60.0
+# How often the event loop looks at the option ha_sensors (memory only, nothing is sent)
+OPTION_POLL_S = 5.0
+# WebSocket ping interval of the event connection: a connection lost without a close
+# (e.g. Home Assistant restarted behind the proxy) is noticed within about this time
+HA_WS_HEARTBEAT_S = 30.0
+# Longest wait for each answer of the sign-in and the subscriptions
+HA_WS_ANSWER_S = 30.0
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("sfm")
@@ -182,23 +200,27 @@ async def main() -> None:
         for sig in (signal.SIGTERM, signal.SIGINT):
             loop.add_signal_handler(sig, stop.set)
         await mgr.announce_first_start()   # fresh installation: one HA notification about the import question
-        scheduler = asyncio.create_task(run_schedule(mgr))
-        timetable = asyncio.create_task(run_timetable(mgr))
+        loops = [
+            asyncio.create_task(run_schedule(mgr)),
+            asyncio.create_task(run_timetable(mgr)),
+            asyncio.create_task(run_ha_sensors(mgr)),
+            asyncio.create_task(run_ha_events(mgr)),
+        ]
         stopper = asyncio.create_task(stop.wait())
-        results: tuple[object, ...] = (None, None, None)
+        results: list[object] = []
         try:
-            await asyncio.wait({scheduler, timetable, stopper}, return_when=asyncio.FIRST_COMPLETED)
+            await asyncio.wait({*loops, stopper}, return_when=asyncio.FIRST_COMPLETED)
         finally:
             log.info("Stopping – cancelling running work and saving the state")
-            for task in (scheduler, timetable, stopper, verifier):
+            for task in (*loops, stopper, verifier):
                 task.cancel()
-            results = await asyncio.gather(scheduler, timetable, stopper, verifier, return_exceptions=True)
+            results = await asyncio.gather(*loops, stopper, verifier, return_exceptions=True)
             # Both servers in parallel: the stop needs at most one
             # SHUTDOWN_TIMEOUT_S, not one per server – well inside the 10 s of the Supervisor
             await asyncio.gather(*(runner.cleanup() for runner in runners))
             log.info("Stopped")
-        # A scheduler that ended with an error is reported (non-zero exit code)
-        for result in results[:2]:
+        # A loop that ended with an error is reported (non-zero exit code)
+        for result in results[: len(loops)]:
             if isinstance(result, Exception):
                 raise result
 
@@ -243,6 +265,246 @@ async def run_timetable(mgr: Manager) -> None:
                 )
     finally:
         await mgr.stop_timetable()
+
+
+# ------------------------------------------------------------------ Sensors in Home Assistant
+
+
+def sensors_on(mgr: Manager) -> bool:
+    """True while the option ha_sensors is on (the states are shown, the events listened to)."""
+    return mgr.options.get("ha_sensors") is True
+
+
+def sensor_states(mgr: Manager) -> dict[str, dict[str, Any]]:
+    """The states of the three entities now (ha_sensors.build_states). Each device row carries
+    only its name, shown section, hold and versions – never its ID, address or a message."""
+    rows = [
+        {
+            "name": dev.get("name"),
+            "section": mgr.shown_section(key),
+            "held": mgr.held_version(key) is not None,
+            "installed": dev.get("version"),
+            "available": dev.get("offer_version"),
+        }
+        for key, dev in mgr.devices.items()
+    ]
+    installing = [mgr.devices.get(key, {}) for key in mgr.installing]
+    return ha_sensors.build_states(
+        rows,
+        last_full_check=mgr.last_full_check,
+        last_attempt=mgr.last_scan,
+        failed=mgr.last_check_failed,
+        activity=ha_sensors.activity_of(mgr.checking, bool(mgr.device_checks), installing),
+        details=mgr.options.get("ha_sensor_details") is True,
+    )
+
+
+async def _states_request(mgr: Manager, method: str, entity_id: str, body: dict[str, Any] | None) -> int:
+    """One request to the Core API (Supervisor proxy) for the state of entity_id; its HTTP
+    status. Connection errors and timeouts are raised to the caller."""
+    async with mgr.session.request(
+        method,
+        f"{manager_core.SUPERVISOR}/core/api/states/{entity_id}",
+        headers=manager_core.supervisor_headers(mgr.token),
+        json=body,
+        timeout=manager_core.SUPERVISOR_TIMEOUT,
+    ) as resp:
+        return resp.status
+
+
+async def write_states(mgr: Manager) -> str | None:
+    """Write the states of the three entities (POST, every entity even if one fails).
+    None if Home Assistant took all of them, else the first error (the caller logs it)."""
+    error: str | None = None
+    for entity_id, state in sensor_states(mgr).items():
+        try:
+            status = await _states_request(mgr, "POST", entity_id, state)
+        except (TimeoutError, aiohttp.ClientError) as err:
+            error = error or f"{entity_id}: {err or type(err).__name__}"
+            continue
+        if status >= 400:
+            error = error or f"{entity_id}: HTTP {status}"
+    return error
+
+
+async def remove_states(mgr: Manager) -> None:
+    """Remove the three entities from Home Assistant (DELETE, once each; an entity Home
+    Assistant does not know any more counts as removed). Errors are only logged: a state
+    left behind is gone after the next start of Home Assistant."""
+    for entity_id in ha_sensors.ENTITIES:
+        try:
+            status = await _states_request(mgr, "DELETE", entity_id, None)
+        except (TimeoutError, aiohttp.ClientError) as err:
+            log.warning("Sensor %s not removed from Home Assistant: %s", entity_id, err or type(err).__name__)
+            continue
+        if status >= 400 and status != 404:
+            log.warning("Sensor %s not removed from Home Assistant: HTTP %s", entity_id, status)
+    log.info("Sensors removed from Home Assistant")
+
+
+async def run_ha_sensors(mgr: Manager) -> None:
+    """Keep the sensors of the app in Home Assistant up to date until cancelled.
+
+    While the option ha_sensors is on, all three states are written after every wake-up by
+    sensors_changed (check finished, check or installation started or ended, options changed,
+    Home Assistant started or the event connection opened anew) and at least every
+    ha_sensors.REFRESH_S. Turning the option off removes the entities once. A failed write
+    is logged once until a write succeeds again (app log only). An unexpected error of one
+    round (any Exception but the cancellation at the app stop) does not stop the app: it is
+    logged once with its traceback until a round succeeds again, and the next round follows
+    after RECONNECT_MIN_S, doubled after every failed round up to RECONNECT_MAX_S."""
+    shown = False  # states written by this run: removed when the option is turned off
+    failing = False  # the last write failed (logged once)
+    delay = RECONNECT_MIN_S  # pause after an unexpected error of a round
+    broken = False  # an unexpected error was logged and no round has succeeded since
+    while True:
+        mgr.sensors_changed.clear()
+        timeout: float | None = None
+        try:
+            if sensors_on(mgr):
+                error = await write_states(mgr)
+                if error and not failing:
+                    log.warning("Sensors not written to Home Assistant (%s) – tried again later", error)
+                elif not error and failing:
+                    log.info("Sensors written to Home Assistant again")
+                failing, shown, timeout = error is not None, True, ha_sensors.REFRESH_S
+            elif shown:
+                await remove_states(mgr)
+                failing, shown = False, False
+        except Exception:
+            if not broken:
+                log.exception("Unexpected error while updating the sensors in Home Assistant – tried again later")
+            broken = True
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, RECONNECT_MAX_S)
+            continue
+        if broken:
+            log.info("Sensors in Home Assistant updated again")
+        delay, broken = RECONNECT_MIN_S, False
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(mgr.sensors_changed.wait(), timeout=timeout)
+            await asyncio.sleep(SENSOR_SETTLE_S)  # woken by a change: let a burst settle
+
+
+async def _ha_answer(ws: aiohttp.ClientWebSocketResponse) -> list[dict[str, Any]]:
+    """The JSON objects of the next text message of Home Assistant (one object, or a list of
+    them); anything but a text message ends the connection (ConnectionError)."""
+    msg = await ws.receive()
+    if msg.type is not aiohttp.WSMsgType.TEXT:
+        raise ConnectionError(f"connection ended ({msg.type.name})")
+    data = json.loads(msg.data)
+    items = data if isinstance(data, list) else [data]
+    return [item for item in items if isinstance(item, dict)]
+
+
+async def _ha_expect(ws: aiohttp.ClientWebSocketResponse, kind: str) -> None:
+    """Wait (at most HA_WS_ANSWER_S) for a message of type kind during the sign-in."""
+    async with asyncio.timeout(HA_WS_ANSWER_S):
+        while True:
+            for item in await _ha_answer(ws):
+                if item.get("type") == kind:
+                    return
+                if item.get("type") == "auth_invalid":
+                    raise ConnectionError("authentication with Home Assistant failed")
+
+
+async def listen_ha_events(mgr: Manager, connected: Callable[[], None]) -> None:
+    """One Core WebSocket connection (Supervisor proxy) that listens for ha_sensors.CHECK_EVENT
+    and ha_sensors.STARTED_EVENT; returns when the option ha_sensors is turned off.
+
+    Sign-in as HaConnection._open (greeting auth_required, the token, auth_ok), then one
+    subscribe_events per event. An event is recognised by its subscription only: the event
+    data is never read. CHECK_EVENT starts a check (Checks.check_from_ha), STARTED_EVENT and
+    every new connection write the states anew (Home Assistant may have restarted). connected
+    is called once both subscriptions are confirmed. A lost connection, a refused
+    subscription or an unreadable message raises."""
+    ws_url = manager_core.SUPERVISOR.replace("http", "ws", 1) + "/core/websocket"
+    async with mgr.session.ws_connect(
+        ws_url, heartbeat=HA_WS_HEARTBEAT_S, timeout=aiohttp.ClientWSTimeout(ws_close=10)
+    ) as ws:
+        await _ha_expect(ws, "auth_required")
+        await ws.send_json({"type": "auth", "access_token": mgr.token})
+        await _ha_expect(ws, "auth_ok")
+        subscriptions = {1: ha_sensors.CHECK_EVENT, 2: ha_sensors.STARTED_EVENT}
+        for sub_id, event_type in subscriptions.items():
+            await ws.send_json({"id": sub_id, "type": "subscribe_events", "event_type": event_type})
+        confirmed: set[int] = set()
+        receiving: asyncio.Future[list[dict[str, Any]]] = asyncio.ensure_future(_ha_answer(ws))
+        try:
+            while sensors_on(mgr):
+                done, _ = await asyncio.wait({receiving}, timeout=OPTION_POLL_S)
+                if not done:
+                    continue
+                items = receiving.result()
+                receiving = asyncio.ensure_future(_ha_answer(ws))
+                for item in items:
+                    answer_id, kind = item.get("id"), item.get("type")
+                    if not isinstance(answer_id, int) or answer_id not in subscriptions:
+                        continue
+                    if kind == "result":
+                        if item.get("success") is not True:
+                            raise ConnectionError("subscription refused by Home Assistant")
+                        confirmed.add(answer_id)
+                        if len(confirmed) == len(subscriptions):
+                            connected()
+                            mgr.sensors_changed.set()  # Home Assistant may have restarted
+                    elif kind == "event" and subscriptions[answer_id] == ha_sensors.CHECK_EVENT:
+                        mgr.check_from_ha()
+                    elif kind == "event":
+                        mgr.sensors_changed.set()  # Home Assistant started: its states are gone
+        finally:
+            receiving.cancel()
+            await asyncio.gather(receiving, return_exceptions=True)
+
+
+async def run_ha_events(mgr: Manager) -> None:
+    """Listen for the events of Home Assistant while the option ha_sensors is on, until
+    cancelled (listen_ha_events). A lost or failed connection is opened again after
+    RECONNECT_MIN_S, doubled after every failure up to RECONNECT_MAX_S; a lost connection is
+    logged once until one is open again. An unexpected error of a connection (any Exception
+    but the cancellation at the app stop, e.g. of the check it starts) does not stop the app:
+    it is logged once with its traceback until a connection is open again, then the same
+    back-off applies. A check started by an event is cancelled with it."""
+    delay = RECONNECT_MIN_S
+    lost = False  # a failure was logged and no connection has been open since
+    quiet = False  # a connection was confirmed and logged while the option is on
+
+    def connected() -> None:
+        """Both subscriptions confirmed: logged at the first connection after the option was
+        turned on and after a logged loss."""
+        nonlocal lost, quiet
+        if lost or not quiet:
+            log.info("Listening for the check event of Home Assistant")
+        lost, quiet = False, True
+
+    try:
+        while True:
+            if not sensors_on(mgr):
+                delay, lost, quiet = RECONNECT_MIN_S, False, False
+                await asyncio.sleep(OPTION_POLL_S)
+                continue
+            opened = time.monotonic()
+            try:
+                await listen_ha_events(mgr, connected)
+                delay = RECONNECT_MIN_S
+                continue  # the option was turned off
+            except (TimeoutError, OSError, ValueError, aiohttp.ClientError) as err:
+                if not lost:
+                    log.warning("Event connection to Home Assistant lost: %s", err or type(err).__name__)
+                lost = True
+            except Exception:
+                if not lost:
+                    log.exception("Unexpected error of the event connection to Home Assistant – opened again later")
+                lost = True
+            if time.monotonic() - opened >= RECONNECT_MAX_S:
+                delay = RECONNECT_MIN_S  # it was open for a while: start the back-off anew
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, RECONNECT_MAX_S)
+    finally:
+        task = mgr.ha_check
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
 
 if __name__ == "__main__":

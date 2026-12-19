@@ -44,6 +44,7 @@ from urllib.parse import urlsplit
 import aiohttp
 import data_paths
 import device_tls
+import ha_sensors
 import manager_backups
 import schedule
 import shelly
@@ -420,6 +421,8 @@ OFFER_MESSAGES = {
 
 # User of scheduled checks and their downloads in the activity log
 SCHEDULE_USER = "Schedule"
+# Why a check event of Home Assistant is ignored within the cooldown (ha_sensors.COOLDOWN_S)
+HA_COOLDOWN = "Cooldown – at most one check every 15 minutes"
 
 # Parallel device queries of one full check. Each Shelly is a small embedded HTTP
 # server that is only asked by one request at a time; 4 devices in parallel cut
@@ -445,14 +448,18 @@ class Checks(Backups):
         Reload Device Info shifts it."""
         return schedule.seconds_until(self.schedule, now, self.tz)
 
-    async def scan(self, automatic: bool = False, user: str | None = None) -> bool:
+    async def scan(self, automatic: bool = False, user: str | None = None, trigger: str | None = None) -> bool:
         """Check all Shellys. Returns False if it could not start (another check,
         single-device checks, installations or Reload Device Info running).
         Automatic checks record their scheduled date when they are due (one attempt
         per date); one that cannot start is cancelled and logged (no retry) and
         report newly found updates as a notification in HA.
         Every check is written to the activity log with the user, "Schedule" for
-        automatic checks; its firmware downloads carry the same user."""
+        automatic checks; its firmware downloads carry the same user. trigger: log value
+        instead of the derived one ("ha_event" for a check started by Home Assistant).
+        A check that ran through sets last_full_check and clears last_check_failed, a failed
+        one sets last_check_failed (a cancelled one changes neither); the sensors in Home
+        Assistant are written after every check (sensors_changed)."""
         if automatic:
             due, _ = schedule.status(self.schedule, time.time(), self.tz)
             if due:
@@ -473,6 +480,7 @@ class Checks(Backups):
             ignored: list[str] = []
             removed: list[str] = []
             header_ignored: bool | None = None
+            completed = False
             self._scan_user = SCHEDULE_USER if automatic else user or "unknown"
             self._progress()["phase"] = "registry"
             try:
@@ -480,6 +488,7 @@ class Checks(Backups):
                 header_ignored = await self._finish_header_check()
                 self._progress()["phase"] = "changelog"
                 await self._store_changelogs(self.devices.values())
+                completed = True
             except Exception as err:  # report overall errors (e.g. registry), do not crash
                 log.exception("Check failed")
                 failure = error_text(err, 500) or type(err).__name__
@@ -488,15 +497,21 @@ class Checks(Backups):
                 # Also runs on cancellation (app stop): no device stays "checking"
                 self._end_check()
                 self.last_scan = int(time.time())
+                if completed:
+                    self.last_full_check, self.last_check_failed = self.last_scan, False
+                elif failure is not None:
+                    self.last_check_failed = True
                 self.cleanup_firmware()
                 self.save()
                 self.schedule_changed.set()
+                self.sensors_changed.set()
             self._log_check(
                 checked,
                 automatic,
                 user,
                 time.monotonic() - started,
                 failure,
+                trigger=trigger,
                 header_ignored=header_ignored,
                 ignored=ignored,
                 removed=removed,
@@ -504,6 +519,57 @@ class Checks(Backups):
         if automatic:
             await self._notify_new_updates()
         return True
+
+    def check_from_ha(self) -> bool:
+        """The event ha_sensors.CHECK_EVENT of Home Assistant (main.run_ha_events): start a full
+        check in the background (user ha_sensors.HA_USER, trigger "ha_event") – never an
+        installation. True if it started.
+
+        Nothing happens while the option ha_sensors is off. An event within
+        ha_sensors.COOLDOWN_S after the last check it started, or while the full check cannot
+        start (scan_blocker), is discarded: the first discard of a cooldown window is written to
+        the activity log (a warning), further ones within COOLDOWN_S only to the app log – an
+        automation that fires in a loop cannot flood the log."""
+        if self.options.get("ha_sensors") is not True:
+            return False
+        now = time.monotonic()
+        reason: str | None = None
+        if self.ha_check_at is not None and now - self.ha_check_at < ha_sensors.COOLDOWN_S:
+            reason = HA_COOLDOWN
+        else:
+            code = self.scan_blocker()
+            if code:
+                reason = self.block_text(code)
+        if reason is None:
+            try:
+                self.reserve_check("all")
+            except ShellyError as err:  # not expected right after scan_blocker; discarded alike
+                reason = str(err)
+        if reason is not None:
+            self._discard_ha_event(reason, now)
+            return False
+        self.ha_check_at = now
+        log.info("Check of all devices started by an event of Home Assistant")
+        self.ha_check = asyncio.create_task(self.scan(user=ha_sensors.HA_USER, trigger="ha_event"))
+        return True
+
+    def _discard_ha_event(self, reason: str, now: float) -> None:
+        """A discarded check event of Home Assistant (see check_from_ha): one activity log
+        entry per cooldown window, the app log always."""
+        log.warning("Check event of Home Assistant ignored: %s", reason)
+        logged = self.ha_discard_logged_at
+        if logged is not None and now - logged < ha_sensors.COOLDOWN_S:
+            return
+        self.ha_discard_logged_at = now
+        self.events.add(
+            "check",
+            severity="warning",
+            trigger="ha_event",
+            devices=0,
+            skipped=reason,
+            result=f"Ignored: {reason}",
+            user=ha_sensors.HA_USER,
+        )
 
     async def _wait_for_rechecks(self) -> None:
         """A scheduled check that is due while the only work running is the check of devices
@@ -611,6 +677,7 @@ class Checks(Backups):
             self._end_device_check(device_id)
             self.cleanup_firmware()
             self.save()
+            self.sensors_changed.set()  # busy and the counts in Home Assistant
         self._log_check(
             [device_id],
             False,
@@ -912,7 +979,8 @@ class Checks(Backups):
         password action, a backup run) and no installation is scheduled for it; until then
         both stay as they are. Its stored password then moves to the kept entry if that has
         none, so does its certificate pin (tls; a kept entry at an http address then gets
-        the https address of its IP and the marker new_ip, see _kept_https), and its schedules follow the kept
+        the https address of its IP and the marker new_ip and loses the marker https_on, see
+        _kept_https), and its schedules follow the kept
         entry; the pin registry is rebuilt (_rebuild_pins). Only
         the MAC address is compared, never the address (a wrong configuration may give
         several real devices one address); entries without a MAC stay as they are."""
@@ -963,6 +1031,7 @@ class Checks(Backups):
                     if isinstance(kept.get("origin"), str) and not is_https(kept["origin"]):
                         kept["origin"] = https_origin(kept["origin"])  # a pinned device never stays on http
                         kept["new_ip"] = {"at": int(time.time())}  # not answered over HTTPS there yet
+                        kept.pop("https_on", None)  # marker of a Shelly reached over http only
                 self._moved_device(other, keep)
                 log.info(
                     "%s: Home Assistant lists this Shelly twice (same MAC address) – shown once",
@@ -1957,6 +2026,7 @@ class Checks(Backups):
             trusted["issuer"] = seen["issuer"]  # clipped to ISSUER_MAX by seen_entry; no "created": the user trusted it
         dev["tls"] = trusted
         dev.pop("tls_seen", None)
+        dev.pop("cert_removal", None)  # a recorded removal (Installs) belongs to the former pin
         self._rebuild_pins()
         self.save()
         name = dev.get("name")
@@ -1976,8 +2046,9 @@ class Checks(Backups):
         same device must answer over plain HTTP (_http_same_device, without credentials;
         else ShellyError HTTP_NOT_SAME, also after a timeout on port 443). Then the origin
         becomes 'http://<ip>:80', the pin (tls), the certificate of the last failed attempt
-        (tls_seen), https_off, new_ip and https_on are dropped, the pin registry is rebuilt,
-        and the decision is logged. Refused like trust_certificate while _certificate_blocker
+        (tls_seen), https_off, new_ip, https_on and a recorded removal of the certificate
+        (cert_removal) are dropped, the pin registry is rebuilt, and the decision is logged.
+        Refused like trust_certificate while _certificate_blocker
         names a reason, with CERT_SKIP_UNKNOWN when the device left the list meanwhile, and
         with HTTP_CHECKED_MEANWHILE when a check ended during the evidence and changed its
         origin or state (no longer https_off)."""
@@ -2014,7 +2085,7 @@ class Checks(Backups):
             raise ShellyError(HTTP_CHECKED_MEANWHILE)
         host = f"[{ip}]" if ":" in ip else ip
         dev["origin"] = f"http://{host}:80"
-        for key in ("tls", "tls_seen", "https_off", "new_ip", "https_on"):
+        for key in ("tls", "tls_seen", "https_off", "new_ip", "https_on", "cert_removal"):
             dev.pop(key, None)
         self._rebuild_pins()
         self.save()
