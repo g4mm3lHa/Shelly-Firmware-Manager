@@ -4,7 +4,28 @@
 
 Release candidate. One setting, or an HTTPS certificate, can be applied to multiple
 devices in one step, and the app can report to Home Assistant with sensors. Default
-configurations join **Back up now**, and the Backups tab is now **Backups & Config**.
+configurations for multiple devices get their own button, and the Backups tab is now
+**Backups & Config**.
+
+Changes in rc2
+
+Changed
+- Tab **Backups & Config**: default configurations for multiple devices have their own
+  button **Set default config**; **Back up now** offers app and device backup again.
+- Device settings run opened from the Settings tab: no setting is preselected, the run
+  starts after choosing one. Opened from a device popup it keeps the preset.
+- Device settings and HTTPS certificate runs: asleep, unreachable and devices with an
+  error of their own at the last check are under "not possible" with the reason.
+- Device settings run: the confirmation offers **Back**, the progress shows a spinner.
+- A device is reserved while its settings are written: installation, restart and other
+  changes on it are refused meanwhile, a due scheduled installation waits.
+
+Fixed
+- Device settings run: a device without an NTP server can now get one (an empty server
+  counted as unknown value).
+- App stop with Home Assistant sensors on: the busy sensor is set to off.
+- Device settings run: reasons start in lower case, the "not possible" list shows the
+  generation only; the default configuration result closes with a blue button.
 
 Changes in rc1
 

@@ -1,5 +1,5 @@
-// Tab "Backups & Config": the stored backups of the device settings per Shelly, "Back up now"
-// (also setting default configurations, see default-config.js), download and import of
+// Tab "Backups & Config": the stored backups of the device settings per Shelly, "Back up now",
+// "Set default config" (default configurations of several devices, see default-config.js), download and import of
 // single backups, and restoring a backup to its device (preview of the differences,
 // confirmation, progress, result). The server reads, stores and writes (manager_backups);
 // the page shows its lists and the state of its two jobs (run of several devices, restore).
@@ -14,7 +14,7 @@ import {
 import {blockerText} from "./devices.js";
 import {render} from "./main.js";
 import {areaChoice} from "./overview.js";
-import {RUN_KIND, defaultConfigChoice, openDefaultRun, runProgress, runSummary} from "./default-config.js";
+import {RUN_KIND, openDefaultRun, openSetDefaultConfig, runProgress, runSummary} from "./default-config.js";
 import {serverText} from "./server-texts.js";
 
 // ---------------------------------------------------------------- Texts and small parts
@@ -231,6 +231,11 @@ export function renderBackups() {
   // while a backup run goes on, the button opens it
   const code = s.backup_blocker, blocked = !!code && code !== "backup_running";
   $("bk-now").disabled = blocked; setTip($("bk-now"), blocked ? blockerText(code, null, s) : "");
+  // "Set default config" only while the option is on; the same blockers, and none while a backup run of another kind goes on
+  // (a run of default configurations: the button opens it)
+  const config = $("bk-config"), job = s.backup_job, other = !!job && job.kind !== RUN_KIND && !job.finished;
+  config.hidden = !s.default_config_manage; config.disabled = blocked || other;
+  setTip(config, blocked ? blockerText(code, null, s) : other ? blockerText("backup_running", null, s) : "");
   const cards = jobNotes(s);
   if (v.warning) cards.push(el("div", v.warning, "warnbox"));
   if (!v.totals.count) {
@@ -488,11 +493,9 @@ const storedLine = r => `${fmtSize(r.size)} · ${partsText(r.parts)}`;
 /** Section "Backup type" (App backup preselected) and the yellow note of a device backup
  *  (restart, key, app backup instead; several: one after the other). off: why the device
  *  backup cannot be chosen (one device not detected for sure) – the option is greyed out
- *  with that reason and a hint announces the app backup. withDefault: the third type
- *  "Default configuration" (several devices, while the option "Manage default
- *  configurations" is on). Returns {node, native() (the radio of the device backup is
- *  chosen), defaultConfig() (the radio of the default configuration is chosen)}. */
-function typeChoice(name, several, off = null, withDefault = false) {
+ *  with that reason and a hint announces the app backup. Returns {node, native() (the
+ *  radio of the device backup is chosen)}. */
+function typeChoice(name, several, off = null) {
   const s = ui.state || {}, keys = !!s.backup_keys_store, parallel = s.backup_native_parallel || 1;
   const option = (title, text, checked, why) => radio(name, [box("span", "bk-type" + (why ? " off" : ""), el("strong", title), el("span", text),
     why ? el("span", why, "bk-type-why") : null)], checked);
@@ -501,11 +504,7 @@ function typeChoice(name, several, off = null, withDefault = false) {
   const [native, nativeRow] = option(t("Device backup (native)"),
     t("The device creates a complete backup itself (also cloud connection, Bluetooth pairings, Matter, energy counters). The device restarts once – relays and automations are interrupted for a moment. Needs firmware 2.2.0 or later (Gen 3, Gen 4 and current Gen 2)."),
     false, off);
-  const [config, configRow] = withDefault ? option(t("Default configuration"),
-    t("Each Shelly keeps a copy of its whole setup on itself; a factory reset then restores that setup instead of emptying the device. Nothing is stored in this app. Every device restarts once. Needs firmware 2.2.0 or later."),
-    false) : [null, null];
   app.value = "app"; native.value = "native"; native.disabled = !!off;
-  if (config) config.value = RUN_KIND;
   const note = warnBox([
     several ? t("Devices that cannot do a device backup (Gen 1, older firmware, battery devices) get an app backup without restart.")
       : t("If the device does not offer a device backup when it is asked, it gets an app backup without restart instead."),
@@ -517,9 +516,9 @@ function typeChoice(name, several, off = null, withDefault = false) {
       : t("{n} devices are backed up at the same time (Settings → Backups: “Devices backed up at the same time”).", {n: parallel})) : ""]);
   const sync = () => { note.hidden = !native.checked; };
   const instead = off ? el("p", t("This device gets an app backup – it is not restarted."), "hint") : null;
-  const node = box("div", "modes", appRow, nativeRow, note, configRow, instead);
+  const node = box("div", "modes", appRow, nativeRow, note, instead);
   node.addEventListener("change", sync); sync();
-  return {node, native: () => native.checked, defaultConfig: () => !!config && config.checked};
+  return {node, native: () => native.checked};
 }
 // Why a device cannot make a device backup (keys: the fallbacks of a run)
 const NATIVE_OFF = {gen1: t("Gen 1 devices cannot make a device backup."), battery: t("Battery devices cannot make a device backup."),
@@ -558,14 +557,12 @@ async function appBackupOne(d, back) {
       (gap ? " " + t("The actions could not be read on this device.") : ""), gap ? "warning" : "success")], [{text: t("Close"), cancel: true, action: back}], "backup");
   } catch (e) { modal(title, [messageBody(`${d.name}: ${e.message}`, "error")], [{text: t("Close"), cancel: true, action: back}], "backup"); }
 }
-/** Dialog "Back up now" of the tab: backup type, then all Shellys or chosen ones; with the
- *  type "Default configuration" the tick list of default-config.js with its password, yellow
- *  box and required tick instead, and the blue "Set on n devices". A running or finished run
- *  (its result was not looked at yet) is shown instead. */
+/** Dialog "Back up now" of the tab: backup type (app or device backup), then all Shellys or
+ *  chosen ones. A running or finished run (its result was not looked at yet) is shown instead. */
 function openBackupNow() {
   const s = ui.state;
   if (s && s.backup_job) { openRun(); return; }
-  const title = t("Back up now"), type = typeChoice("bk-type", true, null, !!(s && s.default_config_manage));
+  const title = t("Back up now"), type = typeChoice("bk-type", true);
   const devs = ((s && s.devices) || []).filter(d => !d.removed).sort((a, b) => collator.compare(String(a.name), String(b.name)));
   // With a device backup chosen: whether each device can make one (only when surely known)
   const support = d => !type.native() || d.native_backup == null ? null
@@ -574,31 +571,25 @@ function openBackupNow() {
     d => [d.ignored ? el("span", t("Ignored"), "tag warn") : null, d.battery ? el("span", t("Battery"), "tag") : null, support(d)].filter(Boolean));
   const areas = areaChoice("bk-dev", devs, t("Areas"), null);
   const modes = box("div", "modes", ...(areas ? [pick.nodes[0], ...areas.nodes, pick.nodes[1], pick.nodes[2]] : pick.nodes));
-  const config = defaultConfigChoice(devs);
   const hint = el("p",
     t("Stores the settings, scripts, schedules and webhooks of each device (Gen 1: settings and actions) encrypted in this app. Passwords (Wi-Fi, device, MQTT) are not part of a backup – a Shelly never gives them out. Nothing is changed on the devices."), "hint");
   modal(title, [
     section(t("Backup type"), type.node),
-    section(t("Devices"), modes, config.list),
-    hint, ...config.extra],
+    section(t("Devices"), modes),
+    hint],
   [{text: t("Cancel")}, {text: "", kind: "primary", action: async () => {
-    if (type.defaultConfig()) { if (await config.start()) openDefaultRun(toTab); return; }
     const ids = pick.all.checked ? "all" : (areas && areas.radio.checked ? areas.devices() : pick.ticked()).map(d => d.id);
     const native = type.native();
     if (!native && Array.isArray(ids) && ids.length === 1) { appBackupOne(devs.find(d => d.id === ids[0]), toTab); return; }
     await guarded(title, "backup", async () => { await api("api/backups/run", {devices: ids, type: native ? "native" : "app"}); openRun(); });
   }}], "backup");
-  const count = () => type.defaultConfig() ? config.count()
-    : pick.all.checked ? devs.length : areas && areas.radio.checked ? areas.devices().length : pick.ticked().length;
-  const go = gateButton(() => count() > 0 && (!type.defaultConfig() || config.ready()), type.node, modes, ...config.inputs);
+  const count = () => pick.all.checked ? devs.length : areas && areas.radio.checked ? areas.devices().length : pick.ticked().length;
+  const go = gateButton(() => count() > 0, type.node, modes);
   const sync = () => {
-    const def = type.defaultConfig();
-    modes.hidden = hint.hidden = def; config.show(def);
     pick.refresh(); if (areas) areas.refresh();
-    go.textContent = def ? tn(count(), "Set on {n} device", "Set on {n} devices") : tn(count(), "Back up 1 device", "Back up {n} devices");
+    go.textContent = tn(count(), "Back up 1 device", "Back up {n} devices");
   };
   modes.addEventListener("change", sync);
-  config.list.addEventListener("change", sync);
   type.node.addEventListener("change", sync);
   sync();
 }
@@ -1014,3 +1005,9 @@ $("bk-search").addEventListener("input", () => render(true));
 $("bk-filter").replaceWith(bkFilter.node);
 $("bk-now").prepend(icon("backup"));
 $("bk-now").onclick = openBackupNow;
+$("bk-config").prepend(icon("fileCog"));
+// While a run of default configurations exists (running, or its result not looked at yet) the button opens it
+$("bk-config").onclick = () => {
+  const job = ui.state && ui.state.backup_job;
+  if (job && job.kind === RUN_KIND) openDefaultRun(toTab); else openSetDefaultConfig(toTab);
+};

@@ -290,7 +290,7 @@ def _sent_texts() -> list[str]:
         "The access point can only be turned off on multiple devices",
         # HTTPS certificates on multiple devices: a device that is reached over HTTPS already is skipped
         manager_installs.CERT_SKIP_HTTPS,
-        # Default configuration as a type of "Back up now": a device whose password is not stored, refusals of the route
+        # Default configurations of several devices ("Set default config"): a device whose password is not stored, refusals of the route
         manager_backups.DEFAULT_CONFIG_NO_PASSWORD,
         "devices: a list of device IDs expected",
         'type: "app", "native" or "default_config" expected',

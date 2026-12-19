@@ -970,9 +970,9 @@ off deletes every stored password. The confirmation when you switch **Manage def
 configurations** on offers to store the passwords with a tick; switching **Store passwords of
 default configurations** on by itself asks for a confirmation.
 
-**Default configuration for multiple devices:** **Back up now** in the **Backups & Config** tab
-offers **Default configuration** as a third type, only while **Manage default configurations**
-is on. Tick the devices; those without a default configuration are ticked at once, devices that
+**Default configuration for multiple devices:** the button **Set default config** in the
+**Backups & Config** tab (next to **Back up now**, only while **Manage default configurations**
+is on) opens the dialog of the same name. Tick the devices; those without a default configuration are ticked at once, devices that
 have one are listed with the date and replaced only if you tick them. Devices that cannot be
 set are folded under **n not possible** with the reason: Gen1, firmware older than 2.2.0, a
 default configuration whose password is not stored in this app, status unknown, busy. The
@@ -1044,12 +1044,17 @@ turning it on needs its name and password, so use the dialog of the device. The 
 settings in the device row offer the same dialog with **Turn off on multiple devices** (setting
 and value preset, still changeable).
 
-1. Choose the setting and the new value. NTP asks for a host name or IP address.
+1. Choose the setting under **Choose action**, then the new value (from the Settings tab
+   nothing is preset; from a popup the setting and its value are). NTP asks for a host name or
+   IP address. The devices are listed once the setting and its value are chosen; for NTP the
+   list shows as soon as the setting is chosen, while the field is still empty.
 2. Tick the devices ("All devices that fit"). A device that already has the value is listed
    without a tick, as "already off"; you can tick it to write the value again. Devices the
    setting does not fit are folded under **n not possible** with the reason (not supported,
-   Bluetooth runs automatically, not on Gen1, value unknown, busy).
-3. **Continue**, check the question and **Apply to n devices**.
+   Bluetooth runs automatically, not on Gen1, battery device asleep, not reachable or an error of
+   the device itself at the last check – check the device first –, value unknown, busy).
+3. **Continue**, check the question and **Apply to n devices** (**Back** returns to the list
+   with your ticks).
 
 Each device is set and read back on its own, up to **Max. parallel installations** at the same
 time; one device that fails or does not apply the value does not stop the others. No device is
@@ -1369,12 +1374,13 @@ Gen2+ firmware is downloaded over HTTPS only.
 | Shelly update server: … (device status) | The device answered, but the app could not ask the Shelly update server or store the file it names (no answer, a connection error, a full disk). Check the internet connection and the free disk space of Home Assistant, then check again |
 | Error … Stored version X is ready and can be installed manually | The Shelly server could not be asked. Check again later, or install the stored version at your own risk |
 | Download does not match the SHA-256 named by the manufacturer's URL | The download was damaged or altered and was not stored – check again |
-| Not supported by this device or its firmware / Bluetooth runs automatically on this firmware – it has no switch / Not available on Gen1 devices / Value unknown – reload device info (Device settings) | The device is skipped in a run of **Device settings** for that reason. Reload the device info with **Check now** if the value is unknown; otherwise use the dialog of the device |
+| not supported by this device / Bluetooth runs automatically – no switch / not on Gen 1 / value unknown – reload device info (Device settings) | The device is skipped in a run of **Device settings** for that reason. Reload the device info with **Check now** if the value is unknown; otherwise use the dialog of the device |
+| battery device asleep – wake it up and check it first / not reachable at the last check – check it first / error at the last check – check it first (Device settings, HTTPS certificate) | The last check did not reach the device or ended with an error of the device itself (an error of the Shelly update server, e.g. no internet, does not count), so a run of **Device settings** or of HTTPS certificates skips it. Wake a battery device up (e.g. press its button), make sure the device is powered and in the Wi-Fi, run **Check now**, then start the run again |
 | … – nothing changed / The Shelly accepted the request but did not apply it (read back: …) – nothing changed (Device settings) | The device refused the setting or kept its old value; nothing was changed there. Check the device, then repeat the run for it |
 | Sent, but the Shelly could not be read back – check it again | The device got the setting but did not answer the read-back. Reload the device info and check the value |
 | The access point can only be turned off on multiple devices | Turning the access point on needs its name and password: use the access point form in the dialog of the device |
 | The Shelly is reached over HTTPS already | The device is skipped in a certificate run because it already uses HTTPS |
-| Set – its password is not stored in this app; replace it in the dialog of the device | **Default configuration** in **Back up now** skips the device: its password is unknown to the app. Replace the default configuration in the dialog of the device |
+| Set – its password is not stored in this app; replace it in the dialog of the device | **Set default config** skips the device: its password is unknown to the app. Replace the default configuration in the dialog of the device |
 | Many "Download rejected" lines in the app log | Only the first rejected request per address and 10 minutes is logged; the others are counted in one line |
 | Connection refused: limit of … open connections … reached from … | A program on that address held more connections to the download server than allowed (40 per address, 128 in all), e.g. a network scanner. The extra connections were closed; Shellys keep downloading. Only the first one per address and 10 minutes is logged |
 | Invalid firmware ID reported by the device (device status) | The device reported a firmware ID with characters other than letters, digits, `_` and `-`, so the Shelly update server was not asked. Reload the device information or restart the Shelly, then check again |

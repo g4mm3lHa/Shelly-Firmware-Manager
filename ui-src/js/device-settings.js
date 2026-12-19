@@ -514,9 +514,14 @@ const MULTI_HINTS = {eco: t("The Shelly may restart to apply the change."), clou
 const MULTI_GENERAL = t("Every device is set and read back on its own. No device is restarted automatically.");
 const NTP_HINT = t("Host name or IP address of the time server, as in the dialog of a single device.");
 const AP_ONLY_OFF = t("For multiple devices the access point can only be turned off. Turning it on needs its name and password – use the dialog of the device.");
-// Reason a device cannot take the setting, by the code of setting_blocker; any other code (edit_blocker) = busy or not reachable
+// Reason a device cannot take the setting, by the code of setting_blocker (the last three also of health_blocker: asleep, not
+// reachable or an error at the last check); any other code (edit_blocker) = busy or not reachable
 const MULTI_SKIPS = {unknown_value: () => t("value unknown – reload device info"), unsupported: () => t("not supported by this device"),
-  ble_auto: () => t("Bluetooth runs automatically – no switch"), gen1: () => t("not on Gen 1")};
+  ble_auto: () => t("Bluetooth runs automatically – no switch"), gen1: () => t("not on Gen 1"),
+  asleep: () => t("battery device asleep – wake it up and check it first"), unreachable: () => t("not reachable at the last check – check it first"),
+  device_error: () => t("error at the last check – check it first")};
+/** Text of a reason code of MULTI_SKIPS (any other code: busy or not reachable). */
+const skipText = code => (MULTI_SKIPS[code] || (() => t("busy or not reachable – try again later")))();
 // HTTPS certificate: what the app does, the yellow box (three paragraphs) and the hint below it
 const HTTPS_TEXT = t("The app creates an own certificate with an own key for every chosen Shelly (self-signed, EC P-256, for its IP address, valid 10 years), stores it on the Shelly and restarts it. From then on the app reaches these Shellys over HTTPS only and accepts exactly their certificates.");
 const HTTPS_WARNINGS = [
@@ -527,48 +532,58 @@ const HTTPS_HINT = t("Browsers show a warning for a self-signed certificate. If 
 /** Value of a setting as the dialogs show it: "On", "Off", the NTP server ("–": unknown or empty). */
 const valueText = (key, value) => key === "ntp" ? value || "–" : value === true ? t("On") : value === false ? t("Off") : "–";
 /** Row of a device for the setting key and the new value: fit "go" (ticked), "same" (has the value already, unticked)
- *  or "no" (not possible, greyed out), the line below the name and the text on the right. */
+ *  or "no" (not possible, greyed out; below the name only "Gen n"), the line below the name and the text on the right. */
 function multiStep(d, key, value) {
   if (key === "https") return httpsStep(d);
   const sub = t("Gen {gen} · now: {value}", {gen: d.gen || "?", value: valueText(key, d[key])});
-  // The server names the reason; while it names none, a value not read yet is unknown
-  const code = (d.setting_blocker || {})[key] ?? (d[key] == null ? "unknown_value" : null);
-  if (code) return {fit: "no", sub, step: (MULTI_SKIPS[code] || (() => t("busy or not reachable – try again later")))()};
+  // The server names the reason (none: the device fits); only a state without setting_blocker leaves a value not read as unknown
+  const code = d.setting_blocker ? d.setting_blocker[key] || null : d[key] == null ? "unknown_value" : null;
+  if (code) return {fit: "no", sub: `Gen ${d.gen || "?"}`, step: skipText(code)};
   if (key === "ntp" ? (d.ntp || "") === value : d[key] === value) {
     return {fit: "same", sub, step: key === "ntp" ? t("already set") : value ? t("already on") : t("already off")};
   }
   return {fit: "go", sub, step: key === "ntp" ? t("→ set") : value ? t("→ turn on") : t("→ turn off")};
 }
-/** Row of a device for "HTTPS certificate": only devices reached over HTTP that the app can set up (cert_offer setup)
- *  and that are free now (cert_blocker) fit. */
+/** Row of a device for "HTTPS certificate": only devices reached over HTTP that the app can set up (cert_offer setup),
+ *  that were fine at the last check (health_blocker) and that are free now (cert_blocker) fit. */
 function httpsStep(d) {
   const vars = {gen: d.gen || "?", ip: d.ip || "–"};
   const sub = d.cert ? t("Gen {gen} · {ip} · HTTPS", vars) : t("Gen {gen} · {ip} · HTTP", vars);
   const reason = d.cert ? t("already reached over HTTPS")
     : d.cert_offer !== "setup" ? (d.gen === 1 ? t("not on Gen 1") : d.battery === true ? t("not for battery devices") : t("needs firmware 2.0 or later"))
+    : d.health_blocker ? skipText(d.health_blocker)
     : d.cert_blocker ? serverText(blockerText(d.cert_blocker, d)) : null;
   if (reason) return {fit: "no", sub, step: reason};
   return {fit: "go", sub, step: d.https_unused ? t("→ set up – replaces its present certificate") : t("→ set up certificate")};
 }
-/** Dialog "Device settings": one setting for multiple devices. setting: the preset choice (a key of the list; default
- *  Cloud), value: its preset new value (true/false; NTP: the server) – both can be changed in the dialog. */
+/** Dialog "Device settings": one setting for multiple devices. setting: the preset choice (a key of the list), value: its
+ *  preset new value (true/false; NTP: the server) – both can be changed in the dialog. Without a setting (Settings tab)
+ *  the list starts with "Choose action" and nothing is preset. */
 export function bulkSettings(setting = null, value = null) {
-  multiDialog(Object.prototype.hasOwnProperty.call(MULTI_LABELS, setting || "") ? setting : "cloud", value, null);
+  const known = Object.prototype.hasOwnProperty.call(MULTI_LABELS, setting || "");
+  multiDialog(known ? setting : null, known ? value : null, null);
 }
-/** The dialog with the choice key, the value and – when coming back from the next step – the ticked device IDs. */
+/** The dialog with the choice key (null: "Choose action" first – value, devices and hints follow the choice, the switch
+ *  values start unticked and the devices show once a value is chosen), the value and – when coming back from the next
+ *  step – the ticked device IDs. */
 function multiDialog(key, value, picked) {
   const devices = [...((ui.state && ui.state.devices) || [])].sort((a, b) => collator.compare(a.name || "", b.name || ""));
-  const select = selectList(Object.entries(MULTI_LABELS), key); select.setAttribute("aria-label", t("Setting"));
+  const fresh = !key, select = selectList([...(fresh ? [["", t("Choose action")]] : []), ...Object.entries(MULTI_LABELS)], key || "");
+  select.setAttribute("aria-label", t("Setting"));
   const [on, onLabel] = radio("ds-value", t("Turn on"), value === true, "on");
-  const [off, offLabel] = radio("ds-value", t("Turn off"), value !== true, "off");
+  const [off, offLabel] = radio("ds-value", t("Turn off"), fresh ? false : value !== true, "off");
   const ntp = input("text", {value: typeof value === "string" ? value : "", maxLength: 260, autocomplete: "off", spellcheck: false});
   const switchValue = box("div", "modes", onLabel, offLabel), ntpValue = box("div", null, field(t("NTP server"), ntp), el("p", NTP_HINT, "hint"));
   const apValue = box("div", null, valueList([[t("New value"), t("Off")]]), el("p", AP_ONLY_OFF, "hint"));
   const valueSection = section(t("New value"), switchValue, ntpValue, apValue), httpsText = el("p", HTTPS_TEXT);
   const list = el("div", null, "bulk-list"), hint = el("p", null, "hint"), proxy = el("div");
+  const deviceSection = section(t("Devices"), devices.length ? list : el("p", t("No devices yet – they are found by the check."), "hint"));
   const httpsNotes = box("div", null, warnBox(HTTPS_WARNINGS), el("p", HTTPS_HINT, "hint")), error = formError();
   const choice = () => select.value;
   const newValue = () => choice() === "ntp" ? ntp.value.trim() : choice() === "ap" ? false : choice() === "https" ? null : on.checked;
+  // A switch needs one of its radios, NTP a server; the access point (off) and HTTPS have their value
+  const switchKey = () => !["ntp", "ap", "https", ""].includes(choice());
+  const hasValue = () => choice() === "ntp" ? ntp.value.trim() !== "" : !switchKey() || on.checked || off.checked;
   let rows = [];   // [checkbox, device, step] of the shown choice
   const chosen = () => rows.filter(([cb]) => cb.checked).map(([, d]) => d);
   const update = () => {
@@ -577,7 +592,7 @@ function multiDialog(key, value, picked) {
     proxy.replaceChildren(...(proxies ? [warnBox([tn(proxies,
       "Home Assistant uses {n} of these Shellys as a Bluetooth proxy and turns Bluetooth on again there. To switch it off for good, first set “Bluetooth scanner mode” to “Disabled” in the options of the device in the Shelly integration.",
       "Home Assistant uses {n} of these Shellys as Bluetooth proxies and turns Bluetooth on again there. To switch it off for good, first set “Bluetooth scanner mode” to “Disabled” in the options of the device in the Shelly integration.")])] : []));
-    gateButton(() => chosen().length > 0);
+    gateButton(() => !!choice() && hasValue() && chosen().length > 0);
   };
   // keep: the ticks of devices whose row stays the same are kept (typing the NTP server); else every row starts anew
   const fill = keep => {
@@ -602,18 +617,19 @@ function multiDialog(key, value, picked) {
     update();
   };
   // The parts of the chosen setting: its new value (none for HTTPS), its hints
+  // nothing but the list while no setting is chosen; the devices of a switch once one of its values is chosen
   const layout = () => {
-    const k = choice(), https = k === "https";
-    valueSection.hidden = https; switchValue.hidden = k === "ntp" || k === "ap"; ntpValue.hidden = k !== "ntp"; apValue.hidden = k !== "ap";
-    httpsText.hidden = httpsNotes.hidden = !https; hint.hidden = https;
+    const k = choice(), https = k === "https", none = !k;
+    valueSection.hidden = https || none; switchValue.hidden = k === "ntp" || k === "ap"; ntpValue.hidden = k !== "ntp"; apValue.hidden = k !== "ap";
+    httpsText.hidden = httpsNotes.hidden = !https; hint.hidden = https || none;
     hint.textContent = [MULTI_HINTS[k], MULTI_GENERAL].filter(Boolean).join(" ");
+    deviceSection.hidden = none || (switchKey() && !on.checked && !off.checked);
   };
-  select.onchange = () => { layout(); fill(false); };
-  on.onchange = off.onchange = () => fill(false);
+  // "Choose action" leaves the list once a setting is chosen
+  select.onchange = () => { if (select.options[0].value === "") select.options[0].remove(); layout(); fill(false); };
+  on.onchange = off.onchange = () => { layout(); fill(false); };
   ntp.oninput = () => fill(true);
-  modal(MULTI_TITLE, [section(t("Setting"), select), valueSection, httpsText,
-    section(t("Devices"), devices.length ? list : el("p", t("No devices yet – they are found by the check."), "hint")),
-    hint, proxy, httpsNotes, error.line],
+  modal(MULTI_TITLE, [section(t("Setting"), select), valueSection, httpsText, deviceSection, hint, proxy, httpsNotes, error.line],
   [{text: t("Cancel")}, {text: t("Continue"), kind: "primary", action: () => {
     const k = choice(), v = newValue(), ticked = chosen();
     if (!ticked.length) { error.show(t("No device selected.")); return; }
@@ -629,11 +645,14 @@ function multiConfirm(key, value, picked) {
   const question = key === "ntp" ? tn(n, "Set {setting} on {n} device?", "Set {setting} on {n} devices?", vars)
     : value ? tn(n, "Turn {setting} on on {n} device?", "Turn {setting} on on {n} devices?", vars)
     : tn(n, "Turn {setting} off on {n} device?", "Turn {setting} off on {n} devices?", vars);
-  confirmDialog({title: MULTI_TITLE, icon: "tune", button: tn(n, "Apply to {n} device", "Apply to {n} devices"),
+  confirmDialog({title: MULTI_TITLE, icon: "tune", button: tn(n, "Apply to {n} device", "Apply to {n} devices"), cancel: t("Back"),
+    back: () => multiDialog(key, value, new Set(picked.map(d => d.id))),
     content: [el("p", question), el("p", picked.map(d => d.name || "?").join(", "), "hint"),
       valueList([[t("Setting"), MULTI_LABELS[key]], [t("New value"), valueText(key, value)]]), el("p", MULTI_GENERAL, "hint")],
     action: async () => {
-      modal(MULTI_TITLE, [el("p", t("Working on {count} …", {count: tn(n, "1 device", "{n} devices")}), "hint")], [], "tune");
+      const working = box("div", "progress", el("span", null, "spinner"), el("span", t("Working on {count} …", {count: tn(n, "1 device", "{n} devices")})));
+      working.setAttribute("role", "status");
+      modal(MULTI_TITLE, [working], [], "tune");
       const r = await api("api/devices/settings", {setting: key, value, devices: picked.map(d => d.id), confirm: true});
       multiResult(key, value, r.results || []);
     }});

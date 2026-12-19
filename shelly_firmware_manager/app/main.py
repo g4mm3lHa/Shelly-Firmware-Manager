@@ -29,7 +29,7 @@ from shelly import plain
 from tls import CertificatePins
 from web_ui import build_ui_app
 
-VERSION = "3.16.0-rc1"  # must match config.yaml
+VERSION = "3.16.0-rc2"  # must match config.yaml
 
 OPTIONS_FILE = Path("/data/options.json")
 UI_PORT = 8099  # Ingress (internal)
@@ -48,6 +48,8 @@ MAX_IDLE_WAIT_S = 3600
 # Sensors in Home Assistant: after a wake-up the states are written this long later, so a
 # burst of changes (e.g. installations that start together) becomes one write
 SENSOR_SETTLE_S = 1.0
+# Longest wait at the app stop for Home Assistant to take the busy sensor "off" (run_ha_sensors)
+SENSOR_STOP_S = 3
 # Wait before the Core WebSocket of the events is opened again: doubles after every failed
 # attempt from RECONNECT_MIN_S up to RECONNECT_MAX_S; back to the start after a connection
 # that lasted at least RECONNECT_MAX_S or after the option was turned off
@@ -215,8 +217,9 @@ async def main() -> None:
             for task in (*loops, stopper, verifier):
                 task.cancel()
             results = await asyncio.gather(*loops, stopper, verifier, return_exceptions=True)
-            # Both servers in parallel: the stop needs at most one
-            # SHUTDOWN_TIMEOUT_S, not one per server – well inside the 10 s of the Supervisor
+            # Both servers in parallel: one SHUTDOWN_TIMEOUT_S (5 s), not one per server. With the
+            # wait of the loops above for the busy sensor (at most SENSOR_STOP_S, 3 s) the stop takes
+            # up to 8 s plus saving the state, inside the 10 s of the Supervisor
             await asyncio.gather(*(runner.cleanup() for runner in runners))
             log.info("Stopped")
         # A loop that ended with an error is reported (non-zero exit code)
@@ -352,38 +355,64 @@ async def run_ha_sensors(mgr: Manager) -> None:
     is logged once until a write succeeds again (app log only). An unexpected error of one
     round (any Exception but the cancellation at the app stop) does not stop the app: it is
     logged once with its traceback until a round succeeds again, and the next round follows
-    after RECONNECT_MIN_S, doubled after every failed round up to RECONNECT_MAX_S."""
+    after RECONNECT_MIN_S, doubled after every failed round up to RECONNECT_MAX_S.
+    Cancelled at the app stop while the states are shown, the busy sensor is written "off"
+    first (stop_busy, at most SENSOR_STOP_S), so Home Assistant does not keep showing work of
+    a stopped app; then the cancellation goes on."""
     shown = False  # states written by this run: removed when the option is turned off
     failing = False  # the last write failed (logged once)
     delay = RECONNECT_MIN_S  # pause after an unexpected error of a round
     broken = False  # an unexpected error was logged and no round has succeeded since
-    while True:
-        mgr.sensors_changed.clear()
-        timeout: float | None = None
-        try:
-            if sensors_on(mgr):
-                error = await write_states(mgr)
-                if error and not failing:
-                    log.warning("Sensors not written to Home Assistant (%s) – tried again later", error)
-                elif not error and failing:
-                    log.info("Sensors written to Home Assistant again")
-                failing, shown, timeout = error is not None, True, ha_sensors.REFRESH_S
-            elif shown:
-                await remove_states(mgr)
-                failing, shown = False, False
-        except Exception:
-            if not broken:
-                log.exception("Unexpected error while updating the sensors in Home Assistant – tried again later")
-            broken = True
-            await asyncio.sleep(delay)
-            delay = min(delay * 2, RECONNECT_MAX_S)
-            continue
-        if broken:
-            log.info("Sensors in Home Assistant updated again")
-        delay, broken = RECONNECT_MIN_S, False
-        with contextlib.suppress(TimeoutError):
-            await asyncio.wait_for(mgr.sensors_changed.wait(), timeout=timeout)
-            await asyncio.sleep(SENSOR_SETTLE_S)  # woken by a change: let a burst settle
+    try:
+        while True:
+            mgr.sensors_changed.clear()
+            timeout: float | None = None
+            try:
+                if sensors_on(mgr):
+                    error = await write_states(mgr)
+                    if error and not failing:
+                        log.warning("Sensors not written to Home Assistant (%s) – tried again later", error)
+                    elif not error and failing:
+                        log.info("Sensors written to Home Assistant again")
+                    failing, shown, timeout = error is not None, True, ha_sensors.REFRESH_S
+                elif shown:
+                    await remove_states(mgr)
+                    failing, shown = False, False
+            except Exception:
+                if not broken:
+                    log.exception("Unexpected error while updating the sensors in Home Assistant – tried again later")
+                broken = True
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, RECONNECT_MAX_S)
+                continue
+            if broken:
+                log.info("Sensors in Home Assistant updated again")
+            delay, broken = RECONNECT_MIN_S, False
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(mgr.sensors_changed.wait(), timeout=timeout)
+                await asyncio.sleep(SENSOR_SETTLE_S)  # woken by a change: let a burst settle
+    except asyncio.CancelledError:
+        if shown:
+            await stop_busy(mgr)
+        raise
+
+
+async def stop_busy(mgr: Manager) -> None:
+    """Write the busy sensor "off" (no activity) at the app stop, waiting at most SENSOR_STOP_S
+    for Home Assistant; a failure, no answer or an unexpected error is only logged (the stop
+    goes on)."""
+    state = sensor_states(mgr)[ha_sensors.SENSOR_BUSY]
+    off = {"state": "off", "attributes": {**state["attributes"], "activity": None}}
+    try:
+        status = await asyncio.wait_for(_states_request(mgr, "POST", ha_sensors.SENSOR_BUSY, off), SENSOR_STOP_S)
+    except (TimeoutError, aiohttp.ClientError) as err:
+        log.warning("Busy sensor not turned off in Home Assistant: %s", err or type(err).__name__)
+        return
+    except Exception:  # the stop of the app goes on whatever happened here
+        log.exception("Unexpected error while turning the busy sensor off in Home Assistant")
+        return
+    if status >= 400:
+        log.warning("Busy sensor not turned off in Home Assistant: HTTP %s", status)
 
 
 async def _ha_answer(ws: aiohttp.ClientWebSocketResponse) -> list[dict[str, Any]]:

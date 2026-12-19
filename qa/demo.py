@@ -86,6 +86,8 @@ for i, n in enumerate(names):
         "name": n, "shelly_name": f"shelly-{i}", "gen": gen, "model": "SNSW-001X16EU", "type": "Plus1" if gen > 1 else "SHSW-1",
         "version": "1.4.0", "build": "20250101-000000/1.4.0-gdemo", "mac": f"AABBCC00{i:04X}", "offer_version": "1.5.0" if st in ("ready", "available") else None, "status": st,
         "message": "Device not reachable" if st == "error" else "", "origin": f"http://192.168.1.{10 + i}",
+        # error of the device itself at the last check (blocks runs for multiple devices, see health_blocker)
+        "device_failed": st == "error",
         "last_check": now - 3600, "last_success": now - (90000 if st == "error" else 3600),
         "last_update": now - 86400 * 3 if i % 3 == 0 else None, "ntp": "time.local", "eco": i % 2 == 0,
         # power-on action: "restore_last" (green icon) or another value (red icon); every 4th device has no output
@@ -132,11 +134,12 @@ m.devices[f"{6:032x}"]["updated"] = True
 # An unconfirmed installation also stays in the updates card (status "Unconfirmed", no checkbox)
 m.devices[f"{5:032x}"]["updated"] = True
 # A failed installation stays there with checkbox and Install (retry with the provided file)
-m.devices[f"{14:032x}"].update(install_failed=True, file=f"{sha}.zip", sha256=sha, pending_version="1.5.0", offer_version="1.5.0",
+m.devices[f"{14:032x}"].update(install_failed=True, device_failed=False, file=f"{sha}.zip", sha256=sha, pending_version="1.5.0", offer_version="1.5.0",
                                 offer_source="store", message="The Shelly reports an update error: error. It downloaded the firmware "
                                 "but rejected it – the installed version may be too old for a direct update to 1.5.0")
 # The update server could not be asked: a stored version is offered for a manual installation
-m.devices[f"{16:032x}"].update(status="error", store_fallback=True, error_level="warning", file=f"{sha}.zip", sha256=sha,
+# (an error of the update server, not of the device: it stays selectable in runs for multiple devices)
+m.devices[f"{16:032x}"].update(status="error", store_fallback=True, error_level="warning", device_failed=False, file=f"{sha}.zip", sha256=sha,
                                 pending_version="1.5.0", offer_version="1.5.0", offer_source="store",
                                 message="408, 'Request Timeout', 'https://updates.shelly.cloud/update/Plus1'. Stored version 1.5.0 is "
                                 "ready and can be installed manually – at your own risk: without the answer of the Shelly update "
@@ -166,10 +169,10 @@ for i in range(0, 25, 3):
     m.devices[f"{i:032x}"]["host_name"] = f"shelly-{i}.local"
 # Removed from Home Assistant: one still reachable at its last address, one not
 m.devices[f"{22:032x}"].update(removed=now - 7200, removed_reachable=True)
-m.devices[f"{13:032x}"].update(removed=now - 7200, removed_reachable=False, status="error", error_level="error",
+m.devices[f"{13:032x}"].update(removed=now - 7200, removed_reachable=False, status="error", error_level="error", device_failed=True,
                                 message="Removed from Home Assistant / the Shelly integration and no longer reachable")
 # No usable address in the device registry (IP outside the private networks)
-m.devices[f"{19:032x}"].update(status="error", error_level="error", message="Device address 203.0.113.7 is not in a private network",
+m.devices[f"{19:032x}"].update(status="error", error_level="error", device_failed=True, message="Device address 203.0.113.7 is not in a private network",
                                 address_issue={"reason": "not_private", "message": "Device address 203.0.113.7 is not in a private network"})
 # Shellys of other integrations (read-only card "Other Shellys")
 m.others = [
@@ -405,7 +408,7 @@ if scenario in ("features", "docs"):  # one setting on multiple devices ("Device
                  result="2 changed · 1 failed · 1 skipped", user="demo",
                  findings=[{"device": "Attic fan", "result": "ok", "old": "off", "new": "on", "restart_required": True, "detail": None},
                            {"device": "Garden plug", "result": "skipped", "old": None, "new": "on", "restart_required": None,
-                            "detail": "Not supported by this device or its firmware"},
+                            "detail": "not supported by this device"},
                            {"device": "Hall", "result": "error", "old": "off", "new": "on", "restart_required": None,
                             "detail": "Device not reachable: timeout"},
                            {"device": "Kitchen light", "result": "ok", "old": "off", "new": "on", "restart_required": None, "detail": None}])
@@ -417,7 +420,7 @@ if scenario in ("features", "docs"):  # one setting on multiple devices ("Device
 DEMO_CERTS = {i: hashlib.sha256(f"demo certificate {i}".encode()).digest() for i in (9, 15, 23)}
 for i, pin in ((9, None), (15, None), (23, hashlib.sha256(b"demo certificate trusted before").hexdigest())):
     dev = m.devices[f"{i:032x}"]
-    dev.update(origin=f"https://192.168.1.{10 + i}:443", status="error", error_level="error",
+    dev.update(origin=f"https://192.168.1.{10 + i}:443", status="error", error_level="error", device_failed=True,
                message=CERT_CHANGED if pin else CERT_UNTRUSTED, offer_version=None, last_success=now - 90000,
                tls_seen={"sha256": DEMO_CERTS[i].hex(), "issuer": "CN=Shelly Device CA, O=Allterco Robotics",
                          "not_before": "2026-12-02" if pin else "2025-03-01", "not_after": "2046-12-02" if pin else "2045-03-01",
@@ -427,7 +430,7 @@ for i, pin in ((9, None), (15, None), (23, hashlib.sha256(b"demo certificate tru
 # HTTPS switched off (demo "features" without the diagnosis part): Pool pump, trusted before,
 # refuses HTTPS while the same Shelly answers over plain HTTP ("Back to HTTP?")
 if scenario == "features" and not diagnosis:
-    m.devices[f"{4:032x}"].update(origin="https://192.168.1.14:443", status="error", error_level="error", message=HTTPS_GONE,
+    m.devices[f"{4:032x}"].update(origin="https://192.168.1.14:443", status="error", error_level="error", device_failed=True, message=HTTPS_GONE,
                                    tls={"sha256": hashlib.sha256(b"demo certificate of the pool pump").hexdigest(), "since": "2026-11-30"},
                                    https_off={"at": now - 1800})
 # HTTPS certificate made by this app (demo "features" without the diagnosis part): Bedroom

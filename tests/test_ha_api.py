@@ -54,6 +54,7 @@ class FakeSupervisor:
         # Event subscriptions: socket -> {subscription ID: event type}; a refused event type
         self.subscribers, self.refuse_event = {}, None
         self.deletes, self.delete_status = [], 200
+        self.post_delay = 0.0  # seconds every POST waits before its answer (a silent Home Assistant)
 
     async def fire(self, event_type, data=None):
         """Send an event to every socket that subscribed to it (with data the app must not need)."""
@@ -119,6 +120,8 @@ class FakeSupervisor:
     async def post(self, request):
         body = await request.json() if request.can_read_body else None
         self.posts.append((request.path, request.headers.get("Authorization"), body))
+        if self.post_delay:
+            await asyncio.sleep(self.post_delay)
         return web.json_response(self.post_answer, status=self.post_status)
 
     async def __aenter__(self):
@@ -664,6 +667,46 @@ async def test_sensors_are_refreshed_and_a_lost_home_assistant_is_no_error(ha, q
     await asyncio.sleep(0.1)
     assert not task.done()
     await stopped(task)
+
+
+async def test_stop_turns_the_busy_sensor_off(ha, quick_loops, caplog):
+    """Cancelled at the app stop while the states are shown, the loop writes the busy sensor
+    "off" (no activity) before it ends; a Home Assistant that does not answer delays the stop by
+    at most SENSOR_STOP_S (3 s), a warning in the app log only. Option off: nothing at the stop."""
+    m, sup = ha
+    assert main.SENSOR_STOP_S <= 3
+    m.options = {**m.options, "ha_sensors": True}
+    m.reserve_check()  # a check runs: busy "on"
+    task = asyncio.create_task(main.run_ha_sensors(m))
+    await until(lambda: len(state_posts(sup)) == 3)
+    busy = [p for p in state_posts(sup) if p[0].endswith(ha_sensors.SENSOR_BUSY)]
+    assert busy[-1][2]["state"] == "on"
+    await stopped(task)
+    last = state_posts(sup)[-1]
+    assert len(state_posts(sup)) == 4 and last[0] == f"/core/api/states/{ha_sensors.SENSOR_BUSY}"
+    assert last[1] == f"Bearer {TOKEN}" and last[2]["state"] == "off" and last[2]["attributes"]["activity"] is None
+    assert last[2]["attributes"]["friendly_name"] == "Shelly Firmware Manager busy"
+    task = asyncio.create_task(main.run_ha_sensors(m))
+    await until(lambda: len(state_posts(sup)) == 7)
+    sup.post_delay = 5.0
+    main_stop = 0.1
+    m.sensors_changed.set()  # keeps one write waiting on the silent Home Assistant
+    await until(lambda: len(state_posts(sup)) == 8)
+    caplog.set_level(logging.WARNING, logger="sfm")
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(main, "SENSOR_STOP_S", main_stop)
+        await stopped(task)
+    assert loop.time() - started < 1.0 and task.cancelled()
+    assert "Busy sensor not turned off in Home Assistant" in caplog.text
+    m.options = {**m.options, "ha_sensors": False}
+    sup.post_delay = 0.0
+    count = len(state_posts(sup))
+    task = asyncio.create_task(main.run_ha_sensors(m))
+    await asyncio.sleep(0.05)
+    await stopped(task)
+    assert len(state_posts(sup)) == count
 
 
 async def test_events_start_a_check_and_rewrite_the_states(ha, quick_loops):

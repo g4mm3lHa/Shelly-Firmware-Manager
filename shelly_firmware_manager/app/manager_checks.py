@@ -1051,6 +1051,7 @@ class Checks(Backups):
             or device_id in self.reloading
             or device_id in self.restoring
             or device_id in self.password_actions
+            or device_id in self.setting_actions
             or device_id in self.activity
             or (self.backup_job is not None and not self.backup_job["finished"])
             or dev.get("planned")
@@ -1114,7 +1115,11 @@ class Checks(Backups):
         switched off (https_off) and of a new IP (new_ip); without a pin only a certificate
         read again drops https_off (see _unpinned_https_off). Another Shelly at the address
         (OtherDeviceError) sets the marker other_shelly (note_other_shelly); only an answer
-        of the device itself drops it (see _identify)."""
+        of the device itself drops it (see _identify). The marker device_failed tells an error
+        of the device itself (it failed before the check reached the Shelly update server,
+        see offer_phase) from one of the server, the offer or its file (health_blocker); a
+        success drops it."""
+        self.offer_phase.discard(device_id)
         try:
             await self._scan_device(device_id, dev, configuration_url, offers, mac)
         except (TimeoutError, ShellyError, aiohttp.ClientError, KeyError, ValueError, OSError) as err:
@@ -1135,20 +1140,25 @@ class Checks(Backups):
                 dev.update(status=STATUS_ERROR, message=text, error_level=level)
             # No answer at all: the device details explain the usual causes
             dev["unreachable"] = unreachable(err) and dev.get("status") == STATUS_ERROR
+            dev["device_failed"] = dev.get("status") == STATUS_ERROR and device_id not in self.offer_phase
             return False
         except Exception as err:
             # Anything else (e.g. an answer of an unexpected shape) stays an error of
             # this device: the other devices of the check are not affected
             log.exception("%s: unexpected error during the check", dev["name"])
             dev.update(status=STATUS_ERROR, message=unexpected_text(err), error_level="error", unreachable=False)
+            dev["device_failed"] = device_id not in self.offer_phase
             return False
         else:
             dev["last_success"] = dev["last_check"]
             dev.pop("unreachable", None)
+            dev.pop("device_failed", None)
             dev.pop("tls_seen", None)  # the pinned certificate (if any) was accepted
             dev.pop("https_off", None)  # it answers over HTTPS (or plain HTTP: not pinned) again
             dev.pop("new_ip", None)
             return True
+        finally:
+            self.offer_phase.discard(device_id)
 
     async def _update_host_name(self, dev: Device, configuration_url: str | None) -> None:
         """Host name column: the host name of the registry entry (configuration_url)
@@ -1234,6 +1244,9 @@ class Checks(Backups):
         # Support of device backups and default configurations (once per firmware), the status of
         # the default configuration (at every check)
         await self.detect_native(device_id, dev)
+        # The device part has passed: a later error is one of the Shelly update server, the offer
+        # or its file, never an error of the device (marker device_failed, see _attempt_check)
+        self.offer_phase.add(device_id)
 
         if info["gen"] == 1 and not self.gen1_enabled:
             dev.update(

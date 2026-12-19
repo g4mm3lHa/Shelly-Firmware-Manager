@@ -23,6 +23,7 @@ from manager_core import (
     BLOCKER_TEXTS,
     CERT_TRUSTING,
     CERTIFICATE_ERRORS,
+    HEALTH_BLOCK_TEXTS,
     STATUS_ASLEEP,
     STATUS_AVAILABLE,
     STATUS_CURRENT,
@@ -94,16 +95,18 @@ SETTING_LABELS = {
     "debug_ws": "Websocket debug log",
     "ap": "Access point",
 }
-# Why a setting for multiple devices leaves a device out (besides the BLOCK_* codes of edit_blocker)
+# Why a setting for multiple devices leaves a device out (besides the BLOCK_* codes of edit_blocker
+# and the HEALTH_BLOCK_* codes of health_blocker, whose texts SETTING_TEXTS includes)
 SETTING_UNSUPPORTED = "unsupported"  # the device or its firmware does not have the setting
 SETTING_BLE_AUTO = "ble_auto"  # Bluetooth runs automatically (firmware 2.0+): no switch
 SETTING_GEN1 = "gen1"  # access point and websocket debug log: not on Gen1 devices
 SETTING_UNKNOWN = "unknown_value"  # the current value of the device is not known (not read)
 SETTING_TEXTS = {
-    SETTING_UNSUPPORTED: "Not supported by this device or its firmware",
-    SETTING_BLE_AUTO: "Bluetooth runs automatically on this firmware – it has no switch",
-    SETTING_GEN1: "Not available on Gen1 devices",
-    SETTING_UNKNOWN: "Value unknown – reload device info",
+    SETTING_UNSUPPORTED: "not supported by this device",
+    SETTING_BLE_AUTO: "Bluetooth runs automatically – no switch",
+    SETTING_GEN1: "not on Gen 1",
+    SETTING_UNKNOWN: "value unknown – reload device info",
+    **HEALTH_BLOCK_TEXTS,
 }
 # Results of a device of set_settings that failed: the error before or while writing, a value the
 # device did not apply (with the value it reads back), a change that could not be read back
@@ -358,9 +361,25 @@ class DeviceSettings(Transfers):
         Another Shelly at the address of the device is refused before the settings are sent
         (_known_device: nothing signed reaches it); that refusal is logged as a failed change
         like any other error of the device.
+        From the refusal check (_settings_device) to the end the device counts as busy
+        (setting_actions, see device_busy: no installation, restart or other change meanwhile);
+        released also on an error. Nothing within asks _settings_device or edit_blocker again.
         log_entry False: no entry of its own (the run of a schedule writes one entry for
         all its devices)."""
         dev = self._settings_device(device_id)
+        self.setting_actions[device_id] = self.setting_actions.get(device_id, 0) + 1
+        try:
+            return await self._write_settings(device_id, dev, changes, user, log_entry)
+        finally:
+            left = self.setting_actions.pop(device_id, 1) - 1
+            if left:
+                self.setting_actions[device_id] = left
+
+    async def _write_settings(
+        self, device_id: str, dev: Device, changes: dict[str, Any], user: str, log_entry: bool
+    ) -> tuple[dict[str, Any], bool, bool, list[str]]:
+        """The work of change_settings on the device it checked and marked as busy: validate,
+        send, read back, log; the same result and errors."""
         clean = shelly.validate_settings(changes, dev.get("outputs") or [])
         if ("ap" in clean or "ap_config" in clean) and dev.get("gen") == 1:
             raise ValueError(shelly.GEN1_AP_NOTE)
@@ -792,8 +811,11 @@ class DeviceSettings(Transfers):
         """Why the setting (BULK_SETTINGS) cannot be changed on the device in a run for
         multiple devices: a BLOCK_* code of edit_blocker, SETTING_GEN1 (access point and
         websocket debug log on a Gen1 device), SETTING_UNSUPPORTED (the device reports no
-        such setting), SETTING_BLE_AUTO (Bluetooth runs automatically: no switch) or
-        SETTING_UNKNOWN (the current value was not read) – checked in this order. None:
+        such setting), SETTING_BLE_AUTO (Bluetooth runs automatically: no switch), a
+        HEALTH_BLOCK_* code of health_blocker (asleep, not reachable or an error of the device itself at the last
+        check: no request goes to it) or SETTING_UNKNOWN (the current value was not read; an
+        NTP server without a value after a successful read of the settings, settings_at, is
+        empty and fits) – checked in this order. None:
         possible. The state of every device carries it for every setting (setting_steps);
         the run checks it again per device."""
         blocker = self.edit_blocker(device_id)
@@ -807,7 +829,10 @@ class DeviceSettings(Transfers):
             return SETTING_UNSUPPORTED
         if setting == "ble" and value == AUTO:
             return SETTING_BLE_AUTO
-        if value is None:
+        health = self.health_blocker(device_id)
+        if health:
+            return health
+        if value is None and not (setting == "ntp" and dev.get("settings_at")):
             return SETTING_UNKNOWN
         return None
 

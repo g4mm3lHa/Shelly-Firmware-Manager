@@ -47,7 +47,8 @@ export const installable = d => !!d && !d.install_blocker;
 // Back up now and Try again)
 const BLOCKER_TEXTS = {installing: () => t("Installation is running"), checking: () => t("Device is being checked"),
   reloading: () => t("Device info is being reloaded"), restoring: () => t("A backup is being restored"),
-  restarting: () => t("The Shelly is restarting"), not_checked: () => t("Device has not been checked successfully yet"),
+  restarting: () => t("The Shelly is restarting"), setting: () => t("Settings are being changed"),
+  not_checked: () => t("Device has not been checked successfully yet"),
   scanning: () => t("Check in progress"), schedule_running: s => t("Schedule “{name}” is running", {name: s.schedule_running}),
   download_base: s => (s.download_base && s.download_base.message) || t("Download base URL is not set"), ignored: () => t("Device is ignored"),
   gen1_disabled: () => t("Gen1 updates are disabled in the settings"), not_provided: () => t("Not provided for this device anymore"),
