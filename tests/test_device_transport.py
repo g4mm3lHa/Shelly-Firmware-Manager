@@ -26,7 +26,7 @@ import shelly
 import shelly_backup
 from aiohttp import web
 from aiohttp.test_utils import TestServer
-from fake_shelly import FakeGen1
+from fake_shelly import NATIVE_KEY, FakeGen1, native_zip
 
 REALM = "shellyplus1-a8032ab12345"  # Gen2+ device ID, also the Digest realm
 PASSWORD = "pw-1"
@@ -1037,3 +1037,220 @@ async def test_answers_with_a_given_pin(session, device_certificate, other_certi
         with pytest.raises(shelly.CertificateChangedError):
             await shelly.answers(session, dev.origin, other_certificate.sha256)
         assert device_tls.pin_for(dev.origin) is None
+
+
+# ---------------------------------------------------------------- Expired nonces and the wait for a restart
+
+
+class StaleDevice(FakeDevice):
+    """A Gen2+ device with a password whose signed requests may be refused although the
+    password is right. refuse(number, body) -> challenge parameters or None, asked for every
+    signed request with the right password (number counts them from 0): a dict refuses it
+    with a new challenge carrying these extra parameters (e.g. {"stale": "true"}, or {} for
+    a challenge like any other – the nonce of the process before a restart); None lets it
+    pass. refused: the numbers of the refused signed requests."""
+
+    def __init__(self, refuse, **kwargs):
+        super().__init__(password=PASSWORD, **kwargs)
+        self.refuse, self.signed, self.refused, self.extra = refuse, 0, [], None
+
+    def authorized(self, request, header):
+        if not super().authorized(request, header):
+            return False
+        number, self.signed = self.signed, self.signed + 1
+        self.extra = self.refuse(number, self.requests[-1][3])
+        if self.extra is None:
+            return True
+        self.refused.append(number)
+        return False
+
+    def ask_password(self):
+        answer = super().ask_password()
+        if self.extra:
+            challenge = answer.headers["WWW-Authenticate"]
+            answer.headers["WWW-Authenticate"] = challenge + "".join(f", {k}={v}" for k, v in self.extra.items())
+            self.extra = None
+        return answer
+
+
+@pytest.mark.parametrize(("refusals", "stale", "ok", "requests"), [
+    (1, "true", True, 3),     # expired nonce: one repeat with the new one
+    (1, "TRUE", True, 3),     # the value in any case
+    (2, "true", False, 3),    # expired twice: the second is the rejected password
+    (1, "false", False, 2),   # stale=false: a rejected password as before
+    (1, None, False, 2),      # no stale parameter: a rejected password as before
+])
+async def test_signed_request_refused_for_an_expired_nonce_is_repeated_once(session, refusals, stale, ok, requests):
+    """A 401 with stale=true to the signed request (the password was right, the nonce had
+    expired, e.g. the device restarted in between): exactly one repeat, signed for the new
+    nonce with SHA-256; a second refusal, or one without stale=true, is the rejected
+    password and nothing more is sent."""
+    extra = {} if stale is None else {"stale": stale}
+    async with StaleDevice(lambda number, _body: extra if number < refusals else None,
+                           routes={"/rpc": rpc({"uptime": 5})}) as dev:
+        if ok:
+            assert await shelly.device_rpc(session, dev.origin, "Sys.GetStatus", None, gen2_auth()) == {"uptime": 5}
+        else:
+            with pytest.raises(shelly.AuthError, match="rejected the password"):
+                await shelly.device_rpc(session, dev.origin, "Sys.GetStatus", None, gen2_auth())
+    headers = [h for _m, _p, h, _b in dev.requests]
+    assert len(headers) == requests and headers[0] is None and all(h.startswith("Digest ") for h in headers[1:])
+    assert all("algorithm=SHA-256" in h for h in headers[1:])
+    nonces = [dict((m[0], m[1] or m[2]) for m in DIGEST_RE.findall(h))["nonce"] for h in headers[1:]]
+    assert nonces == dev.nonces[: len(nonces)] and len(set(nonces)) == len(nonces)  # each one its own new nonce
+
+
+async def test_request_sent_only_once_is_never_repeated_for_an_expired_nonce(session):
+    """A request that may travel only once (signed from the start for the challenge of the
+    request before it): a 401 with stale=true is the rejected password, nothing is repeated."""
+    async with StaleDevice(lambda _number, _body: {"stale": "true"}, routes={"/rpc": rpc({})}) as dev:
+        presigned = await shelly._challenge(session, dev.origin)
+        with pytest.raises(shelly.AuthError, match="rejected the password"):
+            await shelly._call(session, dev.origin, "/rpc", gen2_auth(), body={"id": 1, "method": "Sys.GetStatus"},
+                               once=True, presigned=presigned)
+    assert [h is not None for _m, _p, h, _b in dev.requests] == [False, True]
+
+
+async def test_websocket_update_refused_for_an_expired_nonce_is_signed_once_more():
+    """Shelly.Update over the RPC WebSocket: code 401 to the signed frame whose challenge
+    carries stale true is answered with one more frame signed for the new nonce; a second
+    such refusal is the rejected password, and so is code 401 without stale."""
+    async def run(refusals, stale):
+        frames = []
+
+        async def handler(request):
+            ws = web.WebSocketResponse()
+            await ws.prepare(request)
+            async for msg in ws:
+                frame = json.loads(msg.data)
+                frames.append(frame)
+                auth = frame.get("auth")
+                nonce = str(len(frames))
+                challenge = {"auth_type": "digest", "nonce": nonce, "realm": REALM, "algorithm": "SHA-256"}
+                signed = sum(1 for f in frames if "auth" in f)
+                if auth is None or signed <= refusals:
+                    if auth is not None and stale is not None:
+                        challenge["stale"] = stale
+                    await ws.send_json({"id": frame["id"], "src": REALM, "error": {
+                        "code": 401, "message": json.dumps(challenge)}})
+                    continue
+                ha1 = sha256(f"admin:{REALM}:{PASSWORD}")
+                expected = sha256(f"{ha1}:{auth['nonce']}:{auth['nc']}:{auth['cnonce']}:auth:"
+                                  f"{sha256('dummy_method:dummy_uri')}")
+                assert auth["response"] == expected and auth["nonce"] == str(len(frames) - 1)
+                await ws.send_json({"id": frame["id"], "src": REALM, "result": None})
+            return ws
+
+        app = web.Application()
+        app.router.add_get("/rpc", handler)
+        async with TestServer(app, host="127.0.0.1") as server:
+            origin = str(server.make_url("")).rstrip("/")
+            async with shelly.OtaChannel(origin, gen2_auth()) as channel:
+                try:
+                    return await channel.update("http://h/x.zip"), frames
+                except shelly.AuthError as err:
+                    return str(err), frames
+
+    answer, frames = await run(1, True)
+    assert answer is True and [f["id"] for f in frames] == [1, 2, 3] and [f["auth"]["algorithm"] for f in frames[1:]] == [
+        "SHA-256", "SHA-256"]
+    answer, frames = await run(1, "true")
+    assert answer is True and len(frames) == 3
+    for refusals, stale in ((2, True), (1, None), (1, False)):
+        answer, frames = await run(refusals, stale)
+        assert "rejected the password" in answer and len(frames) == (3 if stale else 2)
+
+
+def restarting_device(refuse=(), ready=0, blocked=False, stale=False):
+    """Routes and a StaleDevice for native_create (kind "native") or default_config_create
+    ("default") over HTTP. The reboot command restarts the device: its uptime counts from
+    then (before: 100000 s). Sys.GetStatus after the restart reports the new backup or
+    default configuration from its ready-th answer on (counted from 0). refuse: the
+    numbers of the signed Sys.GetStatus requests after the restart that are refused with a
+    challenge like any other (the nonce of the process before the restart); blocked: those
+    get HTTP 429 instead (the sign-in block); stale: the refusals carry stale=true (the
+    transport repeats the request once, signed for the new nonce)."""
+    loop = asyncio.get_running_loop()
+    state = {"since": None, "status": 0, "signed": 0}
+    archive = native_zip()
+
+    def after_restart(body):
+        return state["since"] is not None and body is not None and body.get("method") == "Sys.GetStatus"
+
+    def counted(_number, body):
+        if not after_restart(body):
+            return None
+        number, state["signed"] = state["signed"], state["signed"] + 1
+        if number not in refuse:
+            return None
+        return {"stale": "true"} if stale else {}
+
+    def answer(_request, body):
+        method = body["method"]
+        if method == "Shelly.Reboot":
+            state["since"] = loop.time()
+            result = None
+        elif method == "Sys.CreateBackup":
+            result = {"key": NATIVE_KEY}
+        elif method == "Sys.CreateDefaultConfig":
+            result = None
+        elif method == "Sys.DownloadBackup":
+            result = {"data": base64.b64encode(archive).decode(), "left": 0}
+        else:
+            assert method == "Sys.GetStatus"
+            done = state["since"] is not None and state["status"] >= ready
+            if state["since"] is not None:
+                state["status"] += 1
+            uptime = 100000 if state["since"] is None else loop.time() - state["since"]
+            created = 1_800_000_100 if done else 1_800_000_000
+            result = {"uptime": uptime, "backup": {"created": created},
+                      "default_config": {"exists": done, "created": created if done else None}}
+        return {"id": body["id"], "src": REALM, "result": result}
+
+    block = (lambda signed, body: signed and after_restart(body)) if blocked else None
+    return StaleDevice(counted, routes={"/rpc": answer}, blocked=block), archive
+
+
+async def create(session, kind, device):
+    """native_create or default_config_create on the device over the real transport."""
+    target = shelly_backup.Target(session, 2, device.origin, gen2_auth())
+    if kind == "native":
+        return await shelly_backup.native_create(target, lambda _step: None)
+    return await shelly_backup.default_config_create(target, "Def-Config pass 42", lambda _step: None)
+
+
+@pytest.mark.parametrize("kind", ["native", "default"])
+@pytest.mark.parametrize(("refuse", "ready", "blocked", "stale", "error", "refused"), [
+    ((0,), 0, False, False, None, 1),                         # the first one after the restart: not ready yet
+    ((0,), 2, False, False, None, 1),                         # once, confirmed two rounds later
+    ((0,), 0, False, True, None, 1),                          # expired nonce: repeated by the transport at once
+    ((0, 1, 2), 3, False, False, "rejected the password", 2),  # refused twice in a row: the password
+    ((1,), 2, False, False, "rejected the password", 1),      # after the restart was seen: the password at once
+    ((), 0, True, False, "temporarily blocks sign-ins", 0),    # the sign-in block (429): at once
+], ids=["once", "once-then-later", "stale", "twice", "after-restart-seen", "blocked"])
+async def test_refused_sign_in_while_waiting_for_the_restart(session, monkeypatch, kind, refuse, ready, blocked, stale,
+                                                             error, refused):
+    """Device backup and default configuration over the real transport: a signed status
+    request refused right after the restart (its nonce came from the process before the
+    restart) only means "not ready yet" – the wait goes on and the device confirms it. A
+    refusal after the restart was seen (its uptime was read with the password), a second
+    refusal in a row or the sign-in block (429) ends the wait with the error; at most two
+    refused attempts reach the device."""
+    monkeypatch.setattr(shelly_backup, "RESTART_FIRST_S", 0)
+    monkeypatch.setattr(shelly_backup, "RESTART_POLL_S", 0.05)
+    monkeypatch.setattr(shelly_backup, "NATIVE_WAIT_S", 2)
+    device, archive = restarting_device(refuse, ready, blocked, stale)
+    async with device as dev:
+        if error is None:
+            result = await create(session, kind, dev)
+            if kind == "native":
+                assert result == (archive, NATIVE_KEY)
+            else:
+                assert result[0]["exists"] is True and result[0]["created"] == 1_800_000_100
+        else:
+            with pytest.raises(shelly.AuthError, match=error):
+                await create(session, kind, dev)
+    assert len(dev.refused) == refused
+    statuses = [h for _m, _p, h, b in dev.requests if b and b["method"] == "Sys.GetStatus" and h]
+    if blocked:
+        assert len(statuses) == 2  # the one before the restart and the blocked one, nothing after it

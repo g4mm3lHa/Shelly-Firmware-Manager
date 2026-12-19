@@ -180,6 +180,7 @@ export function showView(v) {
 function switchView(v) {
   ui.view = v; closeRowMenu();
   for (const k of VIEWS) { $("view-" + k).hidden = k !== v; $("tab-" + k).classList.toggle("active", k === v); $("tab-" + k).setAttribute("aria-selected", k === v); }
+  revealTab($("tab-" + v));
   // "Check now" belongs to the device data, not to the settings: hidden there, its place
   // is kept so the header does not move when the tab changes
   $("scan").classList.toggle("off-view", v === "settings");
@@ -188,6 +189,18 @@ function switchView(v) {
   load(true);
 }
 for (const v of VIEWS) $("tab-" + v).onclick = () => showView(v);
+// Space kept between the active tab and the edge of the tab strip when it is scrolled into view (px)
+const TAB_EDGE = 8;
+/** Phones: the tab strip scrolls sideways where its tabs do not fit (the active tab keeps its
+ *  full name); the active tab is scrolled into the visible part of the strip. Only the strip
+ *  scrolls, never the page. */
+function revealTab(tab) {
+  const strip = tab.parentElement, s = strip.getBoundingClientRect(), r = tab.getBoundingClientRect();
+  if (r.left < s.left) strip.scrollLeft -= s.left - r.left + TAB_EDGE;
+  else if (r.right > s.right) strip.scrollLeft += r.right - s.right + TAB_EDGE;
+}
+// A new width (phone turned, window resized) can push the active tab out of the strip
+addEventListener("resize", () => revealTab($("tab-" + ui.view)));
 
 let timer = 0, inflight = false;
 // Home Assistant renews an expired Ingress session when the page becomes visible again –

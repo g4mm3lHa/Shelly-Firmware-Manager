@@ -428,12 +428,13 @@ function restartButton(d, labeled) {
 /** Icon of a row menu entry in the action column (see MENU_ACTIONS): dark without state
  *  colour, yellow while its state is set; same availability as the entry in the row menu.
  *  An entry the row menu leaves out for this device is shown greyed out (the icons keep
- *  their places in the rows). */
-function menuIcon(d, item, c) {
+ *  their places in the rows). labeled = mobile details: its name next to the icon. */
+function menuIcon(d, item, c, labeled) {
   const e = item.entry(d, c), label = e ? e.label : item.label;
   const text = !e ? t("{label}: not available for this device", {label}) : e.enabled ? label : `${label}\n${e.why || e.note || ""}`.trim();
   const node = e && e.href ? el("a") : el("button");
   node.className = `act ${e && e.set ? "c-warn" : "c-plain"}`; node.append(icon((e && e.icon) || item.icon));
+  if (labeled) node.append(el("span", label));
   node.setAttribute("aria-label", `${text} (${d.name})`); attachTip(node, () => text, !e);
   if (!e) node.setAttribute("aria-disabled", "true");   // keeps hover/focus/tap for the explanation
   else if (e.href) { node.href = e.href; node.target = "_blank"; node.rel = "noopener noreferrer"; }
@@ -441,12 +442,12 @@ function menuIcon(d, item, c) {
   return node;
 }
 /** Icon strip of the action column: the icons chosen in "Action icons" in their order
- *  (shownActions). labeled = mobile details: the eleven feature icons as labeled buttons,
- *  independent of that choice. */
+ *  (shownActions). labeled = mobile details: the same icons in the same order as labeled
+ *  buttons (row menu entries with their name too). */
 function actionStrip(d, labeled) {
-  if (labeled) return box("div", "act-strip labeled", ...FEATURE_ICONS.map(a => a.node(d, true)));
   const c = menuContext(d);
-  return box("div", "act-strip", ...shownActions().map(a => a.entry ? menuIcon(d, a, c) : a.node(d, false)));
+  return box("div", labeled ? "act-strip labeled" : "act-strip",
+    ...shownActions().map(a => a.entry ? menuIcon(d, a, c, labeled) : a.node(d, labeled)));
 }
 /** Why the default configuration of a device cannot be changed now ("" while possible). */
 const defaultBlocked = d => d.default_config_blocker ? t("Not available – {reason}", {reason: blockerText(d.default_config_blocker, d)}) : "";
@@ -636,8 +637,8 @@ const COLUMNS = {
   }},
     status: {label: t("Status"), sort: statusLabel, cell: d => [box("div", "status-cell", statusCell(d), installButton(d), ignoredPill(d), removedPill(d),
       defaultConfigPill(d, defaultBlocked(d)))]},
-    // Head: the icon of the chooser "Action icons" after the title
-    action: {label: t("Action"), head: () => actionsHeadButton(), cell: d => [actionStrip(d)]},
+    // The icons are chosen in the Settings tab (card "Display", "Action icons")
+    action: {label: t("Action"), cell: d => [actionStrip(d)]},
   last_update: {label: t("Last update"), optional: true, sort: d => d.last_update, cell: d => [el("span", fmt(d.last_update), "nowrap")]},
   host_name: {label: t("Host name"), optional: true, sort: d => d.host_name, cell: d => [el("span", d.host_name || "–", "num")]},
   // NTP server: a click opens the NTP dialog of the device (like "NTP server" of the row menu)
@@ -1188,11 +1189,11 @@ addEventListener("scroll", e => {
 }, true);
 
 // ---- Action icons
-// Choice of the icons in the action column (wide screens; phone tiles keep the eleven feature
-// icons): the icon in the head of the column opens the list "Action icons" – per icon a tick
-// (shown) and arrows (order), "Reset action icons" last; at least one icon stays shown; a
-// dot on the head icon while the choice differs from the default. Kept per browser like the
-// columns. At most ACT_PER_ROW icons per row, any number of rows.
+// Choice of the icons in the action column (wide screens) and of the labeled buttons in the
+// details of the phone tiles, same icons in the same order: the button "Choose icons" of the
+// Settings tab (card "Display") opens the list "Action icons" – per icon a tick (shown) and
+// arrows (order), "Reset action icons" last; at least one icon stays shown. Kept per browser
+// like the columns. At most ACT_PER_ROW icons per row, any number of rows.
 const ACT_PER_ROW = 5;
 // HTTPS of the Shelly (certificates.js): after the password protection
 const HTTPS_ICON = {key: "https", icon: "certificate", label: t("HTTPS"), node: (d, labeled) => httpsAction(d, labeled)};
@@ -1229,17 +1230,12 @@ function shownActions() {
   const shown = offeredActions().filter(a => !actPrefs.hidden.includes(a.key));
   return shown.length ? shown : offeredActions(defaultActions()).filter(a => !defaultActions().hidden.includes(a.key));
 }
-/** True while the shown icons or their order differ from the default (offered icons only). */
-function actionsChanged() {
-  const sig = p => offeredActions(p).map(a => (p.hidden.includes(a.key) ? "-" : "+") + a.key).join();
-  return sig(actPrefs) !== sig(defaultActions());
-}
 /** Show or hide one icon; the last shown icon stays. */
 function toggleAction(key) {
   const shown = offeredActions().filter(a => !actPrefs.hidden.includes(a.key));
   if (!actPrefs.hidden.includes(key) && shown.length === 1 && shown[0].key === key) return;
   actPrefs.hidden = actPrefs.hidden.includes(key) ? actPrefs.hidden.filter(k => k !== key) : [...actPrefs.hidden, key];
-  saveActionPrefs(); render(true);
+  actionsSaved();
 }
 /** Move an icon one place up (-1) or down (1) among the offered icons. */
 function moveAction(key, step) {
@@ -1247,11 +1243,13 @@ function moveAction(key, step) {
   if (!other) return;
   const order = [...actPrefs.order], i = order.indexOf(key), j = order.indexOf(other);
   [order[i], order[j]] = [order[j], order[i]];
-  actPrefs.order = order; saveActionPrefs(); render(true);
+  actPrefs.order = order; actionsSaved();
 }
-// The list is one popover for all tables (the column heads are rebuilt by every rendering):
-// fixed below the head icon, open across renderings; a click outside, Escape or scrolling
-// the page closes it
+/** Store a new choice: the open list follows at once (also in the Settings tab), the
+ *  Devices tab is drawn again (it draws itself when it is not shown now). */
+function actionsSaved() { saveActionPrefs(); syncActionChooser(); render(true); }
+// The list is one popover, fixed below the button that opened it, open across renderings; a
+// click outside, Escape or scrolling the page closes it
 const actPop = box("div", "act-pop sort-menu"); actPop.id = "act-icons"; actPop.role = "menu"; actPop.hidden = true;
 const actRows = new Map(ACTION_ICONS.map(a => {
   const pick = el("button", null, "sort-item act-pick"); pick.type = "button"; pick.role = "menuitemcheckbox";
@@ -1261,17 +1259,11 @@ const actRows = new Map(ACTION_ICONS.map(a => {
   return [a.key, {row: box("div", "act-row", pick, up, down), pick, up, down}];
 }));
 const actReset = el("button", t("Reset action icons"), "sort-item"); actReset.type = "button"; actReset.role = "menuitem";
-actReset.onclick = () => { actPrefs = defaultActions(); saveActionPrefs(); render(true); };
+actReset.onclick = () => { actPrefs = defaultActions(); actionsSaved(); };
 const actList = box("div", "act-rows");
 actPop.append(el("div", t("Action icons"), "pop-title"), actList, el("hr"), actReset);
 document.body.append(actPop);
-/** Head icon of the action column: opens / closes the list; dot while the choice differs from the default. */
-function actionsHeadButton() {
-  const b = iconButton("tune", t("Action icons"), () => actPop.hidden ? openActionChooser(b) : closeActionChooser(true), "act-cfg");
-  b.type = "button"; b.setAttribute("aria-haspopup", "true"); b.setAttribute("aria-expanded", String(!actPop.hidden));
-  b.draggable = false; b.classList.toggle("has-value", actionsChanged());
-  return b;
-}
+let actAnchor = null;   // the button the open list belongs to (keyboard focus returns there)
 /** Ticks, arrows and order of the list from the choice; keeps the keyboard focus inside it. */
 function syncActionChooser() {
   const list = offeredActions(), shown = list.filter(a => !actPrefs.hidden.includes(a.key));
@@ -1291,22 +1283,28 @@ function syncActionChooser() {
     (focused.disabled ? focused.closest(".act-row").querySelector(".act-pick") : focused).focus({preventScroll: true});
   }
 }
-/** Open the list below the head icon (right edges aligned, inside the window). */
-function openActionChooser(anchor) {
+/** Open the list "Action icons" below anchor (right edges aligned, inside the window); a
+ *  second click on anchor closes it. Used by the button "Choose icons" of the Settings tab. */
+export function openActionChooser(anchor) {
+  if (!actPop.hidden && actAnchor === anchor) { closeActionChooser(true); return; }
   closeRowMenu(); hideTip(); syncActionChooser(); actPop.hidden = false;
-  for (const b of document.querySelectorAll("#dev-cards .act-cfg")) b.setAttribute("aria-expanded", "true");
+  if (actAnchor) actAnchor.setAttribute("aria-expanded", "false");
+  actAnchor = anchor; anchor.setAttribute("aria-expanded", "true");
   const r = anchor.getBoundingClientRect();
   actPop.style.top = Math.max(8, Math.min(r.bottom + 6, innerHeight - actPop.offsetHeight - 8)) + "px";
   actPop.style.left = Math.max(8, r.right - actPop.offsetWidth) + "px";
   const first = actPop.querySelector(".act-pick"); if (first) first.focus();
 }
-/** Close the list; refocus: the keyboard focus returns to the head icon (the first table's). */
+/** Close the list; refocus: the keyboard focus returns to the button that opened it. */
 function closeActionChooser(refocus) {
   if (actPop.hidden) return;
   actPop.hidden = true;
-  for (const b of document.querySelectorAll("#dev-cards .act-cfg")) b.setAttribute("aria-expanded", "false");
-  const button = refocus && document.querySelector("#dev-cards .act-cfg");
-  if (button) button.focus({preventScroll: true});
+  const button = actAnchor; actAnchor = null;
+  if (!button) return;
+  button.setAttribute("aria-expanded", "false");
+  if (refocus && button.isConnected) button.focus({preventScroll: true});
 }
-document.addEventListener("click", e => { if (!actPop.hidden && !actPop.contains(e.target) && !e.target.closest(".act-cfg")) closeActionChooser(); });
+document.addEventListener("click", e => {
+  if (!actPop.hidden && !actPop.contains(e.target) && !(actAnchor && actAnchor.contains(e.target))) closeActionChooser();
+});
 document.addEventListener("keydown", e => { if (e.key === "Escape" && !actPop.hidden) closeActionChooser(true); });

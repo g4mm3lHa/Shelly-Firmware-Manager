@@ -498,7 +498,7 @@ class Schedules(Installs):
                 self._spawn(self._plan_lapsed(device_id, dev, plan, reason))
                 self.timetable_changed.set()
 
-    async def scan(self, automatic: bool = False, user: str | None = None) -> bool:
+    async def scan(self, automatic: bool = False, user: str | None = None, trigger: str | None = None) -> bool:
         """Full check (see Checks.scan); scheduled installations are reviewed afterwards.
         An automatic check due while a schedule runs waits up to RUN_WAIT_S for the end
         of the run; if it still runs then, the check is skipped (logged by Checks.scan)."""
@@ -510,7 +510,7 @@ class Schedules(Installs):
                     break  # still running: Checks.scan skips the check and logs why
                 await asyncio.sleep(RUN_WAIT_POLL_S)
         try:
-            return await super().scan(automatic=automatic, user=user)
+            return await super().scan(automatic=automatic, user=user, trigger=trigger)
         finally:
             self._review_plans()
 

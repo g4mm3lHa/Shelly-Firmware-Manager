@@ -1,0 +1,226 @@
+"""Sensors of the app in Home Assistant: the states built by ha_sensors (pure functions),
+the rows main.sensor_states prepares from the manager, the check started by the event of
+Home Assistant (Checks.check_from_ha) and the wake-ups of the sensor loop (sensors_changed).
+
+The requests to Home Assistant themselves are tested in test_ha_api.py."""
+
+import asyncio
+import json
+import time
+
+import data_paths
+import ha_sensors
+import main
+import manager
+import manager_checks
+import manager_core
+import pytest
+import shelly_net
+from conftest import OPTIONS, A, B, C
+
+
+def row(name, section="updates", held=False, installed="1.0.0", available="1.1.0"):
+    """A device row as main.sensor_states prepares it."""
+    return {"name": name, "section": section, "held": held, "installed": installed, "available": available}
+
+
+def states(rows, **kwargs):
+    """build_states with neutral defaults for the arguments a test does not name."""
+    args = {"last_full_check": None, "last_attempt": None, "failed": False, "activity": None, "details": False}
+    return ha_sensors.build_states(rows, **{**args, **kwargs})
+
+
+def test_update_sensor_counts_stable_updates_that_are_not_held():
+    """The state counts the devices of the updates section that are not held back; beta
+    updates (not held) and devices that need attention are attributes; without details no
+    device list."""
+    rows = [row("A"), row("B", held=True), row("C", section="beta"), row("D", section="beta", held=True),
+            row("E", section="attention"), row("F", section="up_to_date")]
+    updates = states(rows)[ha_sensors.SENSOR_UPDATES]
+    assert updates["state"] == "1"
+    assert updates["attributes"] == {"beta_updates": 1, "errors": 1, "icon": "mdi:update",
+                                     "friendly_name": "Shelly Firmware Manager updates"}
+
+
+def test_device_list_is_sorted_and_cut_below_the_limit():
+    """With details the counted devices are listed by name (name, installed, available only),
+    cut from the end until the JSON fits into DETAILS_MAX bytes; texts are clipped and lose
+    control characters."""
+    listed = states([row("b"), row("A"), row("c\nd", held=True)], details=True)[ha_sensors.SENSOR_UPDATES]
+    assert listed["attributes"]["devices"] == [{"name": "A", "installed": "1.0.0", "available": "1.1.0"},
+                                               {"name": "b", "installed": "1.0.0", "available": "1.1.0"}]
+    many = [row(f"Device {i:04d} " + "x" * 80) for i in range(400)]
+    devices = states(many, details=True)[ha_sensors.SENSOR_UPDATES]["attributes"]["devices"]
+    size = len(json.dumps(devices, ensure_ascii=False, separators=(",", ":")).encode())
+    assert size <= ha_sensors.DETAILS_MAX < size + 120  # cut, but not more than needed
+    assert devices[0]["name"].startswith("Device 0000") and len(devices[0]["name"]) == ha_sensors.TEXT_MAX
+    assert states([row("Ü\u202e")], details=True)[ha_sensors.SENSOR_UPDATES]["attributes"]["devices"][0]["name"] == "Ü"
+    assert states(many)[ha_sensors.SENSOR_UPDATES]["state"] == "400"  # the count is never cut
+
+
+def test_last_check_and_busy_sensors():
+    """last_check: ISO time in UTC or "unknown", the last attempt and whether it failed;
+    busy: on/off with its activity."""
+    built = states([], last_full_check=0, last_attempt=60, failed=True, activity="install")
+    assert built[ha_sensors.SENSOR_LAST_CHECK] == {
+        "state": "1970-01-01T00:00:00+00:00",
+        "attributes": {"device_class": "timestamp", "last_attempt": "1970-01-01T00:01:00+00:00", "failed": True,
+                       "friendly_name": "Shelly Firmware Manager last check", "icon": "mdi:update"},
+    }
+    assert built[ha_sensors.SENSOR_BUSY] == {
+        "state": "on",
+        "attributes": {"activity": "install", "device_class": "running", "friendly_name": "Shelly Firmware Manager busy"},
+    }
+    idle = states([])
+    assert idle[ha_sensors.SENSOR_LAST_CHECK]["state"] == "unknown"
+    assert idle[ha_sensors.SENSOR_LAST_CHECK]["attributes"]["last_attempt"] is None
+    assert idle[ha_sensors.SENSOR_BUSY]["state"] == "off" and idle[ha_sensors.SENSOR_BUSY]["attributes"]["activity"] is None
+    assert set(idle) == set(ha_sensors.ENTITIES)
+
+
+def test_activity():
+    """A check wins over installations, a downgrade over an update."""
+    assert ha_sensors.activity_of(True, False, [{"downgrade": True}]) == "check"
+    assert ha_sensors.activity_of(False, True, []) == "check"
+    assert ha_sensors.activity_of(False, False, [{}, {"downgrade": True}]) == "downgrade"
+    assert ha_sensors.activity_of(False, False, [{}]) == "install"
+    assert ha_sensors.activity_of(False, False, []) is None
+
+
+async def test_sensors_never_hold_ids_addresses_or_messages(mgr, net):
+    """The states built from the manager hold names, versions and counts only: no device ID,
+    IP or MAC address and no message text, also with the device list."""
+    mgr.options = {**mgr.options, "ha_sensors": True, "ha_sensor_details": True}
+    await mgr.scan()
+    mgr.devices[B].update(status=manager_core.STATUS_ERROR, message="Secret failure text")
+    built = main.sensor_states(mgr)
+    text = json.dumps(built)
+    for device_id, dev in mgr.devices.items():
+        assert device_id not in text
+        assert shelly_net.origin_ip(str(dev["origin"])) not in text
+        mac = str(dev.get("mac") or "")
+        assert mac and mac.lower() not in text.lower() and mac.replace(":", "").lower() not in text.lower()
+    assert "Secret failure text" not in text
+    counted = [i for i in mgr.devices if mgr.shown_section(i) == "updates" and mgr.held_version(i) is None]
+    assert counted  # the device list is not empty
+    assert built[ha_sensors.SENSOR_UPDATES]["state"] == str(len(counted))
+    names = [d["name"] for d in built[ha_sensors.SENSOR_UPDATES]["attributes"]["devices"]]
+    assert names == sorted((mgr.devices[i]["name"] for i in counted), key=str.casefold)
+    assert built[ha_sensors.SENSOR_UPDATES]["attributes"]["errors"] >= 1
+    mgr.options = {**mgr.options, "ha_sensor_details": False}
+    assert "devices" not in main.sensor_states(mgr)[ha_sensors.SENSOR_UPDATES]["attributes"]
+
+
+async def test_busy_sensor_follows_checks_and_installations(mgr, net):
+    """busy is on while a check is reserved or runs and while devices are installed
+    (downgrade named); the sensor loop is woken at each change."""
+    await mgr.scan()
+    mgr.sensors_changed.clear()
+    mgr.reserve_check("device", A)
+    assert mgr.sensors_changed.is_set()
+    assert main.sensor_states(mgr)[ha_sensors.SENSOR_BUSY]["attributes"]["activity"] == "check"
+    mgr.sensors_changed.clear()
+    await mgr.check_device(A, "u")
+    assert mgr.sensors_changed.is_set()
+    assert main.sensor_states(mgr)[ha_sensors.SENSOR_BUSY]["state"] == "off"
+    mgr.installing.add(C)
+    mgr.devices[C]["downgrade"] = True
+    assert main.sensor_states(mgr)[ha_sensors.SENSOR_BUSY]["attributes"]["activity"] == "downgrade"
+    mgr.devices[C].pop("downgrade")
+    assert main.sensor_states(mgr)[ha_sensors.SENSOR_BUSY]["attributes"]["activity"] == "install"
+
+
+async def test_last_full_check_is_stored(mgr, net):
+    """A full check that ran through sets last_full_check and clears last_check_failed; a failed
+    one only sets last_check_failed (last attempt = last_scan); both are kept in state.json."""
+    mgr.sensors_changed.clear()
+    await mgr.scan()
+    assert mgr.sensors_changed.is_set()
+    done = mgr.last_full_check
+    assert done is not None and done == mgr.last_scan and mgr.last_check_failed is False
+
+    async def broken():
+        raise RuntimeError("registry down")
+
+    mgr._registry = broken
+    await asyncio.sleep(1.1)  # a later second for last_scan
+    await mgr.scan()
+    assert mgr.last_full_check == done and mgr.last_check_failed is True and mgr.last_scan > done
+    stored = json.loads(data_paths.STATE_FILE.read_text())
+    assert stored["last_full_check"] == done and stored["last_check_failed"] is True
+    again = manager.Manager(dict(OPTIONS), session=None, token="t")
+    assert again.last_full_check == done and again.last_check_failed is True
+    built = main.sensor_states(again)[ha_sensors.SENSOR_LAST_CHECK]
+    assert built["attributes"]["failed"] is True and built["state"].endswith("+00:00")
+
+
+async def test_missing_check_times_of_an_older_state(mgr, net):
+    """A state file without the two fields (older version) reads as never checked, not failed."""
+    await mgr.scan()
+    stored = json.loads(data_paths.STATE_FILE.read_text())
+    stored.pop("last_full_check")
+    stored["last_check_failed"] = "yes"  # anything but true counts as false
+    data_paths.STATE_FILE.write_text(json.dumps(stored))
+    again = manager.Manager(dict(OPTIONS), session=None, token="t")
+    assert again.last_full_check is None and again.last_check_failed is False
+
+
+def ha_events(m):
+    """Activity log entries of checks started or ignored by the event of Home Assistant."""
+    return [e for e in m.events.entries if e["kind"] == "check" and e.get("trigger") == "ha_event"]
+
+
+async def test_check_event_starts_one_check_per_cooldown(mgr, net, monkeypatch, caplog):
+    """The check event starts a full check in the background (user "Home Assistant", trigger
+    "ha_event"), never an installation. Within the cooldown further events are ignored: one
+    activity log entry per cooldown window, then the app log only. Option off: nothing."""
+    assert mgr.check_from_ha() is False and not ha_events(mgr) and mgr.ha_check is None  # option off
+    mgr.options = {**mgr.options, "ha_sensors": True}
+    installs = []
+    monkeypatch.setattr(mgr, "install", lambda *args, **kwargs: installs.append(args))
+    assert mgr.check_from_ha() is True
+    assert mgr.checking  # reserved at once: a second request cannot start another check
+    assert await mgr.ha_check is True
+    entry = ha_events(mgr)[-1]
+    assert entry["user"] == ha_sensors.HA_USER and entry["devices"] == len(mgr.devices) and not installs
+    assert mgr.last_full_check is not None
+    for _ in range(3):
+        assert mgr.check_from_ha() is False
+    ignored = ha_events(mgr)[1:]
+    assert len(ignored) == 1 and ignored[0]["severity"] == "warning" and ignored[0]["devices"] == 0
+    assert ignored[0]["result"] == f"Ignored: {manager_checks.HA_COOLDOWN}" and ignored[0]["user"] == ha_sensors.HA_USER
+    assert sum("Check event of Home Assistant ignored" in r.getMessage() for r in caplog.records) == 3
+    now = time.monotonic()
+    mgr.ha_check_at = now - ha_sensors.COOLDOWN_S  # the cooldown is over
+    mgr.ha_discard_logged_at = now - ha_sensors.COOLDOWN_S
+    mgr.installing.add(A)  # but an installation runs
+    assert mgr.check_from_ha() is False
+    blocked = ha_events(mgr)[-1]
+    assert blocked["result"] == f"Ignored: {mgr.block_text(manager_core.BLOCK_INSTALLING)}" == f"Ignored: {blocked['skipped']}"
+    mgr.installing.discard(A)
+    mgr.ha_discard_logged_at = None
+    mgr.first_start_open = True  # the first-start question blocks it as well
+    assert mgr.check_from_ha() is False
+    assert ha_events(mgr)[-1]["result"] == f"Ignored: {manager_core.FIRST_START_BLOCK}"
+
+
+async def test_sensor_options_wake_the_loop_without_a_restart(mgr, monkeypatch):
+    """Both options apply without a restart; saving one wakes the sensor loop."""
+    monkeypatch.setattr(manager_core.app_options, "write_settings", lambda _options: None)
+    mgr.sensors_changed.clear()
+    assert await mgr.save_options({"ha_sensors": True}, "alice") == ["ha_sensors"]
+    assert mgr.sensors_changed.is_set() and mgr.options["ha_sensors"] is True
+    mgr.sensors_changed.clear()
+    await mgr.save_options({"base_color": "teal"}, "alice")
+    assert not mgr.sensors_changed.is_set()
+    await mgr.save_options({"ha_sensor_details": True}, "alice")
+    assert mgr.sensors_changed.is_set()
+
+
+@pytest.mark.parametrize("details", [True, False])
+def test_details_are_stored_as_given(details):
+    """ha_sensor_details is stored as given while ha_sensors is off (no validation error)."""
+    new, changed = manager_core.app_options.merge(
+        manager_core.app_options.with_defaults(dict(OPTIONS)), {"ha_sensors": False, "ha_sensor_details": details}
+    )
+    assert new["ha_sensor_details"] is details and changed == (["ha_sensor_details"] if details else [])

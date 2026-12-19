@@ -30,6 +30,14 @@ credentials.BackupKeys; shown on request) or handed out after a run of "Back up 
 Restoring a device backup (also to another device of the same model): app backup
 "Before restore", upload, Sys.RestoreBackup with the key – the device erases its file
 system and restarts.
+
+Default configurations (the copy of its whole setup a device keeps on itself, see
+shelly_backup): set or replaced per device from its dialog, or for several devices as the
+third type of "Back up now" (KIND_DEFAULT_CONFIG, while "Manage default configurations" is
+on): one device after the other, each restarts once; devices without one get the password
+typed for the run, devices with one are replaced with their stored password. The password
+of the run stays in memory only until the run ends – never in the state, the log or an
+answer; nothing is stored in this app but, while passwords are stored, the password.
 """
 
 import asyncio
@@ -127,6 +135,19 @@ RESULT_REFUSED = "refused"
 
 # Kinds of a backup as a run or a schedule asks for them ("Backup type")
 BACKUP_TYPES = (backup_store.KIND_APP, backup_store.KIND_NATIVE)
+# Third type of "Back up now" (never of a schedule): the default configuration of each chosen device
+KIND_DEFAULT_CONFIG = "default_config"
+# Types of a run of "Back up now"
+RUN_TYPES = (*BACKUP_TYPES, KIND_DEFAULT_CONFIG)
+# Refusals of a run with an unknown type, and of a run of default configurations without a list of devices
+TYPE_EXPECTED = 'type: "app", "native" or "default_config" expected'
+DEVICE_IDS_EXPECTED = "devices: a list of device IDs expected"
+
+# Result of a device of a run of default configurations (backup_job "results")
+DEFAULT_RESULT_SET = "set"
+DEFAULT_RESULT_REPLACED = "replaced"
+DEFAULT_RESULT_FAILED = "failed"
+DEFAULT_RESULT_SKIPPED = "skipped"
 
 # Why a device of a run of device backups got an app backup instead (result "fallback")
 FALLBACK_GEN1 = "gen1"
@@ -149,7 +170,8 @@ KEY_NOT_STORED = "The key of the device backup could not be stored – the backu
 # Keys of device backups of the last run that the result dialog has not shown with the tick
 # "I have saved the key(s)" yet: no new run starts and nothing else discards them
 KEYS_WAITING = (
-    "The keys of the last device backups are not saved yet – open the result of the run (Backups tab) and save them"
+    "The keys of the last device backups are not saved yet – open the result of the run (Backups & Config tab) and save"
+    " them"
 )
 
 REMOVED_TEXT = "Removed from Home Assistant – not backed up any more"
@@ -172,6 +194,13 @@ DEFAULT_CONFIG_UNSUPPORTED = "This Shelly cannot keep a default configuration"
 DEFAULT_CONFIG_REMOVED = "Removed from Home Assistant – its default configuration cannot be changed here"
 DEFAULT_CONFIG_BUSY = "A default configuration is being changed – please try again afterwards"
 DEFAULT_CONFIG_UNKNOWN = "The status of the default configuration is not known yet – check first"
+# A device of a run of default configurations whose default configuration is set while its password is not stored
+DEFAULT_CONFIG_NO_PASSWORD = (
+    "Set – its password is not stored in this app; replace it in the dialog of the device"  # noqa: S105 – a message
+)
+# Refusals of the request of a default configuration: the tick is missing, or a password for a new one
+DEFAULT_NOT_ACKNOWLEDGED = "Restart and factory reset not acknowledged"
+DEFAULT_PASSWORD_MISSING = "Enter the password of the default configuration"  # noqa: S105 – a message
 
 WRONG_FILE_PASSWORD = "Wrong password, or the file was changed since the download"  # noqa: S105 – a message
 
@@ -248,6 +277,10 @@ def _failure_severity(err: BaseException, dev: Device) -> str:
 
 class Backups(DeviceSettings):
     """Backups of the device settings."""
+
+    # Password typed for a run of default configurations (KIND_DEFAULT_CONFIG): in memory from
+    # reserve_backup_run until the run ends, never in the state, the log or an answer
+    _run_password: str | None = None
 
     # ------------------------------------------------------------------------------------ Storing a backup
 
@@ -842,20 +875,39 @@ class Backups(DeviceSettings):
             return BLOCK_RESTORING
         return None
 
-    def reserve_backup_run(self, devices: object, kind: object = backup_store.KIND_APP) -> list[str]:
+    def reserve_backup_run(
+        self,
+        devices: object,
+        kind: object = backup_store.KIND_APP,
+        *,
+        password: object = None,
+        acknowledged: object = None,
+    ) -> list[str]:
         """"Back up now" for several devices (or one device backup): reserve the run
         synchronously, before its background task starts. devices: "all" (every listed
-        Shelly that is not removed) or a list of device IDs; kind: "app" or "native"
-        (device backups, see _native_result). Returns the IDs; ValueError for an invalid
-        selection, ShellyError while something runs that changes devices."""
-        if kind not in BACKUP_TYPES:
-            raise ValueError('type: "app" or "native" expected')
+        Shelly that is not removed) or a list of device IDs; kind: "app", "native"
+        (device backups, see _native_result) or "default_config" (KIND_DEFAULT_CONFIG, see
+        _run_default_configs). Returns the IDs; ValueError for an invalid selection,
+        ShellyError while something runs that changes devices.
+
+        A run of default configurations needs more, checked in this order: the option
+        "Manage default configurations" (ShellyError DEFAULT_CONFIG_OFF), a list of device
+        IDs ("all" is refused), the tick acknowledged (True: "the devices restart now and a
+        factory reset no longer empties them"), a password while a chosen device has no
+        default configuration (exists False) – a given password follows the rule of the
+        device passwords (credentials.validate_password). The password stays in memory
+        (_run_password) until the run ends."""
+        if not isinstance(kind, str) or kind not in RUN_TYPES:
+            raise ValueError(TYPE_EXPECTED)
+        default_run = kind == KIND_DEFAULT_CONFIG
+        if default_run and not self.default_config_managed:
+            raise ShellyError(DEFAULT_CONFIG_OFF)
         code = self.backup_run_blocker()
         if code:
             raise ShellyError(self.block_text(code))
         if self._run_keys:
             raise ShellyError(KEYS_WAITING)
-        if devices == "all":
+        if devices == "all" and not default_run:
             ids = [i for i, d in self.devices.items() if not d.get("removed")]
         elif (
             isinstance(devices, list)
@@ -865,9 +917,18 @@ class Backups(DeviceSettings):
         ):
             ids = list(devices)
         else:
-            raise ValueError('devices: "all" or a list of device IDs expected')
+            raise ValueError(DEVICE_IDS_EXPECTED if default_run else 'devices: "all" or a list of device IDs expected')
         if not ids:
             raise ShellyError("No device to back up")
+        secret: str | None = None
+        if default_run:
+            if acknowledged is not True:
+                raise ValueError(DEFAULT_NOT_ACKNOWLEDGED)
+            new = any(self.default_config_view(i, self.devices[i])["exists"] is False for i in ids)
+            if new and password is None:
+                raise ValueError(DEFAULT_PASSWORD_MISSING)
+            if password is not None:
+                secret = validate_password(password)
         # steps: device ID -> running step of its device backup (progress of the dialog);
         # fallbacks: device ID -> FALLBACK_* of a device that gets an app backup instead (it has
         # no steps); keys: number of keys waiting until the result dialog confirms them as saved
@@ -878,15 +939,27 @@ class Backups(DeviceSettings):
             "keys_stored": kind == backup_store.KIND_NATIVE and self.keys_stored,
             "device": self.devices[ids[0]].get("name") if len(ids) == 1 else None,  # name of a run of one device
         }  # fmt: skip
+        if default_run:
+            # devices: the chosen ones in their order; password_stored: the typed password is
+            # stored encrypted once a device took it (False again if that did not happen)
+            self.backup_job.update(
+                devices=[{"id": i, "name": self.devices[i].get("name")} for i in ids],
+                password_stored=secret is not None and self.default_config_passwords_kept,
+            )
+            self._run_password = secret
         self._run_keys = []
         return ids
 
     async def run_backups(self, ids: list[str], user: str = "unknown") -> None:
         """Back up the devices of a reserved run, BACKUP_PARALLEL at a time; the
         result per device is collected in backup_job for the dialog. The run writes
-        one log entry that names every device – also when the app stops during it."""
+        one log entry that names every device – also when the app stops during it. A run of
+        default configurations goes its own way (_run_default_configs)."""
         job = self.backup_job
         if job is None:
+            return
+        if job["kind"] == KIND_DEFAULT_CONFIG:
+            await self._run_default_configs(job, ids, user)
             return
         slots = asyncio.Semaphore(BACKUP_PARALLEL)
         native_slots = asyncio.Semaphore(self.native_parallel)
@@ -986,6 +1059,7 @@ class Backups(DeviceSettings):
             raise ShellyError(KEYS_WAITING)
         self.backup_job = None
         self._run_keys = []
+        self._run_password = None
 
     def take_run_keys(self) -> list[dict[str, str]]:
         """The keys of the device backups of the finished run whose keys are not stored:
@@ -1271,16 +1345,17 @@ class Backups(DeviceSettings):
             "password_stored": self.default_config_passwords_kept and self.default_config_passwords.has(device_id),
         }
 
-    def default_config_blocker(self, device_id: str) -> str | None:
+    def default_config_blocker(self, device_id: str, in_run: bool = False) -> str | None:
         """Why the default configuration of the device cannot be set, replaced or removed
         now (BLOCK_* code), else None: work on the device (edit_blocker: installation,
         check, reload, restore, restart – a device backup and setting a default
-        configuration count as a restart), a run of "Back up now", a schedule run, or a
+        configuration count as a restart), a run of "Back up now" (not asked with in_run: the
+        run of default configurations that asks is that run), a schedule run, or a
         certificate that needs a review."""
         code = self.edit_blocker(device_id)
         if code:
             return code
-        if self.backup_job is not None and not self.backup_job["finished"]:
+        if not in_run and self.backup_job is not None and not self.backup_job["finished"]:
             return BLOCK_BACKUP_RUN
         if self.schedule_running is not None:
             return BLOCK_SCHEDULE
@@ -1314,7 +1389,7 @@ class Backups(DeviceSettings):
             return validate_password(password), True
         stored = self.default_config_passwords.get(device_id) if self.default_config_passwords_kept else None
         if stored is None:
-            raise ValueError("Enter the password of the default configuration")
+            raise ValueError(DEFAULT_PASSWORD_MISSING)
         return stored, False
 
     def reserve_default_config(
@@ -1337,7 +1412,7 @@ class Backups(DeviceSettings):
         if self.default_config_view(device_id, dev)["exists"] is None:
             raise ShellyError(DEFAULT_CONFIG_UNKNOWN)
         if acknowledged is not True:
-            raise ValueError("Restart and factory reset not acknowledged")
+            raise ValueError(DEFAULT_NOT_ACKNOWLEDGED)
         secret, typed = self._default_password_for(device_id, password)
         status = self.default_config_view(device_id, dev)
         self._default_password = secret
@@ -1370,37 +1445,10 @@ class Backups(DeviceSettings):
 
         try:
             if dev is None:
-                raise ShellyError("Device is not known anymore")
-            name = dev.get("name")
-            info, _mac = await self._identity(device_id, dev)
-            target = shelly_backup.Target(self.session, int(info["gen"]), dev["origin"], self._auth(device_id, dev))
-            view, seconds = await shelly_backup.default_config_create(target, secret, step)
-        except shelly_backup.DefaultConfigTooBig as err:
-            job.update(error=str(err), too_big={"needed": err.needed, "limit": err.limit})
-            self._default_failed(dev, job, "warning")
-        except (TimeoutError, ShellyError, aiohttp.ClientError, OSError, KeyError, ValueError) as err:
-            if dev is not None:
-                await self._note_certificate(dev, err)
-            job["error"] = _failure_text(err)
-            self._default_failed(dev, job, severity_of(err))
-        except Exception as err:
-            log.exception("%s: unexpected error while setting the default configuration", job["device"])
-            job["error"] = unexpected_text(err)
-            self._default_failed(dev, job, "error")
-        else:
-            self._keep_default_status(dev, view)
-            job["stored"] = not self._default_typed  # the stored password was used: it stays stored
-            if self._default_typed and self.default_config_passwords_kept:
-                try:
-                    self.default_config_passwords.store(device_id, secret)
-                    job["stored"] = True
-                except ShellyError as err:
-                    job["store_error"] = str(err)
-            job.update(ok=True, back_s=seconds, created=view.get("created"))
-            what = "replaced" if job["replace"] else "set"
-            log.info("%s: default configuration %s by %s", name, what, user)
-            self.events.add("config", event="default_set", device=name, replaced=job["replace"], user=user)
-            self.save()
+                job["error"] = "Device is not known anymore"
+                self._default_failed(None, job, "warning")
+            else:
+                await self._default_config_work(device_id, dev, secret, self._default_typed, job, step)
         finally:
             job["finished"] = True
             self._default_password = None
@@ -1409,6 +1457,170 @@ class Backups(DeviceSettings):
             ended.set()
         if job["ok"] is False and job["step"] == shelly_backup.DEFAULT_RESTART and dev is not None:
             await self._recheck_after_restart(device_id, user)
+
+    async def _default_config_work(
+        self,
+        device_id: str,
+        dev: Device,
+        secret: str,
+        typed: bool,
+        work: dict[str, Any],
+        step: Callable[[str], None],
+    ) -> str:
+        """Set the current setup as the default configuration of one device (or replace it),
+        the part shared by its dialog (run_default_config) and a run of "Back up now"
+        (_run_default_configs); the device is held as restarting by the caller. Identity of the
+        device (another Shelly at its address is refused), then shelly_backup.default_config_create
+        with secret. work holds the outcome as default_config_job does ("device", "replace",
+        "user", "step", "ok", "error", "too_big", "back_s", "created", "stored", "store_error");
+        step gets each step that begins. A typed password (typed) is stored afterwards while
+        passwords are stored. Logged with the kind "config" (default_set / default_failed, never
+        the password). Returns the severity of the outcome ("success" when set)."""
+        try:
+            info, _mac = await self._identity(device_id, dev)
+            target = shelly_backup.Target(self.session, int(info["gen"]), dev["origin"], self._auth(device_id, dev))
+            view, seconds = await shelly_backup.default_config_create(target, secret, step)
+        except shelly_backup.DefaultConfigTooBig as err:
+            work.update(error=str(err), too_big={"needed": err.needed, "limit": err.limit})
+            self._default_failed(dev, work, "warning")
+            return "warning"
+        except (TimeoutError, ShellyError, aiohttp.ClientError, OSError, KeyError, ValueError) as err:
+            await self._note_certificate(dev, err)
+            work["error"] = _failure_text(err)
+            severity = severity_of(err)
+            self._default_failed(dev, work, severity)
+            return severity
+        except Exception as err:
+            log.exception("%s: unexpected error while setting the default configuration", work["device"])
+            work["error"] = unexpected_text(err)
+            self._default_failed(dev, work, "error")
+            return "error"
+        self._keep_default_status(dev, view)
+        work["stored"] = not typed  # the stored password was used: it stays stored
+        if typed and self.default_config_passwords_kept:
+            try:
+                self.default_config_passwords.store(device_id, secret)
+                work["stored"] = True
+            except ShellyError as err:
+                work["store_error"] = str(err)
+        work.update(ok=True, back_s=seconds, created=view.get("created"))
+        name = dev.get("name")
+        log.info("%s: default configuration %s by %s", name, "replaced" if work["replace"] else "set", work["user"])
+        self.events.add("config", event="default_set", device=name, replaced=work["replace"], user=work["user"])
+        self.save()
+        return "success"
+
+    def _default_run_device(self, device_id: str) -> tuple[Device, str, bool, bool]:
+        """A device of a run of default configurations at its turn: (device, password, typed,
+        replace) – a device without a default configuration takes the password of the run
+        (typed), one with a default configuration is replaced with its stored password. Raises
+        the reason it is skipped (ShellyError, ValueError): the option was switched off, the
+        device is removed, cannot keep one (Gen1 included) or its status is not known, other
+        work blocks it, or it has one whose password is not stored here."""
+        if not self.default_config_managed:
+            raise ShellyError(DEFAULT_CONFIG_OFF)
+        dev = self.devices.get(device_id)
+        if dev is None:
+            raise ShellyError("Device is not known anymore")
+        if dev.get("removed"):
+            raise ShellyError(DEFAULT_CONFIG_REMOVED)
+        support = self.default_config_support(dev)
+        if support is False:
+            raise ShellyError(DEFAULT_CONFIG_UNSUPPORTED)
+        exists = self.default_config_view(device_id, dev)["exists"]
+        if support is None or exists is None:
+            raise ShellyError(DEFAULT_CONFIG_UNKNOWN)
+        code = self.default_config_blocker(device_id, in_run=True)
+        if code:
+            raise ShellyError(self.block_text(code))
+        if device_id in self._default_removing:
+            raise ShellyError(DEFAULT_CONFIG_BUSY)
+        if exists:
+            stored = self.default_config_passwords.get(device_id) if self.default_config_passwords_kept else None
+            if stored is None:
+                raise ShellyError(DEFAULT_CONFIG_NO_PASSWORD)
+            return dev, stored, False, True
+        if self._run_password is None:
+            raise ValueError(DEFAULT_PASSWORD_MISSING)  # it had one when the run was reserved
+        return dev, self._run_password, True, False
+
+    async def _run_default_configs(self, job: dict[str, Any], ids: list[str], user: str) -> None:
+        """A reserved run of default configurations (KIND_DEFAULT_CONFIG): one device after the
+        other (each restarts once), each one checked again at its turn (_default_run_device:
+        skipped with the reason otherwise). The result per device goes to job["results"]
+        ({"id", "device", "result": DEFAULT_RESULT_*, "severity", "detail", "too_big",
+        "created"}), the running step to job["steps"]; a failure (also "too big") ends only its
+        device. Each device is logged on its own (kind "config"); the run writes no run entry.
+        The password of the run is forgotten at the end in any case. Devices that failed from
+        their restart on are checked again once the run has ended (_recheck_after_restart)."""
+        rechecks: list[str] = []
+        new_stored = 0  # devices that took the typed password while it was stored
+        try:
+            for device_id in ids:
+                result, recheck, stored = await self._default_config_turn(job, device_id, user)
+                job["results"].append(result)
+                job["done"] += 1
+                new_stored += stored
+                if recheck:
+                    rechecks.append(device_id)
+        finally:
+            self._run_password = None
+            job["steps"].clear()
+            job["password_stored"] = bool(job.get("password_stored")) and new_stored > 0
+            job["finished"] = True
+        if rechecks:
+            await asyncio.gather(*(self._recheck_after_restart(device_id, user) for device_id in rechecks))
+
+    async def _default_config_turn(
+        self, job: dict[str, Any], device_id: str, user: str
+    ) -> tuple[dict[str, Any], bool, bool]:
+        """One device of a run of default configurations: (result for job["results"], whether
+        it failed from its restart on – its status is unknown, the device is checked again –,
+        whether it took the typed password and it was stored). The device is held as
+        restarting while it is set; a skipped device is logged as not set with the reason."""
+        dev = self.devices.get(device_id) or {}
+        name = str(dev.get("name") or "?")
+        result: dict[str, Any] = {
+            "id": device_id, "device": name, "result": DEFAULT_RESULT_SKIPPED, "severity": "warning", "detail": "",
+            "too_big": None, "created": None,
+        }  # fmt: skip
+        replace = self.default_config_view(device_id, dev).get("exists") is True if dev else False
+        work: dict[str, Any] = {
+            "device": name, "replace": replace, "user": user, "step": None, "ok": None, "error": None,
+            "too_big": None, "back_s": None, "created": None, "stored": False, "store_error": None,
+        }  # fmt: skip
+        try:
+            dev, secret, typed, replace = self._default_run_device(device_id)
+        except (ShellyError, ValueError) as err:
+            work["error"] = result["detail"] = str(err)
+            self._default_failed(None, work, "warning")
+            return result, False, False
+        work["replace"] = replace
+
+        def step(name: str) -> None:
+            """Progress of this device (the dialog shows the step of the running device)."""
+            work["step"] = name
+            job["steps"][device_id] = name
+
+        ended = asyncio.Event()
+        self.restarting[device_id] = ended  # nothing else reaches the device meanwhile
+        try:
+            severity = await self._default_config_work(device_id, dev, secret, typed, work, step)
+        finally:
+            if self.restarting.get(device_id) is ended:
+                del self.restarting[device_id]
+            ended.set()
+            job["steps"].pop(device_id, None)
+        if work["ok"]:
+            result.update(
+                result=DEFAULT_RESULT_REPLACED if replace else DEFAULT_RESULT_SET,
+                severity="warning" if work["store_error"] else "success",
+                detail=work["store_error"] or "", created=work["created"],
+            )  # fmt: skip
+            return result, False, typed and work["stored"] is True
+        result.update(result=DEFAULT_RESULT_FAILED, severity=severity, detail=work["error"] or "",
+                      too_big=work["too_big"])
+        return result, work["step"] == shelly_backup.DEFAULT_RESTART, False
 
     async def _recheck_after_restart(self, device_id: str, user: str) -> None:
         """A default configuration that failed from its restart on (the device is released

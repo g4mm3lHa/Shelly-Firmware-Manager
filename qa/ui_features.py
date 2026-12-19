@@ -19,6 +19,14 @@ Suites, in this order (the last three change the demo state in their last case):
                       /api/logs) on a desktop and a phone, compared with the text snapshot
                       qa/features/log_kinds.txt (deleted: written again from the current code).
                       Demo "idle" on 8801, nothing saved.
+- device_settings     one setting on multiple devices: Settings cards "Device Settings", "Home
+                      Assistant" and "Action icons", dialog "Device settings" (list, not
+                      possible, confirmation, working, result, Restart now), the popup button
+                      "… on multiple devices", HTTPS certificates on multiple devices (progress,
+                      result), "Certificate sent to the Shelly", the log entry of a run, phone
+                      tiles with chosen icons, the tab strip at 360 px and "Back up now" with
+                      "Default configuration". Demo "features" on 8805; every write and the runs
+                      are answered by the suite (nothing changes in the demo).
 - firmware_store      downgrade from the device menu, upload, two-step delete, the
                       Install button behind a device and the changelog icon in the
                       Firmware tab; Install button and "Updated" in the device list,
@@ -61,7 +69,7 @@ Suites, in this order (the last three change the demo state in their last case):
                       one backup, "Back up now", check line of the installation dialog,
                       unread mark of the Logs tab, page behind an open dialog, six tabs in
                       English and German. Demo "features" on 8808 (own demo: it changes it).
-Modules: setting_help, download_url (hint + notice), schedules, logs (log_kinds), store_transfer, backups; firmware_store runs the area
+Modules: setting_help, download_url (hint + notice), schedules, logs (log_kinds), device_settings, store_transfer, backups; firmware_store runs the area
 modules devices, firmware_tab and logs. Open only the module of the area you work on.
 Usage: python qa/ui_features.py <shots-dir> [--full] [suite ...]   (qa/run_ui.py starts
 the demos; --full: all viewports of firmware_store, final gate)
@@ -74,6 +82,7 @@ from pathlib import Path
 from common import launch
 from features.backups import backups
 from features.base import SUITE, results
+from features.device_settings import device_settings
 from features.download_url import download_url_hint, download_url_notice, download_url_suggestion
 from features.firmware_store import firmware_store
 from features.logs import log_kinds
@@ -84,7 +93,7 @@ from playwright.sync_api import sync_playwright
 
 SUITES = {"download_url_hint": download_url_hint, "setting_help": setting_help, "download_url_notice": download_url_notice,
           "download_url_suggestion": download_url_suggestion, "schedules": schedules,
-          "log_kinds": log_kinds, "firmware_store": firmware_store, "store_transfer": store_transfer, "backups": backups}
+          "log_kinds": log_kinds, "device_settings": device_settings, "firmware_store": firmware_store, "store_transfer": store_transfer, "backups": backups}
 
 
 def main():

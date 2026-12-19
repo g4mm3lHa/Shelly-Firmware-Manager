@@ -1028,3 +1028,85 @@ async def test_confirmed_installation_goes_to_recently_updated(client, mgr, net,
     assert await mgr.install(B, mgr.devices[B]["sha256"], "alice") is False
     row = (await rows())[B]
     assert mgr.devices[B]["status"] == manager_core.STATUS_UNCLEAR and row["section"] == "updates"
+
+
+async def test_http_one_setting_on_multiple_devices(client, mgr, net, monkeypatch):
+    """POST /api/devices/settings: an invalid request is 400 with its text and contacts no
+    device; a valid one answers the result per device (an error of a device stays inside)."""
+    await mgr.scan()
+    written = []
+
+    async def write(_session, _gen, origin, changes, _auth=None):
+        if origin.endswith(".11"):
+            raise shelly.ShellyError("Device refused it")
+        written.append((origin, changes))
+        return origin.endswith(".10")
+
+    async def read(*_args, **_kwargs):
+        return {"debug_ws": bool(written)}
+
+    monkeypatch.setattr(shelly, "write_settings", write)
+    monkeypatch.setattr(shelly, "read_settings", read)
+    for dev_id in (A, B, C):
+        mgr.devices[dev_id]["debug_ws"] = False
+    good = {"setting": "debug_ws", "value": True, "devices": [A, B], "confirm": True}
+    for change, text in (
+        ({"setting": "aop"}, "Unknown setting"),
+        ({"confirm": None}, "Confirmation required"),
+        ({"setting": "ap", "value": True}, "The access point can only be turned off on multiple devices"),
+        ({"value": "yes"}, "Invalid websocket debug log (true or false)"),
+        ({"devices": []}, "Choose at least one device"),
+        ({"devices": [A, "f" * 32]}, "Unknown device in the selection"),
+    ):
+        r = await client.post("/api/devices/settings", json={**good, **change}, headers=hdr(client))
+        assert r.status == 400 and await r.text() == text, change
+    assert written == []
+    assert (await client.post("/api/devices/settings", json=good)).status == 403
+    r = await client.post("/api/devices/settings", json=good, headers=hdr(client))
+    assert r.status == 200
+    results = (await r.json())["results"]
+    assert [(x["id"], x["result"], x["restart_required"]) for x in results] == [(A, "ok", True), (B, "error", False)]
+    assert results[1]["message"] == "Device refused it – nothing changed"
+    assert written == [("http://192.168.1.10", {"debug_ws": True})]
+    assert mgr.events.entries[-1]["event"] == "run" and mgr.events.entries[-1]["setting"] == "Websocket debug log"
+
+
+async def test_http_certificates_on_multiple_devices(client, mgr, monkeypatch):
+    """POST /api/devices/certificates/create: needs confirm and acknowledged (400), reserves
+    the run synchronously (its refusals 400 / 409 with their text) and runs it in the
+    background; answers the number of devices, never cached."""
+    calls = []
+    refusal = {"error": None}
+
+    def reserve(device_ids, user):
+        calls.append(("reserve", device_ids, user))
+        if refusal["error"] is not None:
+            raise refusal["error"]
+        return list(dict.fromkeys(device_ids))
+
+    async def run():
+        calls.append(("run",))
+
+    monkeypatch.setattr(mgr, "reserve_certificate_run", reserve, raising=False)
+    monkeypatch.setattr(mgr, "run_certificate_run", run, raising=False)
+    url = "/api/devices/certificates/create"
+    full = {"confirm": True, "acknowledged": True, "devices": [A, B, A]}
+    for body in ({"acknowledged": True, "devices": [A]}, {"confirm": True, "devices": [A]},
+                 {"confirm": True, "acknowledged": "true", "devices": [A]}):
+        r = await client.post(url, json=body, headers=hdr(client))
+        assert r.status == 400 and await r.text() == "Confirmation incomplete", body
+    assert calls == []
+    r = await client.post(url, json=full, headers=hdr(client))
+    assert r.status == 200 and await r.json() == {"started": True, "total": 2}
+    assert r.headers["Cache-Control"] == "no-store"
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert calls[0][0] == "reserve" and calls[0][1] == [A, B, A] and ("run",) in calls
+    for error, status in ((ValueError("Choose at least one device"), 400),
+                          (manager_core.ShellyError("Another certificate job is running"), 409)):
+        refusal["error"] = error
+        calls.clear()
+        r = await client.post(url, json=full, headers=hdr(client))
+        assert r.status == status and await r.text() == str(error)
+        await asyncio.sleep(0)
+        assert ("run",) not in calls

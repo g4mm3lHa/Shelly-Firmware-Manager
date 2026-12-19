@@ -580,20 +580,22 @@ async def test_refused_update_command_over_the_websocket(mgr, ota_install, monke
 
 @pytest.fixture
 def uncommitted(monkeypatch, ota_install):
-    """ota_install with short restart timings (the fake device never goes down: "no pause
-    seen" after RESTART_DOWN_S); state["restarts"] counts the restart commands, state["link"]
-    is the answer of link_status, state["back"] False: no answer after the restart."""
+    """ota_install with short restart timings (the fake device never goes down; its running
+    time tells the restart); state["restarts"] counts the restart commands, state["link"]
+    is the answer of link_status before a restart and state["after"] after it (running time
+    0: restarted), state["back"] False: no answer after the restart."""
     monkeypatch.setattr(manager_installs, "RESTART_SETTLE_S", 0)
     monkeypatch.setattr(manager_installs, "RESTART_POLL_S", 0)
     monkeypatch.setattr(manager_installs, "RESTART_DOWN_POLL_S", 0)
     monkeypatch.setattr(manager_installs, "RESTART_DOWN_S", 0.05)
-    state = {"restarts": 0, "link": {"uptime": 3600, "rssi": None}, "back": True}
+    monkeypatch.setattr(manager_installs, "RESTART_UPTIME_MARGIN_S", -1)  # uptime 0 after the restart: restarted
+    state = {"restarts": 0, "link": {"uptime": 3600, "rssi": None}, "after": {"uptime": 0, "rssi": None}, "back": True}
 
     async def restart(*_args):
         state["restarts"] += 1
 
     async def link(*_args, **_kwargs):
-        return state["link"]
+        return state["after"] if state["restarts"] else state["link"]
 
     monkeypatch.setattr(shelly, "restart", restart)
     monkeypatch.setattr(shelly, "link_status", link)
@@ -698,10 +700,11 @@ async def test_not_committed_unconfirmed_is_logged(mgr, monkeypatch, uncommitted
     assert dev["status"] == manager_core.STATUS_UNCLEAR
 
 
-@pytest.mark.parametrize("refusal", [TimeoutError(), shelly.AuthError("The Shelly rejected the password")])
+@pytest.mark.parametrize("refusal", [aiohttp.ConnectionTimeoutError(), shelly.AuthError("The Shelly rejected the password")])
 async def test_not_committed_restart_command_fails(mgr, monkeypatch, uncommitted, refusal):
-    """The restart command itself fails (no answer, refused sign-in): no second update
-    command, the installation fails with that error, and no restart is logged (none was sent)."""
+    """The restart command did not leave (no connection made in time) or the device refused it
+    (refused sign-in): no second update command, the installation fails with that error, and
+    no restart is logged (none was sent)."""
     async def restart(*_args):
         uncommitted["restarts"] += 1
         raise refusal
@@ -710,7 +713,65 @@ async def test_not_committed_restart_command_fails(mgr, monkeypatch, uncommitted
     ok, dev, fake, entry = await run_uncommitted(mgr, monkeypatch, uncommitted, [NOT_COMMITTED])
     assert not ok and uncommitted["restarts"] == 1 and len(fake.frames) == 1 and fake.accepted == 0
     assert entry["event"] == "failed" and "not_committed" not in entry
-    assert entry["detail"] == (str(refusal) or "TimeoutError") and dev["status"] == manager_core.STATUS_ERROR
+    assert entry["detail"] == (str(refusal) or type(refusal).__name__) and dev["status"] == manager_core.STATUS_ERROR
+
+
+@pytest.mark.parametrize("lost", [TimeoutError(), aiohttp.ServerDisconnectedError()])
+async def test_not_committed_restart_command_without_an_answer(mgr, monkeypatch, uncommitted, lost):
+    """The restart command got no answer (time-out, connection lost after sending): it may have
+    reached the device, so the installation counts it as sent, waits for the device and sends
+    the update command once more – installed, the log notes the restart."""
+    async def restart(*_args):
+        uncommitted["restarts"] += 1
+        raise lost
+
+    monkeypatch.setattr(shelly, "restart", restart)
+    ok, _dev, fake, entry = await run_uncommitted(mgr, monkeypatch, uncommitted, [NOT_COMMITTED])
+    assert ok and uncommitted["restarts"] == 1 and len(fake.frames) == 2 and fake.accepted == 1
+    assert entry["event"] == "confirmed" and entry["not_committed"] is True
+
+
+async def test_not_committed_restart_seen_late(mgr, monkeypatch, uncommitted, caplog):
+    """The wait after the restart for "Not committed" did not see it (the device kept answering
+    with its old running time): the running time is read on until the restart shows, then the
+    command is sent once more – installed."""
+    caplog.set_level("INFO")
+    reads = []
+
+    async def link(*_args, **_kwargs):
+        if not uncommitted["restarts"]:
+            return uncommitted["link"]
+        reads.append(1)
+        return {"uptime": 3600 if len(reads) < 4 else 0, "rssi": None}
+
+    async def unseen(*_args):
+        return False  # the wait itself never sees the restart
+
+    monkeypatch.setattr(shelly, "link_status", link)
+    monkeypatch.setattr(mgr, "_restarted_since", unseen)
+    ok, _dev, fake, entry = await run_uncommitted(mgr, monkeypatch, uncommitted, [NOT_COMMITTED])
+    assert ok and len(fake.frames) == 2 and fake.accepted == 1 and entry["not_committed"] is True
+    assert len(reads) >= 4 and "the restart before the update command happened now" in caplog.text
+
+
+@pytest.mark.parametrize("uptime", [3600, None])
+async def test_not_committed_restart_never_seen(mgr, monkeypatch, uncommitted, uptime):
+    """The restart for "Not committed" never shows in the running time within RESTART_WAIT_S:
+    RESTART_BEFORE_UPDATE, no second command (the device would refuse it again). A device that
+    reports no running time cannot tell: the command is sent once more as before."""
+    monkeypatch.setattr(manager_installs, "RESTART_WAIT_S", 0.2)
+    uncommitted["after"] = {"uptime": uptime, "rssi": None}
+
+    async def unseen(*_args):
+        return False
+
+    monkeypatch.setattr(mgr, "_restarted_since", unseen)
+    ok, _dev, fake, entry = await run_uncommitted(mgr, monkeypatch, uncommitted, [NOT_COMMITTED])
+    if uptime is None:
+        assert ok and len(fake.frames) == 2
+        return
+    assert not ok and uncommitted["restarts"] == 1 and len(fake.frames) == 1 and fake.accepted == 0
+    assert entry["detail"] == manager_installs.RESTART_BEFORE_UPDATE and entry["not_committed"] is True
 
 
 DIGEST_CHALLENGE = 'Digest qop="auth", realm="shelly-A", nonce="1700000000", algorithm=SHA-256'
@@ -721,11 +782,13 @@ class RestartingShelly:
     reached through the real transport (shelly._exchange): /shelly answers its identity with
     the build it runs; POST /rpc asks for a Digest sign-in like the real devices and accepts
     any signed Shelly.Reboot and Shelly.GetStatus (sys.restart_required: pending before the
-    reboot). After the reboot it runs build_after and refuses every sign-in from the
-    refuse_after-th signed request on (None: never). requests: (path or RPC method, signed)."""
+    reboot). After the reboot it runs build_after, answers its first blocked signed requests
+    with HTTP 429 and refuses every sign-in from the refuse_after-th signed request on (None:
+    never). requests: (path or RPC method, signed)."""
 
-    def __init__(self, build_after="b-old", refuse_after=None, pending=False):
+    def __init__(self, build_after="b-old", refuse_after=None, pending=False, blocked=0):
         self.build, self.build_after, self.refuse_after, self.pending = "b-old", build_after, refuse_after, pending
+        self.blocked = blocked  # signed requests after the reboot answered 429 (sign-ins blocked for a moment)
         self.rebooted, self.signed_after = False, 0
         self.requests = []
 
@@ -738,6 +801,9 @@ class RestartingShelly:
         self.requests.append((method, signed))
         if signed and self.rebooted:
             self.signed_after += 1
+            if self.blocked:
+                self.blocked -= 1
+                return web.Response(status=429)
         refused = self.refuse_after is not None and self.rebooted and self.signed_after > self.refuse_after
         if not signed or refused:
             return web.Response(status=401, headers={"WWW-Authenticate": DIGEST_CHALLENGE})
@@ -796,6 +862,18 @@ async def test_build_changed_after_a_restart_sends_no_command(mgr, monkeypatch, 
     assert entry[cause] is True and device.rebooted
     commands = [frame for frame in fake.frames if "auth" in frame]  # signed Shelly.Update (after the challenge)
     assert len(commands) == (1 if cause == "not_committed" else 0) and fake.accepted == 0
+
+
+@pytest.mark.parametrize("cause", ["not_committed", "restart_required"])
+async def test_sign_in_block_while_waiting_after_a_restart(mgr, monkeypatch, ota_install, cause):
+    """The device answers the signed reads of the wait after the restart with 429 (its table of
+    open sign-ins is full for a moment): not a refused password – the wait goes on, and the
+    installation goes on once the device lets the reads in again (the update command is
+    accepted; this fake serves no firmware, so the result itself stays unconfirmed)."""
+    device = RestartingShelly(blocked=2)
+    _ok, fake, entry = await run_restarting(mgr, monkeypatch, device, cause)
+    assert entry["event"] != "failed" and entry[cause] is True and device.rebooted and not device.blocked
+    assert fake.accepted == 1  # the update command was sent after the wait
 
 
 @pytest.mark.parametrize("cause", ["not_committed", "restart_required"])
@@ -2030,7 +2108,7 @@ async def test_unexpected_error_ends_the_installation_as_failed(mgr, net, monkey
     await mgr.scan()
     sha = mgr.devices[A]["sha256"]
 
-    async def broken(*_args):
+    async def broken(*_args, **_kwargs):
         raise RuntimeError("boom")
 
     monkeypatch.setattr(mgr, "_install", broken)
@@ -2058,8 +2136,8 @@ async def test_restart_first_waits_until_the_device_answers(run_install, monkeyp
     monkeypatch.setattr(shelly, "restart", restart)
     original = manager_installs.Installs._install
 
-    async def install(self, device_id, dev, sha, restart_first=False):
-        return await original(self, device_id, dev, sha, True)
+    async def install(self, device_id, dev, sha, restart_first=False, user=None):
+        return await original(self, device_id, dev, sha, True, user)
 
     monkeypatch.setattr(manager_installs.Installs, "_install", install)
     ok, _diagnosis, _dev, _polls = await run_install("1.4.0", "1.5.0", ["1.4.0", "1.5.0"], served=True)
@@ -2867,3 +2945,117 @@ async def test_command_without_a_connection_in_time_is_sent_again(mgr, monkeypat
         assert await mgr._command_update(A, dev, "http://h/x.zip", None, {"dev": dev}) is None
     assert len(attempts) == 2 and received == ["/ota?url=http://h/x.zip"]
     assert mgr.install_steps[A]["attempt"] == 2
+
+
+# ---- Home Assistant sensors: the installation starts and ends
+
+
+async def test_installation_start_and_end_wake_the_sensors(mgr, net, monkeypatch):
+    """sensors_changed is set when a device starts installing and again when it ends; the
+    approver reaches the installation (_install user)."""
+    await mgr.scan()
+    sha = mgr.devices[A]["sha256"]
+    seen = []
+
+    async def install(self, device_id, dev, sha, restart_first=False, user=None):
+        seen.append((device_id in self.installing, self.sensors_changed.is_set(), user))
+        self.sensors_changed.clear()
+        return False, None
+
+    monkeypatch.setattr(manager_installs.Installs, "_install", install)
+    mgr.sensors_changed.clear()
+    await mgr.install(A, sha, "alice")
+    assert seen == [(True, True, "alice")] and mgr.sensors_changed.is_set() and A not in mgr.installing
+
+
+# ---- HTTPS off after a restart of an installation (certificate removed without a restart before)
+
+
+def https_off_device(mgr, monkeypatch, answers_http=True, removal="ab" * 32):
+    """Device A at a pinned https origin whose port 443 refuses after the restart; the same
+    device answers over plain HTTP (answers_http). removal: the pin a removal of the
+    certificate taken without a restart is recorded for (None: no record). Short waits."""
+    dev = install_device(mgr)
+    dev["origin"] = "https://192.168.1.10:443"
+    dev["tls"] = {"sha256": "ab" * 32, "since": "2026-01-01", "at": 1, "created": True}
+    if removal is not None:
+        dev[manager_installs.CERT_REMOVAL_PENDING] = {"at": 1, "sha256": removal}
+    monkeypatch.setattr(manager_installs, "RESTART_SETTLE_S", 0)
+    monkeypatch.setattr(manager_installs, "RESTART_POLL_S", 0.01)
+    monkeypatch.setattr(manager_installs, "RESTART_WAIT_S", 0.1)
+
+    async def device_info(dev_, _auth_for):
+        if str(dev_["origin"]).startswith("https://"):
+            raise aiohttp.ClientConnectionError("refused")
+        return {"mac": dev_["mac"], "build": dev_.get("build")}
+
+    async def presented(_ip):
+        return None, True
+
+    async def same(_dev):
+        return answers_http
+
+    monkeypatch.setattr(mgr, "_device_info", device_info)
+    monkeypatch.setattr(mgr, "_read_presented", presented)
+    monkeypatch.setattr(mgr, "_http_same_device", same)
+    return dev
+
+
+async def test_https_off_after_a_restart_goes_on_over_http(mgr, monkeypatch):
+    """Waiting after a restart of an installation: port 443 refuses and the same device (MAC)
+    answers over HTTP – switched back to http like after a removal (logged back_to_http with
+    the approver), the device is back and the installation goes on."""
+    dev = https_off_device(mgr, monkeypatch)
+    assert await mgr._back_after_restart(A, dev, time.monotonic(), "alice") is True
+    assert dev["origin"] == "http://192.168.1.10:80" and "tls" not in dev
+    assert manager_installs.CERT_REMOVAL_PENDING not in dev
+    entry = mgr.events.entries[-1]
+    assert entry["action"] == "back_to_http" and entry["user"] == "alice"
+
+
+@pytest.mark.parametrize("removal", [None, "cd" * 32])
+async def test_https_off_after_a_restart_without_a_recorded_removal_is_never_switched(mgr, monkeypatch, removal):
+    """A pinned device whose HTTPS goes off with the restart of an installation, without a
+    confirmed removal of its certificate recorded (or with one recorded for another pin): it
+    never falls back to http – nothing is read at port 443 or over HTTP, the wait ends without
+    an answer and pin and origin stay (the next check marks HTTPS off for "Back to HTTP")."""
+    dev = https_off_device(mgr, monkeypatch, removal=removal)
+    probes = []
+
+    async def presented(ip):
+        probes.append(ip)
+        return None, True
+
+    monkeypatch.setattr(mgr, "_read_presented", presented)
+    assert await mgr._back_after_restart(A, dev, time.monotonic(), "alice") is False
+    assert dev["origin"] == "https://192.168.1.10:443" and dev["tls"]["sha256"] == "ab" * 32
+    assert not probes and not [e for e in mgr.events.entries if e.get("action") == "back_to_http"]
+
+
+async def test_device_back_over_https_after_a_restart_drops_the_recorded_removal(mgr, monkeypatch):
+    """The device went down and answers over its pinned HTTPS origin again: its certificate is
+    still there, so the recorded removal is no longer pending."""
+    dev = https_off_device(mgr, monkeypatch)
+    answers = iter([aiohttp.ClientConnectionError("down")])
+
+    async def device_info(dev_, _auth_for):
+        for err in answers:
+            raise err
+        return {"mac": dev_["mac"], "build": dev_.get("build")}
+
+    async def presented(_ip):
+        return None, False
+
+    monkeypatch.setattr(mgr, "_device_info", device_info)
+    monkeypatch.setattr(mgr, "_read_presented", presented)
+    assert await mgr._back_after_restart(A, dev, time.monotonic(), "alice") is True
+    assert manager_installs.CERT_REMOVAL_PENDING not in dev and dev["origin"] == "https://192.168.1.10:443"
+
+
+@pytest.mark.parametrize("user, answers_http", [(None, True), ("alice", False)])
+async def test_https_off_after_a_restart_needs_the_same_device_and_an_installation(mgr, monkeypatch, user, answers_http):
+    """Nothing is switched for a restart from the device row (no approver) or when the device
+    does not answer over HTTP as itself: the device did not come back in time."""
+    dev = https_off_device(mgr, monkeypatch, answers_http)
+    assert await mgr._back_after_restart(A, dev, time.monotonic(), user) is False
+    assert dev["origin"] == "https://192.168.1.10:443" and "tls" in dev

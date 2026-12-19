@@ -187,7 +187,10 @@ const runFindings = e => box("ul", null, ...(e.findings || []).map(f => el("li",
   ...(e.left_out || []).map(x => el("li", `${x.device}: left out – ${x.reason}`, "neutral")));
 // "install": check after installations, only in entries of 3.1.0-rc2 to 3.1.1-rc2
 const TRIGGER_LABELS = {manual: "Manual", scheduled: "Scheduled", device: "Single-device", install: "After-installation",
-  step: "After-intermediate-version"};
+  step: "After-intermediate-version", ha_event: "Home Assistant"};
+/** Main text of a check that did not run (skipped): a check event of Home Assistant is
+ *  ignored, a scheduled check is cancelled. */
+const skippedCheck = e => e.trigger === "ha_event" ? "Home Assistant check event ignored" : "Scheduled check cancelled";
 const arrow = (a, b) => `${a ?? "–"} → ${b ?? "–"}`;
 /** Result of a check from its counts ("1 update · 1 warning · 1 error · 2 ignored"), the
  *  same form on every width; entries before 3.0 have only the server's text. */
@@ -197,6 +200,14 @@ function checkCounts(e) {
     e.ignored?.length ? `${e.ignored.length} ignored` : null].filter(Boolean).join(" · ");
 }
 
+/** Main line of a setting changed on multiple devices in one step. */
+const settingRunLine = e => `Multiple devices · ${e.setting}: ${e.value} · ${plural(e.devices ?? 0, "device")} · ${e.result}`;
+/** Devices of a setting run, each coloured by its result: old → new value (and a required restart), the error, or why
+ *  it was skipped. */
+const settingFindings = e => box("ul", null, ...(e.findings || []).map(f => f.result === "ok"
+  ? el("li", `${f.device}: ${f.old ?? "–"} → ${f.new}${f.restart_required ? " · restart required" : ""}`, "okc")
+  : f.result === "skipped" ? el("li", `${f.device}: skipped – ${f.detail ?? "–"}`, "warnc")
+  : el("li", `${f.device}: failed – ${f.detail ?? "–"}`, "bad")));
 /** Short checksum of a firmware file ("SHA 0123456789ab…"). */
 const sha = e => `SHA ${(e.sha256 || "").slice(0, 12)}…`;
 /** Lines below an entry: an error in red, other texts as a small line. */
@@ -208,14 +219,14 @@ const subLine = text => text ? el("div", text, "sub") : null;
 const KINDS = {
   check: {label: "Check",
     content: e => {
-      // A scheduled check that could not start (other work running): cancelled, not repeated
-      if (e.skipped) return [el("div", `Scheduled check cancelled · ${e.skipped}`)];
+      // A scheduled check or a check event of Home Assistant that could not start (other work running): not repeated
+      if (e.skipped) return [el("div", `${skippedCheck(e)} · ${e.skipped}`)];
       const line = `${TRIGGER_LABELS[e.trigger] || "Scheduled"} check · ${plural(e.devices, "device")} · ${e.duration} s · ${checkCounts(e)}`;
       return e.findings?.length || e.ignored?.length ? [keptDetails(`log-${e.ts}-check`, line, checkFindings(e))] : [el("div", line)];
     },
-    summary: e => e.skipped ? ["Scheduled check cancelled", e.skipped]
+    summary: e => e.skipped ? [skippedCheck(e), e.skipped]
       : [`${TRIGGER_LABELS[e.trigger] || "Scheduled"} · ${plural(e.devices, "device")} · ${e.duration} s`, checkCounts(e)],
-    // A cancelled check has nothing below its summary (its reason is the second summary line)
+    // A cancelled check or ignored event has nothing below its summary (its reason is the second summary line)
     tile: e => e.skipped ? [] : [e.findings?.length || e.ignored?.length ? checkFindings(e) : el("div", checkCounts(e), "sub")]},
   download: {label: "Download",
     content: e => [box("div", null, `Firmware downloaded: ${e.type} ${e.version} · ${mb(e.size || 0)} · ${sha(e)} `,
@@ -239,9 +250,12 @@ const KINDS = {
       : [el("div", `Firmware deleted: ${e.type} ${e.version}${e.source === "upload" ? " (uploaded)" : e.source === "import" ? " (imported)" : ""}`),
         subLine(e.released?.length && `No longer provided for: ${e.released.join(", ")}`)].filter(Boolean),
     summary: e => [e.unknown ? "Unknown file" : `${e.type} ${e.version}`]},
+  // A run over multiple devices (event "run") opens with its devices; a change of one device lists its changes
   setting: {label: "Setting",
-    content: e => [el("div", e.device), ...(e.changes || []).map(c => el("div", `${c.setting}: ${arrow(c.old, c.new)}`, "sub")), errorLine(e)].filter(Boolean),
-    summary: e => [e.device]},
+    content: e => e.event === "run" ? [keptDetails(`log-${e.id}-set`, settingRunLine(e), settingFindings(e))]
+      : [el("div", e.device), ...(e.changes || []).map(c => el("div", `${c.setting}: ${arrow(c.old, c.new)}`, "sub")), errorLine(e)].filter(Boolean),
+    summary: e => e.event === "run" ? [`${e.setting}: ${e.value} · ${plural(e.devices ?? 0, "device")}`, e.result] : [e.device],
+    tile: e => e.event === "run" ? [settingFindings(e)] : null},
   password: {label: "Password",
     content: e => [el("div", `${e.device}: ${passwordAction(e)}`), errorLine(e)].filter(Boolean),
     summary: e => [`${e.device}: ${passwordAction(e)}`]},

@@ -5,7 +5,7 @@ as the UI change). Read when you change the Settings tab, the firmware store or 
 
 ## Settings tab
 - Settings tab design approved.
-- **Settings cards (3.5.0; Device Passwords first since 2026-11-22):** Device Passwords, Checks, Download Server (download base URL, serve only to
+- **Settings cards (3.5.0; Device Passwords first since 2026-11-22):** Device Passwords, Device Settings (3.16.0), Checks, Download Server (download base URL, serve only to
   known Shellys), Firmware & Storage (Gen1 updates, Allow downgrades – ticking it opens the
   popup "Allow downgrades?", see `devices.md`, block
   "Firmware store" with export/import, Max. import size), Backups (3.11.0, F16: "Back up
@@ -16,7 +16,7 @@ as the UI change). Read when you change the Settings tab, the firmware store or 
   of device backups", off, and "Devices backed up at the same time (device backups)", 1,
   1–5, both without a restart; PLAN.md points 12 and 15: "Manage default configurations", off, and
   "Store passwords of default configurations", off, greyed out while the first is off, both
-  without a restart), Logs, Advanced (Max.
+  without a restart), Home Assistant (3.16.0), Logs, Advanced (Max.
   parallel installations, Resolve host names, Pinned certificates; 3.8.0, mockup
   `3.8.0-hostname` B). Option labels with "Max." in front. Units in texts always "MB".
 - **Store keys of device backups (3.15.0, PLAN.md decision 5):** ticking it opens "Store keys of
@@ -168,7 +168,7 @@ as the UI change). Read when you change the Settings tab, the firmware store or 
   (also X / Escape) instead of "Skip"; closing it answers the question ("No check runs until
   you close this dialog."). "Check now" is disabled with a tooltip; empty device list: "they
   are found by the first check".
-- **Device passwords for several devices (7b, mockup `Passwoerter_Dialog_final`):**
+- **Device passwords for multiple devices (7b, mockup `Passwoerter_Dialog_final`):**
   sections Action (store existing / set password, set preselected), Devices ("All
   devices that fit (n of m)", one row per device with name, "Gen n · protection state"
   and the step "→ enable protection" / "→ change password" right; devices that do not fit are
@@ -179,13 +179,13 @@ as the UI change). Read when you change the Settings tab, the firmware store or 
   result per device (green check / red X / yellow "!" skipped) plus the yellow HA
   Shelly integration reminder.
 - **Details confirmed with the live test of 3.4.0-rc1:** "Store the existing password"
-  for several devices also gets a second confirmation (without "stored securely"),
+  for multiple devices also gets a second confirmation (without "stored securely"),
   button "Test & store" (blue); busy devices (installing, being checked, no
   IP) are greyed out with "busy or not reachable – try again later"; a password over 50
   characters is refused in the dialog while a Gen1 device is selected; the log entries
   of export, import and the skipped first start appear under the filter "All" only; those of
   the backup export and import (kind backup, no device) also under "Backups".
-- **Gen1 user name for several devices (issue #26, spec of 2026-11-30):** section
+- **Gen1 user name for multiple devices (issue #26, spec of 2026-11-30):** section
   Password: optional field "Username (Gen1)" (prefilled `admin`) with the hint "Gen1
   devices whose password is changed keep their user name; Gen2+ devices always use
   “admin”." above the password, shown only while a ticked device is Gen1 (both actions);
@@ -271,3 +271,29 @@ as the UI change). Read when you change the Settings tab, the firmware store or 
   top of "Before installing" while no test with the current address succeeded; green with
   the date after a complete download from the server during an installation (this Shelly,
   else another one; details in `devices.md`, installation dialog).
+
+## Device settings, Home Assistant sensors, action icons (3.16.0, mockups `3.16.0`, approved 2026-12-19)
+- **Card "Device Settings"** after "Device Passwords": text "Apply one setting to multiple devices in one step: NTP
+  server, eco mode, cloud, Bluetooth, websocket debug log, access point off or HTTPS certificates (each device is set
+  and read back on its own).", button "Device settings" (MDI "tune"). The hint of "Device Passwords" says "multiple
+  devices".
+- **Dialog "Device settings" (title icon tune in all steps):** sections Setting (select: NTP server, Eco mode, Cloud,
+  Bluetooth, Websocket debug log, Access point, HTTPS certificate), New value (radios "Turn on" / "Turn off"; NTP: text
+  field with hint; Access point: fixed "Off" with hint), Devices (like the device passwords: "All devices that fit
+  (n of m)", row with name, "Gen n · now: <value>" and "→ turn off" right; devices that already have the value follow
+  without tick as "already off/on/set" and can be ticked; "n not possible" folded with the reason), a hint per setting
+  (Cloud text; yellow Bluetooth proxy box only when turning off; always "Every device is set and read back on its own.
+  No device is restarted automatically."). Blue "Continue" opens the question ("Turn <setting> off on n devices?",
+  names, Setting / New value) with red "Apply to n devices"; then "Working on n devices …", then the result (see
+  `devices.md`). The dialog is locked while the run works.
+- **Card "Home Assistant"** between "Backups" and "Logs": ticks "Sensors in Home Assistant" and "Device list in the
+  update sensor" (greyed out while the first is unticked; no popup; both apply without a restart). Under the first the
+  three entities (`sensor.shelly_firmware_manager_updates`, `sensor.shelly_firmware_manager_last_check`,
+  `binary_sensor.shelly_firmware_manager_busy`) and "Every Home Assistant user sees them, and Home Assistant records
+  their history. Applies without a restart; turning it off removes them."; under the second "The device names then also
+  appear in Home Assistant and its history." Help of the second: "Adds the devices with an available update to the
+  update sensor: name, installed and available version. Only with “Sensors in Home Assistant”. Off by default".
+- **Display, row "Action icons":** button "Choose icons" opens the list "Action icons" (`devices.md`), its right edge
+  aligned under the button, also on phones; help "Which icons the Devices tab shows for every device, and in which
+  order: in the column “Action” on wide screens, as buttons in the details of a tile on phones. Kept in this browser
+  only." The list updates the Settings row and the Devices tab at once.

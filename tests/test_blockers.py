@@ -285,3 +285,22 @@ async def test_password_state_reads_the_protection_live(client, mgr, monkeypatch
     mgr.restarting[A] = asyncio.Event()
     r = await client.post(url, json={}, headers=csrf_headers(client))
     assert r.status >= 400 and await r.text() == manager_core.BLOCKER_TEXTS["restarting"]
+
+
+async def test_setting_blocker_per_setting(mgr):
+    """One setting on multiple devices: the state names per setting why it cannot be changed –
+    work on the device first, then Gen1 (access point, websocket debug log), no such setting,
+    Bluetooth automatic, an unknown value."""
+    await mgr.scan()
+    dev = mgr.devices[A]
+    dev.update(ntp="time.local", eco=False, cloud=True, ble=False, debug_ws=False, ap=False)
+    assert view(mgr, A)["setting_blocker"] == dict.fromkeys(("ntp", "eco", "cloud", "ble", "debug_ws", "ap"))
+    dev.update(gen=1, ble=shelly.AUTO, eco=shelly.UNSUPPORTED, cloud=None)
+    assert view(mgr, A)["setting_blocker"] == {
+        "ntp": None, "eco": "unsupported", "cloud": "unknown_value", "ble": "ble_auto", "debug_ws": "gen1", "ap": "gen1",
+    }
+    dev["ble"] = shelly.UNSUPPORTED
+    assert mgr.setting_step(A, "ble") == "unsupported"
+    mgr.restarting[A] = asyncio.Event()
+    assert set(view(mgr, A)["setting_blocker"].values()) == {"restarting"}
+    assert view(mgr, B)["setting_blocker"]["ntp"] is None

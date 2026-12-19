@@ -762,6 +762,121 @@ div.log key=00000000001f
 | Attic
 | demo
 ## entry
+div.log key=0000000000b1
+  span.num.sub
+    "08:29"
+  span.tag
+    "Setting"
+  div.log-body
+    span.tag.sev-warning
+      "Warning"
+    div
+      details closed
+        summary
+          "Multiple devices · Eco mode: on · 4 devices · 2 changed · 1 failed · 1 skipped"
+        ul
+          li.okc
+            "Attic fan: off → on · restart required"
+          li.warnc
+            "Garden plug: skipped – Not supported by this device or its firmware"
+          li.bad
+            "Hall: failed – Device not reachable: timeout"
+          li.okc
+            "Kitchen light: off → on"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 08:29
+| Setting
+| Warning
+| Multiple devices · Eco mode: on · 4 devices · 2 changed · 1 failed · 1 skipped
+| Attic fan: off → on · restart required
+| Garden plug: skipped – Not supported by this device or its firmware
+| Hall: failed – Device not reachable: timeout
+| Kitchen light: off → on
+| demo
+## entry
+div.log key=0000000000b2
+  span.num.sub
+    "08:28"
+  span.tag
+    "Setting"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      details closed
+        summary
+          "Multiple devices · NTP server: pool.ntp.org · 2 devices · 2 changed"
+        ul
+          li.okc
+            "Hall: time.local → pool.ntp.org"
+          li.okc
+            "Office desk: – → pool.ntp.org"
+  span.user
+    "demo"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 08:28
+| Setting
+| Success
+| Multiple devices · NTP server: pool.ntp.org · 2 devices · 2 changed
+| Hall: time.local → pool.ntp.org
+| Office desk: – → pool.ntp.org
+| demo
+## entry
+div.log key=0000000000b3
+  span.num.sub
+    "08:27"
+  span.tag
+    "Check"
+  div.log-body
+    span.tag.sev-warning
+      "Warning"
+    div
+      div
+        "Home Assistant check event ignored · Cooldown – at most one check every 15 minutes"
+  span.user
+    "Home Assistant"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 08:27
+| Check
+| Warning
+| Home Assistant check event ignored · Cooldown – at most one check every 15 minutes
+| Home Assistant
+## entry
+div.log key=0000000000b4
+  span.num.sub
+    "08:26"
+  span.tag
+    "Check"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      details closed
+        summary
+          "Home Assistant check · 12 devices · 9.8 s · 1 update · 0 warnings · 0 errors"
+        ul
+          li.okc
+            "Hall: 1.4.0 → 1.5.0"
+  span.user
+    "Home Assistant"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 08:26
+| Check
+| Success
+| Home Assistant check · 12 devices · 9.8 s · 1 update · 0 warnings · 0 errors
+| Hall: 1.4.0 → 1.5.0
+| Home Assistant
+## entry
 div.log key=000000000020
   span.num.sub
     "08:23"
@@ -3528,6 +3643,147 @@ div.log-m key=00000000001f
 | Success
 | Attic
 | demo
+## entry
+div.log-m key=0000000000b1
+  div.log-head
+    span.num.sub
+      "08:29"
+    span.tag
+      "Setting"
+    span.tag.sev-warning
+      "Warning"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "Eco mode: on · 4 devices"
+        span.user
+          "demo"
+      div
+        "2 changed · 1 failed · 1 skipped"
+        span.chev
+    div.log-details
+      ul
+        li.okc
+          "Attic fan: off → on · restart required"
+        li.warnc
+          "Garden plug: skipped – Not supported by this device or its firmware"
+        li.bad
+          "Hall: failed – Device not reachable: timeout"
+        li.okc
+          "Kitchen light: off → on"
+-- text
+| 08:29
+| Setting
+| Warning
+| Eco mode: on · 4 devices
+| demo
+| 2 changed · 1 failed · 1 skipped
+| Attic fan: off → on · restart required
+| Garden plug: skipped – Not supported by this device or its firmware
+| Hall: failed – Device not reachable: timeout
+| Kitchen light: off → on
+## entry
+div.log-m key=0000000000b2
+  div.log-head
+    span.num.sub
+      "08:28"
+    span.tag
+      "Setting"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "NTP server: pool.ntp.org · 2 devices"
+        span.user
+          "demo"
+      div
+        "2 changed"
+        span.chev
+    div.log-details
+      ul
+        li.okc
+          "Hall: time.local → pool.ntp.org"
+        li.okc
+          "Office desk: – → pool.ntp.org"
+-- text
+| 08:28
+| Setting
+| Success
+| NTP server: pool.ntp.org · 2 devices
+| demo
+| 2 changed
+| Hall: time.local → pool.ntp.org
+| Office desk: – → pool.ntp.org
+## entry
+div.log-m key=0000000000b3
+  div.log-head
+    span.num.sub
+      "08:27"
+    span.tag
+      "Check"
+    span.tag.sev-warning
+      "Warning"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  div.log-sum
+    div.first
+      span
+        "Home Assistant check event ignored"
+      span.user
+        "Home Assistant"
+    div
+      "Cooldown – at most one check every 15 minutes"
+-- text
+| 08:27
+| Check
+| Warning
+| Home Assistant check event ignored
+| Home Assistant
+| Cooldown – at most one check every 15 minutes
+## entry
+div.log-m key=0000000000b4
+  div.log-head
+    span.num.sub
+      "08:26"
+    span.tag
+      "Check"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  details closed
+    summary
+      div.first
+        span
+          "Home Assistant · 12 devices · 9.8 s"
+        span.user
+          "Home Assistant"
+      div
+        "1 update · 0 warnings · 0 errors"
+        span.chev
+    div.log-details
+      ul
+        li.okc
+          "Hall: 1.4.0 → 1.5.0"
+-- text
+| 08:26
+| Check
+| Success
+| Home Assistant · 12 devices · 9.8 s
+| Home Assistant
+| 1 update · 0 warnings · 0 errors
+| Hall: 1.4.0 → 1.5.0
 ## entry
 div.log-m key=000000000020
   div.log-head

@@ -44,6 +44,8 @@ from shelly import clip, parse_json, usable_time
 
 log = logging.getLogger("sfm.events")
 
+# "setting": a settings change of one device, or (event "run") one setting changed on
+# multiple devices in one step with a finding per device (DeviceSettings.set_settings);
 # "log": the log itself was cleared (see EventLog.clear); "store": firmware files read
 # back from the disk at the start (FirmwareStore.adopt_files); "device": a removed
 # device was removed from the list (DeviceSettings.forget_device) or its beta version

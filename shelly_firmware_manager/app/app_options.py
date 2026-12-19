@@ -43,6 +43,8 @@ BOOLS = (
     "backup_keys_store",
     "default_config_manage",
     "default_config_passwords_store",
+    "ha_sensors",
+    "ha_sensor_details",
 )
 # Options with a fixed list of values; the first value is the default
 CHOICES = {
@@ -54,7 +56,8 @@ CHOICES = {
 # manager reads the backup options when it uses them (switching the key storage off deletes
 # the stored keys at once, see Backups.options_saved). A save that changes only these stores
 # them and keeps the app running. Switching off the password storage of default configurations
-# (or their management) deletes the stored passwords at once as well.
+# (or their management) deletes the stored passwords at once as well. The sensors in Home
+# Assistant follow their two options at once (main.run_ha_sensors, main.run_ha_events).
 NO_RESTART = frozenset(
     {
         "base_color",
@@ -62,6 +65,8 @@ NO_RESTART = frozenset(
         "backup_native_parallel",
         "default_config_manage",
         "default_config_passwords_store",
+        "ha_sensors",
+        "ha_sensor_details",
     }
 )
 DEFAULTS = {
@@ -83,6 +88,10 @@ DEFAULTS = {
     # Default configurations: not managed (only shown), their passwords not stored
     "default_config_manage": False,
     "default_config_passwords_store": False,
+    # Sensors in Home Assistant: off; the device list in the update sensor is effective only
+    # while the sensors are on (stored as given either way)
+    "ha_sensors": False,
+    "ha_sensor_details": False,
     "restrict_downloads_to_devices": True,
     "max_parallel_installs": 5,
     **{key: values[0] for key, values in CHOICES.items()},

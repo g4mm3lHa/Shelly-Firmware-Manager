@@ -23,6 +23,8 @@ Assistant). Version history: `CHANGELOG.md` (Changelog tab).
   - [Backups](#backups)
   - [Logs](#logs)
   - [Settings](#settings)
+  - [Device settings on multiple devices](#device-settings-on-multiple-devices)
+  - [Sensors in Home Assistant](#sensors-in-home-assistant)
 - [Device passwords](#device-passwords)
 - [Moving the firmware store](#moving-the-firmware-store)
   - [Moving the backups](#moving-the-backups)
@@ -87,8 +89,8 @@ Only original Shelly firmware is supported; see [Known limitations](#known-limit
 
 All options are in the app's **Settings** tab; the app stores them itself. Saving restarts
 the app, except when only **Base colour**, **Store keys of device backups**, **Devices
-backed up at the same time (device backups)**, **Manage default configurations** or **Store
-passwords of default configurations** changed. The **Configuration** tab of the app page in Home Assistant only points to the
+backed up at the same time (device backups)**, **Manage default configurations**, **Store
+passwords of default configurations**, **Sensors in Home Assistant** or **Device list in the update sensor** changed. The **Configuration** tab of the app page in Home Assistant only points to the
 **Settings** tab: Home Assistant shows no links there, and the one field you see has no
 effect. Its **Network** section shows the host port of the download server; you can
 change it there or with **Host port** in the **Settings** tab.
@@ -112,6 +114,8 @@ change it there or with **Host port** in the **Settings** tab.
 | Devices backed up at the same time (device backups) | 1 | 1–5 | Device backups that run at the same time; each device restarts once. App backups are not limited by it |
 | Manage default configurations | off | on / off | Offers **Default configuration** in the Devices tab for every Shelly that can keep one (see [Default configuration](#default-configuration)). Off: a default configuration that is set is only shown. Switching it on asks for a confirmation; switching it off also switches off the next option |
 | Store passwords of default configurations | off | on / off | Only with **Manage default configurations** (greyed out otherwise): stores the password of every default configuration you set encrypted in this app; replacing and removing then need no input. Switching it on asks for a confirmation (whoever can read the data of the app can decrypt them); switching it off deletes the stored passwords after a confirmation |
+| Sensors in Home Assistant | off | on / off | Shows the number of available updates, the time of the last check and whether the app is working as three entities in Home Assistant (see [Sensors in Home Assistant](#sensors-in-home-assistant)). Applies without a restart; off removes them |
+| Device list in the update sensor | off | on / off | Only with **Sensors in Home Assistant** (greyed out otherwise): adds name, installed and available version of each device with an update to the update sensor. The names then also appear in Home Assistant and its history |
 | Max. log size (entries) | 1000 | 100–3000 | Size limit of the activity log |
 | Log retention (days) | 90 | 1–365 | Age limit of the activity log |
 | Max. parallel installations | 5 | 1–20 | How many installations (and password changes) run at the same time; further approvals wait |
@@ -172,9 +176,9 @@ A connection test that failed after the last complete download shows the yellow 
 
 ## Using the app
 
-The app has six tabs: **Devices**, **Firmware**, **Schedules**, **Backups**, **Logs**
+The app has six tabs: **Devices**, **Firmware**, **Schedules**, **Backups & Config**, **Logs**
 and **Settings**. It follows the Home Assistant theme (colours, light/dark; **Base colour** in
-the Settings tab changes its colour) and works on phones; there only the active tab shows its name. The user interface is in English,
+the Settings tab changes its colour) and works on phones; there the tab bar swipes sideways where the tabs do not fit, and the active tab is scrolled into view. The user interface is in English,
 German, Dutch, French, Italian, Spanish, Polish or Portuguese (see [Settings](#settings)).
 
 On a fresh installation the card **Getting started** above the device list leads
@@ -335,9 +339,10 @@ is set up, and dimmed where HTTPS is not available (Gen1, battery devices, firmw
 2.0). Its popup, like the row menu entry **HTTPS**, shows the section **HTTPS
 certificate** of the device details with **Set up**, **Replace** and **Remove**.
 
-On a wide screen the icon in the head of the **Action** column chooses which icons the
-column shows and in which order – also entries of the device menu such as **Check for
-updates** or **Backups**. The choice is kept per browser; phones keep the ten icons.
+Settings tab → **Display** → **Action icons** → **Choose icons** chooses which icons the
+**Action** column shows and in which order – also entries of the device menu such as **Check for
+updates** or **Backups**. On phones the details of a tile show the same icons in the same order as
+labelled buttons. The choice is kept per browser.
 
 - **Access point** (Gen2+): one form for the access point of the Shelly – on or off,
   the network name (empty = the default name, the device ID; up to 29 characters) and
@@ -752,9 +757,9 @@ are: a token or password written into a script or a URL is part of the backup
 
 A backup is made
 
-- by hand: **Back up now** in the **Backups** tab (all Shellys, areas or a selection), or for one
+- by hand: **Back up now** in the **Backups & Config** tab (all Shellys, areas or a selection), or for one
   device in its row there or in its **Backups** dialog (row menu and device details of the
-  **Devices** tab). **Back up now** for several devices writes one log entry for the run;
+  **Devices** tab). **Back up now** for multiple devices writes one log entry for the run;
   it opens to the result of each device;
 - before every update and downgrade while **Back up before every installation** is on –
   if this backup fails, nothing is installed and the reason is shown;
@@ -840,7 +845,7 @@ you tick **I have saved the key(s)** (Escape and the back gesture keep it open).
 the app keeps the keys in memory only – not on disk, not in the log, gone with a restart of
 the app – and starts no new backup run. If the dialog was closed otherwise, the page was
 reloaded or fetching the keys failed (**Try again**), **Show result** in the bar of the
-**Backups** tab and **Back up now** lead back to it. With
+**Backups & Config** tab and **Back up now** lead back to it. With
 the setting on, the keys are stored encrypted in this app (`backup_keys.json`); **Show
 key** in the backup's row shows a key again (logged without the key). Switching it on
 covers only new backups. Switching it off deletes every stored key at once. The dialog of
@@ -965,6 +970,20 @@ off deletes every stored password. The confirmation when you switch **Manage def
 configurations** on offers to store the passwords with a tick; switching **Store passwords of
 default configurations** on by itself asks for a confirmation.
 
+**Default configuration for multiple devices:** **Back up now** in the **Backups & Config** tab
+offers **Default configuration** as a third type, only while **Manage default configurations**
+is on. Tick the devices; those without a default configuration are ticked at once, devices that
+have one are listed with the date and replaced only if you tick them. Devices that cannot be
+set are folded under **n not possible** with the reason: Gen1, firmware older than 2.2.0, a
+default configuration whose password is not stored in this app, status unknown, busy. The
+section **Password** appears only while a ticked device has no default configuration: enter one
+new password twice for all of them. A device that is replaced uses its stored password (see
+**Store passwords of default configurations**). Tick that you understand the restarts and the
+factory reset, then **Set on n devices**. The devices are set one after the other, each
+restarts once, and a failed device does not stop the run. The result lists each device; a
+log entry is written for each device (kind **Default configuration**), none for the run. No
+app backup is made instead, and the password is never kept in the state or the log.
+
 ### Logs
 
 The activity log records checks, downloads, uploads, installations and downgrades,
@@ -977,7 +996,7 @@ a device backup shown, stored keys shown in the backup export dialog – only th
 keys deleted), default configurations (kind **Default configuration** with its own filter: set
 or replaced, not set, removed, not removed, stored passwords of default configurations deleted),
 connection tests of the download server and
-changes of schedules and app settings – each with time, user and result (success, warning, error). A download names
+changes of schedules and app settings, one setting set on multiple devices (see [Device settings on multiple devices](#device-settings-on-multiple-devices)) – each with time, user and result (success, warning, error). A download names
 the user of the check that fetched it; scheduled checks and their downloads name
 "Schedule". A full check also counts the ignored devices ("2 ignored") and names them
 in its details in the normal text colour – they are not contacted and never make the
@@ -994,8 +1013,8 @@ confirmation). After clearing, one entry remains that names who cleared the log.
 
 ### Settings
 
-First the card **Device Passwords**, then all options from [Configuration](#configuration) in the cards **Checks**, **Download
-Server** (with **Test connection**, see [Download base URL](#download-base-url)), **Firmware & Storage**, **Backups**, **Logs**, **Advanced** and **Display** (**Base colour**). **Save settings** stands above and below the
+First the cards **Device Passwords** and **Device Settings**, then all options from [Configuration](#configuration) in the cards **Checks**, **Download
+Server** (with **Test connection**, see [Download base URL](#download-base-url)), **Firmware & Storage**, **Backups**, **Home Assistant**, **Logs**, **Advanced** and **Display** (**Base colour**, **Action icons**). **Save settings** stands above and below the
 cards and saves all of them. If you leave the tab or choose another language with unsaved
 changes, the app asks first: **Discard** drops them, **Save** saves them before it goes on. The
 i-icon next to a setting shows its help (on touch devices with a tap). While you type, a
@@ -1004,7 +1023,7 @@ installations are disabled because of it, a notice above the tabs explains why. 
 **Firmware & Storage** holds the export and import of the firmware store (see [Moving the
 firmware store](#moving-the-firmware-store)), the card **Backups** those of the backups
 (**Backup store**, see [Moving the backups](#moving-the-backups)), the card **Device Passwords** sets
-passwords on several devices at once (see [Device passwords](#device-passwords)). The
+passwords on multiple devices at once (see [Device passwords](#device-passwords)), the card **Device Settings** applies one setting to multiple devices (see [Device settings on multiple devices](#device-settings-on-multiple-devices)). The
 card **Display** chooses the language of this page: **Same as Home Assistant** (default;
 English where no translation exists), English, Deutsch, Nederlands, Français, Italiano,
 Español, Polski or Português. The translations other than English are machine translated. It applies at once (the page
@@ -1015,6 +1034,85 @@ reports are translated as well; the activity log, texts the Shelly itself sends 
 documentation stay English.
 The last line links to the app page in Home Assistant, where **Changelog** next to the
 version lists what changed in each version.
+
+### Device settings on multiple devices
+
+Settings tab → **Device Settings** → **Device settings** applies one setting to multiple
+devices in one step: **NTP server**, **Eco mode**, **Cloud**, **Bluetooth**, **Websocket debug
+log**, **Access point** or **HTTPS certificate**. The access point can only be turned off:
+turning it on needs its name and password, so use the dialog of the device. The popups of these
+settings in the device row offer the same dialog with **Turn off on multiple devices** (setting
+and value preset, still changeable).
+
+1. Choose the setting and the new value. NTP asks for a host name or IP address.
+2. Tick the devices ("All devices that fit"). A device that already has the value is listed
+   without a tick, as "already off"; you can tick it to write the value again. Devices the
+   setting does not fit are folded under **n not possible** with the reason (not supported,
+   Bluetooth runs automatically, not on Gen1, value unknown, busy).
+3. **Continue**, check the question and **Apply to n devices**.
+
+Each device is set and read back on its own, up to **Max. parallel installations** at the same
+time; one device that fails or does not apply the value does not stop the others. No device is
+restarted automatically: the result names the devices that need a restart to apply the change
+and offers **Restart now** for exactly these. If Home Assistant uses a Shelly as Bluetooth proxy,
+it turns Bluetooth on again; the dialog warns about it. The run writes one log entry (kind
+**Setting**) that opens to the result of each device; its colour follows the worst result.
+
+**HTTPS certificate** sets up a certificate on each chosen Shelly (Gen2 or later, firmware 2.0 or
+later, not battery devices, reached over HTTP; one that has HTTPS on but is reached over HTTP is listed
+with "replaces its present certificate", one reached over HTTPS is folded as not possible). Every Shelly gets its own key and certificate, the key travels
+once unencrypted (tick **I understand that each key is sent unencrypted once**), and the devices
+restart one after the other, about a minute each. A device that fails stays on HTTP and the run
+goes on. You can close the progress dialog; the result shows the SHA-256 of each certificate.
+Replacing and removing stay in the dialog of the device (see
+[Shellys reached over HTTPS](#shellys-reached-over-https)).
+
+### Sensors in Home Assistant
+
+With **Sensors in Home Assistant** on (Settings tab → card **Home Assistant**) the app writes
+three entities to Home Assistant for dashboards and automations:
+
+| Entity | State | Attributes |
+|---|---|---|
+| `sensor.shelly_firmware_manager_updates` | number of devices in **Updates Available** (stable, not ignored, not held back) | `beta_updates`, `errors` (devices in **Attention**); with **Device list in the update sensor**: `devices` (`name`, `installed`, `available` of each device with an update, cut to 16 KB) |
+| `sensor.shelly_firmware_manager_last_check` | time of the last check that ran through | `last_attempt` (end of the last full check, also of a failed or cancelled one), `failed` |
+| `binary_sensor.shelly_firmware_manager_busy` | on while a check or an installation (also a downgrade) runs | `activity`: `check`, `install` or `downgrade` |
+
+The values are written after each check, at the start and the end of an installation, when the
+state of **busy** changes, every 5 minutes and after Home Assistant starts. IP addresses, MAC
+addresses, device IDs and messages are never part of them; the device names only with **Device
+list in the update sensor**. Every Home Assistant user sees the entities, and Home Assistant
+records their history (recorder). After a restart of Home Assistant they are briefly unavailable
+until the app writes them again. Turning the option off removes them; if the app stops, the last
+values stay until Home Assistant restarts. Applies without a restart of the app.
+
+An automation can start a check with the event `shelly_firmware_manager_check`. The app checks
+all devices (log user **Home Assistant**), at most every 15 minutes; an event during that time or
+while the app works is discarded (one log entry per 15 minutes). The event never installs.
+Automations and scripts fire events without an administrator; firing it by hand over
+`POST /api/events` needs one.
+
+```yaml
+automation:
+  - alias: Check Shelly firmware every Monday
+    triggers:
+      - trigger: time
+        at: "06:00:00"
+    conditions:
+      - condition: time
+        weekday: [mon]
+    actions:
+      - event: shelly_firmware_manager_check
+  - alias: Tell me about Shelly updates
+    triggers:
+      - trigger: numeric_state
+        entity_id: sensor.shelly_firmware_manager_updates
+        above: 0
+    actions:
+      - action: notify.notify
+        data:
+          message: "Shelly updates available: {{ states('sensor.shelly_firmware_manager_updates') }}"
+```
 
 ## Device passwords
 
@@ -1076,7 +1174,7 @@ app is meant to show "The Shelly temporarily blocks sign-ins" as an error. It is
 wait only for the short block of about 2 seconds that many sign-ins at once can cause,
 without sending a password.
 
-**Several devices at once:** Settings tab → **Device Passwords** → **Device passwords**. Choose the action –
+**Multiple devices at once:** Settings tab → **Device Passwords** → **Device passwords**. Choose the action –
 **Store the existing device password in this app** or **Set password** (enables the
 protection of unprotected devices, changes it on protected devices whose password is
 stored) – tick the devices ("All devices that fit") and enter one password for all of
@@ -1271,6 +1369,12 @@ Gen2+ firmware is downloaded over HTTPS only.
 | Shelly update server: … (device status) | The device answered, but the app could not ask the Shelly update server or store the file it names (no answer, a connection error, a full disk). Check the internet connection and the free disk space of Home Assistant, then check again |
 | Error … Stored version X is ready and can be installed manually | The Shelly server could not be asked. Check again later, or install the stored version at your own risk |
 | Download does not match the SHA-256 named by the manufacturer's URL | The download was damaged or altered and was not stored – check again |
+| Not supported by this device or its firmware / Bluetooth runs automatically on this firmware – it has no switch / Not available on Gen1 devices / Value unknown – reload device info (Device settings) | The device is skipped in a run of **Device settings** for that reason. Reload the device info with **Check now** if the value is unknown; otherwise use the dialog of the device |
+| … – nothing changed / The Shelly accepted the request but did not apply it (read back: …) – nothing changed (Device settings) | The device refused the setting or kept its old value; nothing was changed there. Check the device, then repeat the run for it |
+| Sent, but the Shelly could not be read back – check it again | The device got the setting but did not answer the read-back. Reload the device info and check the value |
+| The access point can only be turned off on multiple devices | Turning the access point on needs its name and password: use the access point form in the dialog of the device |
+| The Shelly is reached over HTTPS already | The device is skipped in a certificate run because it already uses HTTPS |
+| Set – its password is not stored in this app; replace it in the dialog of the device | **Default configuration** in **Back up now** skips the device: its password is unknown to the app. Replace the default configuration in the dialog of the device |
 | Many "Download rejected" lines in the app log | Only the first rejected request per address and 10 minutes is logged; the others are counted in one line |
 | Connection refused: limit of … open connections … reached from … | A program on that address held more connections to the download server than allowed (40 per address, 128 in all), e.g. a network scanner. The extra connections were closed; Shellys keep downloading. Only the first one per address and 10 minutes is logged |
 | Invalid firmware ID reported by the device (device status) | The device reported a firmware ID with characters other than letters, digits, `_` and `-`, so the Shelly update server was not asked. Reload the device information or restart the Shelly, then check again |
@@ -1289,7 +1393,7 @@ Gen2+ firmware is downloaded over HTTPS only.
 | Certificate of … is not publicly trusted | See [Certificate pinning](#shelly-servers) |
 | The Shelly requires a password | Store the device password (see [Device passwords](#device-passwords)) |
 | The Shelly rejected the password | The password entered or stored in this app is not the current one of the device, e.g. it was changed elsewhere. Store the current password with **Store existing password**. For a 1PM Mini Gen3/Gen4 whose password was set under firmware 2.2.0, see [Device passwords](#device-passwords) |
-| The Shelly rejected the user name or password | A Gen1 Shelly refused the user name and password you entered. Check both: the user name is the one set in the Shelly's web interface, often `admin` (see [Device passwords](#device-passwords)). In the dialog for several devices, one user name applies to all chosen Gen1 Shellys; store a Shelly with another name on its own |
+| The Shelly rejected the user name or password | A Gen1 Shelly refused the user name and password you entered. Check both: the user name is the one set in the Shelly's web interface, often `admin` (see [Device passwords](#device-passwords)). In the dialog for multiple devices, one user name applies to all chosen Gen1 Shellys; store a Shelly with another name on its own |
 | Stored device password belongs to another device ID – enter it again | The Shelly asks for its password under another device ID than the one the stored password was tested with. Either another Shelly answers at the address, or the password was set again under another ID. That can happen on a 1PM Mini Gen3/Gen4 with firmware 2.2.0 and 2.2.1. Check the address, then use **Store existing password** again; for a 1PM Mini Gen3/Gen4, then follow [Device passwords](#device-passwords) |
 | The protection could not be read (…): only the password stored in this app can be deleted (Device password) | The Shelly did not answer when the dialog opened; the reason is in brackets. Check that the device is reachable and open the dialog again. A stored password can still be forgotten |
 | Another Shelly answers at this address (check, **Reload device info**, Device password, settings, Restart, schedules, connection test; also "Target version not confirmed. Another Shelly answers at this address", and "Not available – Another Shelly answers at this address" on settings, Restart and backups) | The Shelly at the address the app knows for this device reports another MAC address or generation, e.g. after an address change in the router. Nothing is sent to it, no password either, and the device keeps its data, provided update and scheduled installation. After a check found it (an action that meets it ends only that action), settings, Restart, the Wi-Fi signal, backups and setting the device password stay unavailable until a check or **Reload device info** finds the device itself again – also while a later check shows another error, e.g. not reachable; a stored password can still be forgotten. **Reload device info** stays available: it reads only the device's identity first and, if the device itself answers, shows its state from before again (where that state is not known, e.g. saved by an older version, the device shows no check result until the next check). Correct the address in the Shelly integration of Home Assistant (a fixed address in the router avoids this), then run **Check now** or **Reload device info** |
@@ -1370,7 +1474,7 @@ Gen2+ firmware is downloaded over HTTPS only.
 | The device lists more scripts / jobs / hooks than a backup holds, A script on the device is larger than a backup holds, The scripts on the device are larger than a backup holds, The device delivered its backup in too many parts, The device backup is too large for this app | The device reports far more than a Shelly holds (limits: 50 scripts, 200 schedules, 200 webhooks, 256 KB per script, 2 MB of script code, a device backup of at most 2 MB in at most 2048 parts). Nothing was stored; check the device |
 | The keys of the device backups could not be fetched: … | The connection to the app was interrupted (e.g. the Home Assistant session was renewed). The keys stay in the app until you confirm them as saved: use **Try again**, or **Show result** in the **Backups** tab later. A restart of the app drops them |
 | No keys are waiting – they were already confirmed as saved, or the app was restarted | The keys of this run were already confirmed as saved (e.g. in another browser tab) or the app was restarted, which drops them. Close the dialog; a key that was not saved cannot be shown again – make a new device backup of that device |
-| The keys of the last device backups are not saved yet – open the result of the run (Backups tab) and save them | A run of device backups has keys you have not confirmed as saved. Open **Show result** in the bar of the **Backups** tab (or **Back up now**), save the keys and tick **I have saved the key(s)**; then a new run can start |
+| The keys of the last device backups are not saved yet – open the result of the run (Backups & Config tab) and save them | A run of device backups has keys you have not confirmed as saved. Open **Show result** in the bar of the **Backups & Config** tab (or **Back up now**), save the keys and tick **I have saved the key(s)**; then a new run can start |
 | Wrong password, or the file was changed since the download | The password does not belong to this backup file, or the file is damaged. Use the password shown at the download of exactly this file |
 | Damaged backup file: its time lies in the future (Import backup) | The file names a time more than one day after now: the clock of the system that made it was wrong, or the file was built by hand. It is not imported; **Import backups** leaves such a backup out, counts it as damaged and names it in the app log |
 | n backup file(s) cannot be read with the key of this app and are not listed | The key file of the app was lost, damaged or replaced (e.g. app data restored only in part), or the disk reported an error while a file was read. The files stay in the app data; with the matching key file (or once the disk reads them again) they are listed again with their marks. A key file of the wrong size is kept as `key.damaged-<time>` |
@@ -1380,7 +1484,7 @@ Gen2+ firmware is downloaded over HTTPS only.
 | The backup cannot be compared or restored: its content is damaged | The backup was imported by an older version of the app and does not hold settings in the form the app writes. Nothing was read or written; delete it. An import refuses such a file as damaged |
 | The file of the keys of the device backups cannot be read – nothing is stored in it until the app is restarted (also: … of the default configurations) | The stored keys (or passwords of default configurations) could not be read at the start; the file is left as it is. Until a restart, a device backup that needs its key stored is not kept. If it stays after a restart, the file is damaged: switching **Store keys of device backups** (or **Store passwords of default configurations**) off deletes it |
 | Another Shelly answers at this address – no backup was stored | Another Shelly answers at the address the app knows for this device (e.g. after an address change in the router). Run **Check now** so the app reads the current addresses from Home Assistant, or correct the address in the Shelly integration |
-| A backup run is in progress / A backup is being restored | Wait for the end (bar in the **Backups** tab), then try again |
+| A backup run is in progress / A backup is being restored | Wait for the end (bar in the **Backups & Config** tab), then try again |
 | Export expired – please start it again / Download expired – please start it again | The prepared export or download was downloaded completely more than 30 seconds ago, was requested 3 times, is older than 10 minutes, or was replaced by one started in another tab or window. Start it again, in one tab only |
 | Not enough free disk space for the export | The export file is written to the storage of the app before it is sent. Free disk space in Home Assistant (or delete firmware you no longer need), then export again |
 | Export failed – see the app log | An unexpected error while writing the export file; the app log names it. Check the free disk space, then export again |
@@ -1544,9 +1648,15 @@ in the firmware store and **Allow downgrades** is switched on (see
   but not their stored keys (nor the stored passwords of default configurations), and the
   device's own file from **Download** cannot be imported back into the app.
 - Default configurations: only on Shellys with firmware 2.2.0 or later that list them, one
-  device at a time, always the whole setup. A backup cannot be uploaded as default
+  device at a time, always the whole setup (also in **Back up now** for multiple devices). A backup cannot be uploaded as default
   configuration, and there is no schedule for it. A lost password can only be bypassed with
   the button on the device (30 seconds, true factory settings).
+- Device settings on multiple devices: the access point only off, no name or access point
+  data; HTTPS certificates only set up (Gen2 or later, firmware 2.0 or later, not battery
+  devices), one device after the other. A device with a Bluetooth proxy in Home Assistant gets
+  Bluetooth turned on again there.
+- Sensors in Home Assistant: local only (Supervisor API), three fixed entities; the event
+  starts a check, never an installation.
 - Keep installed versions: the installed version can be stored only while Shelly still
   offers it, so a device that already has an open update has no previous version stored.
 - Offer delay: the age counts from the build date, which can lie a few days before Shelly
@@ -1717,7 +1827,10 @@ The app connects only to:
   Shelly config entries and discovery flows (for **Shellys not
   listed**), notifications, the app's own settings, its slug (for the link to the app
   page) and its host port (read for the **Settings** tab, set when you change **Host
-  port**), and the Home Assistant version (only for **Details for a bug ticket**).
+  port**), and the Home Assistant version (only for **Details for a bug ticket**). With
+  **Sensors in Home Assistant** on, the app also writes its three entities through the
+  Supervisor to Home Assistant and listens there for the event
+  `shelly_firmware_manager_check` (its data is not read); nothing leaves your system.
   Before a new host port is set, the app opens a TCP connection to that port on the
   address of the download base URL and closes it at once, to see whether the port is
   in use.
@@ -1756,6 +1869,9 @@ the app. The app does not connect there and nothing about your system is sent.
 
 - The interface is only reachable through Home Assistant (administrators only) and is
   protected against cross-site requests.
+- The sensors of **Sensors in Home Assistant** are visible to every Home Assistant user and
+  are recorded; they hold no IP address, MAC address or device ID. The event that starts a
+  check cannot install anything.
 - Every approval is bound to the SHA-256 of the exact file. Downgrades, deleting
   firmware and password changes need a second confirmation.
 - A store or backup import is refused if the seal or any file does not match; each export
@@ -1839,7 +1955,8 @@ the app data or an unencrypted Home Assistant backup.
 
 ## Upgrading from older versions
 
-What changes when you update from an older version:
+What changes when you update from an older version. Going back to an older app version is not
+supported.
 
 - **From 3.15.0 or older:** at the first start the stored device passwords are sealed with
   the key of the app; nothing to do. The old file is replaced only once the sealed one is

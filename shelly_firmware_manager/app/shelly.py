@@ -22,6 +22,10 @@ Security:
   itself sent unsigned; a body that may travel only once (the private key of the device's
   HTTPS certificate over plain HTTP, put_server_key) answers the challenge to a cheap
   unsigned request sent right before it (_challenge) and is never sent a second time.
+  The only repeat of a signed request: a refusal that marks the nonce as expired
+  (stale=true – the password was right, e.g. the device restarted or its clock jumped)
+  is answered once more, signed for the new nonce with the same SHA-256 digest; a second
+  refusal is a rejected password (never for a body that may travel only once).
 - Sign-in block of firmware 2.0+ (HTTP 429, on the WebSocket an RPC error with code
   429) while credentials are stored: AuthBlockedError. Only a request sent without
   credentials is sent again, once, after AUTH_BLOCK_WAIT_S (the short block while the
@@ -86,6 +90,9 @@ AUTH_BLOCK_WAIT_S = 2.5
 REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 # Schemes of a redirect target that mean the device only speaks HTTPS (Enhanced Security)
 SECURE_SCHEMES = ("https://", "wss://")
+# Value of the stale parameter of a Digest challenge (HTTP) or of the stale field of a
+# WebSocket challenge that marks only the nonce as expired, not the password as wrong
+STALE_TRUE = "true"
 # Message of a device that asks for a password while none is stored for it (AuthError)
 PASSWORD_NEEDED = "The Shelly requires a password – store it in the device's password dialog"  # noqa: S105
 # Message of a device that redirects plain HTTP to HTTPS (HttpsRequiredError)
@@ -512,6 +519,29 @@ def _origin_only_errors(url: URL) -> Iterator[None]:
 
 
 # Request whose answer tells whether the device asks for a password, and with which challenge
+def _stale(challenge: str) -> bool:
+    """Whether a Gen2+ Digest challenge (WWW-Authenticate) carries stale=true: the device
+    knew the password but no longer the nonce it was signed for (a restart in between, a
+    jump of its clock). Any other scheme, or no such parameter, is False."""
+    scheme, _, params = challenge.partition(" ")
+    if scheme.lower() != "digest":
+        return False
+    values: dict[str, str] = {m[0].lower(): m[1] or m[2] for m in DIGEST_PARAM_RE.findall(params)}
+    return values.get("stale", "").strip().lower() == STALE_TRUE
+
+
+def _ws_stale(message: object) -> bool:
+    """Whether the challenge of a WebSocket refusal with code 401 (JSON in error.message)
+    marks only the nonce as expired: a field stale that is true or "true". Anything that is
+    not such a JSON object is False."""
+    try:
+        challenge = parse_json(str(message or ""))
+    except ValueError:
+        return False
+    stale = challenge.get("stale") if isinstance(challenge, dict) else None
+    return stale is True or (isinstance(stale, str) and stale.strip().lower() == STALE_TRUE)
+
+
 # (_challenge): read-only, protected on a protected Gen2+ device, small
 CHALLENGE_BODY = {"id": 1, "method": "Shelly.GetStatus"}
 
@@ -574,11 +604,15 @@ async def _call(
     after that wait or to the signed request raises AuthBlockedError at once – a
     signed request is never repeated. Without credentials a 429 is returned like any
     other status (it can also be a busy endpoint, and the request may be a command).
-    At most three requests: unsigned, unsigned after the wait, signed.
+    A 401 to the signed request whose challenge carries stale=true (_stale: the password
+    was right, only the nonce had expired – e.g. the device restarted between the two
+    requests) is answered exactly once more, signed for its new nonce with the same
+    SHA-256 digest; a second 401 then is the rejected password. At most four requests:
+    unsigned, unsigned after the wait, signed, signed again after a stale nonce.
 
     once: the request is sent exactly one time, whatever the answer – a 401 raises AuthError
-    (PASSWORD_NEEDED without credentials, else "The Shelly rejected the password"), a 429
-    with credentials AuthBlockedError, nothing is repeated. presigned (with once and
+    (PASSWORD_NEEDED without credentials, else "The Shelly rejected the password"; also with
+    stale=true), a 429 with credentials AuthBlockedError, nothing is repeated. presigned (with once and
     credentials): the WWW-Authenticate challenge of a request sent just before (_challenge);
     the request carries the answer to it from the start (HA2 of its own method and URI).
     """
@@ -606,7 +640,8 @@ async def _exchange(
     if presigned is not None and auth is not None:
         headers = {"Authorization": auth.authorization(presigned, method, url.raw_path_qs)}
     waited = once  # the one wait after a 429 to a request without credentials is used (none with once)
-    for _attempt in range(3):
+    renewed = once  # the one signed repeat after a stale nonce is used (none with once)
+    for _attempt in range(4):
         async with session.request(
             method,
             url,
@@ -623,13 +658,12 @@ async def _exchange(
                     raise _blocked()
                 waited = True  # the response is closed before the wait
             elif resp.status == 401:
-                if headers is not None or auth is None or once:
+                challenge = resp.headers.get("WWW-Authenticate", "")
+                if auth is None or once or (headers is not None and (renewed or not _stale(challenge))):
                     raise AuthError(PASSWORD_NEEDED if auth is None else "The Shelly rejected the password")
-                headers = {
-                    "Authorization": auth.authorization(
-                        resp.headers.get("WWW-Authenticate", ""), method, url.raw_path_qs
-                    )
-                }
+                if headers is not None:
+                    renewed = True  # signed again once: the password was right, only the nonce had expired
+                headers = {"Authorization": auth.authorization(challenge, method, url.raw_path_qs)}
                 continue
             else:
                 raw = await read_limited(resp, MAX_DEVICE_BODY, "Response from the device too large")
@@ -872,7 +906,9 @@ class OtaChannel:
 
         The same sign-in rules as for HTTP (_call), with RPC error codes: code 401 to
         the unsigned frame is answered once with a signed frame, code 401 to the signed
-        one raises "rejected the password". With credentials, code 429 to the unsigned
+        one raises "rejected the password" – unless its challenge marks only the nonce as
+        expired (_ws_stale): then one more frame is signed for the new nonce with the same
+        SHA-256 digest, and code 401 to that one is the rejected password. With credentials, code 429 to the unsigned
         frame is answered once with a new unsigned frame after AUTH_BLOCK_WAIT_S; code
         429 after that or to the signed frame raises AuthBlockedError. A frame refused
         with 401 or 429 was not executed, so a retry frame never runs the update twice.
@@ -887,7 +923,8 @@ class OtaChannel:
             raise ChannelUnavailable(type(err).__name__) from None
         signed = False  # a frame with credentials was sent
         waited = False  # the one wait after code 429 to an unsigned frame is used
-        for frame_id in (1, 2, 3):  # unsigned, unsigned after the wait, signed
+        renewed = False  # the one signed repeat after a stale nonce is used
+        for frame_id in (1, 2, 3, 4):  # unsigned, unsigned after the wait, signed, signed after a stale nonce
             answer = await self._answer(frame_id)
             if answer is None:
                 return None
@@ -903,13 +940,14 @@ class OtaChannel:
             elif code == 401:
                 if self.auth is None:
                     raise AuthError(PASSWORD_NEEDED)
-                if signed:
+                if signed and (renewed or not _ws_stale(details.get("message"))):
                     raise AuthError("The Shelly rejected the password")
                 try:
                     challenge = parse_json(str(details.get("message") or ""))
                 except ValueError:
                     raise ShellyError("Invalid authentication request from the Shelly") from None
                 retry["auth"] = self.auth.ws_auth(challenge)
+                renewed = signed  # a signed frame refused for its expired nonce: this repeat is the only one
                 signed = True
             elif error:
                 # The same refusal as over HTTP (_rpc): its code tells the callers the cases apart

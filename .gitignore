@@ -3,6 +3,8 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 .mypy_cache/
+# Coverage data of a local pytest --cov run
+.coverage
 
 # Workspace: extracted wheels and host-installed native packages of tools/dev/run.sh
 .devdeps/

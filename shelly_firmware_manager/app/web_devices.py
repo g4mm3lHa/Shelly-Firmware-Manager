@@ -1,14 +1,16 @@
 """Routes of the Devices tab: checks, installations (also scheduled and downgrades),
-device settings, restart, passwords (single and several devices), ignore, reload,
-remove from list, the diagnosis of a device that did not answer ("Try again"), the
-certificate of a device reached over HTTPS (read it, trust it, trust several), the HTTPS
-certificate the app makes for a Shelly (set up, replace, remove; close the result), the
-text for a bug ticket and hiding the card "Getting started".
+device settings (one device, or one setting on multiple devices), restart, passwords
+(single and several devices), ignore, reload, remove from list, the diagnosis of a device
+that did not answer ("Try again"), the certificate of a device reached over HTTPS (read it,
+trust it, trust several), the HTTPS certificate the app makes for a Shelly (set up, replace,
+remove; set up on multiple devices one after the other; close the result), the text for a
+bug ticket and hiding the card "Getting started".
 
 A certificate is trusted only with confirm and the SHA-256 the user reviewed (the
 manager reads the certificate again and refuses another one); a changed certificate and
 "Trust all" also need acknowledged. Setting up, replacing and removing a certificate need
 confirm and acknowledged (the tick of the second step); "replace" must match the device.
+One setting on multiple devices needs confirm (checked by the manager).
 
 An installation is bound to the SHA-256 shown to the user and needs the confirmation
 flags (confirm; a downgrade or a store fallback also acknowledged; a beta version
@@ -123,6 +125,23 @@ class DeviceRoutes(Handlers):
         translated(lambda: self.mgr.reserve_certificate(device_id, CERT_REMOVE, user))
         self.background(self.mgr.run_certificate_job())
         return web.json_response({"started": True}, headers={"Cache-Control": "no-store"})
+
+    async def certificates_create_many(self, request: web.Request) -> web.StreamResponse:
+        """Set up the HTTPS certificate on multiple Shellys reached over HTTP, one after the
+        other, each with its own certificate and key: {"confirm": true, "acknowledged": true,
+        "devices": [id, …]} (else 400). The run is reserved here (400 for an empty, too long or
+        unknown selection, 409 while another certificate job runs) and runs in the background;
+        progress and result per device are the state's cert_job (its "run"). Devices that
+        cannot take a certificate at their turn are skipped with the reason. Answers
+        {"started": true, "total": number of devices}."""
+        body = await confirmed_body(request)
+        if body.get("acknowledged") is not True:
+            raise unconfirmed()
+        user = user_from(request.headers)
+        # synchronous: a second request gets 409
+        ids = translated(lambda: self.mgr.reserve_certificate_run(body.get("devices"), user))
+        self.background(self.mgr.run_certificate_run())
+        return web.json_response({"started": True, "total": len(ids)}, headers={"Cache-Control": "no-store"})
 
     async def certificate_close(self, request: web.Request) -> web.StreamResponse:
         """The dialog showed the result of the finished certificate job: forget it (no effect
@@ -381,6 +400,21 @@ class DeviceRoutes(Handlers):
                 str(body.get("mode")), body.get("devices"), password, confirm=body.get("confirm"),
                 acknowledged=body.get("acknowledged"), user=user_from(request.headers), keep=keep,
                 username=username,
+            )
+        )
+        return web.json_response({"results": results})
+
+    async def devices_settings(self, request: web.Request) -> web.StreamResponse:
+        """One setting on multiple devices: {"setting", "value", "devices": [id, …],
+        "confirm": true}; each device is set and read back on its own, none is restarted.
+        Answers {"results": [{"id", "name", "result": ok|error|skipped, "message",
+        "restart_required"}, …]} – an error of a device stays in its result; an invalid
+        request as a whole is 400."""
+        body = await json_body(request)
+        results = await guarded(
+            self.mgr.set_settings(
+                body.get("setting"), body.get("value"), body.get("devices"), confirm=body.get("confirm"),
+                user=user_from(request.headers),
             )
         )
         return web.json_response({"results": results})

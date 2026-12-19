@@ -166,10 +166,10 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   is 34 px per icon of a row wide (5 icons: 170 px, column 190 px), fewer than 5 icons make
   the column narrower (at least 100 px for its title and head icon).
 - **Action icons (3.15.0, PLAN points 17–19, mockup `3.15.0-native-backup/10`, approved
-  2026-12-02):** icon (MDI "tune") after the title "Action" in the column head (wide screens
-  only) opens the list "Action icons": per entry tick (shown), icon and name, arrows up/down
+  2026-12-02):** the list "Action icons" opens from Settings, card "Display", row "Action icons"
+  (button "Choose icons", MDI "tune"; 3.16.0, approved 2026-12-19); the column head has no icon and no dot: per entry tick (shown), icon and name, arrows up/down
   (order; tooltip "Move <name> up/down"), "Reset action icons" last; a click keeps the list
-  open; blue dot on the head icon while the choice differs from the default; kept per
+  open; kept per
   browser like the columns (not reset by "Reset columns"); the last shown icon cannot be
   unticked ("At least one action icon stays shown.").
   Selectable: the eleven feature icons (default shown, in the order above; HTTPS after
@@ -184,7 +184,7 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   "<name>: not available for this device" where the row menu has no such entry (Downgrade
   on Gen1, Open web UI without address). Not selectable (temporary, row menu only): Install
   update / Install now, Offer update now, Cancel scheduled installation, Comparison after
-  update. Phone tiles keep the eleven feature icons as labeled buttons.
+  update. Phone tiles show the chosen icons in the chosen order as labeled buttons (row menu entries with their name).
 - Wide screens (2026-11-17): titles and content of all columns except "Device"
   centred (status cell and action strip too); IP and Firmware with
   `font-variant-numeric: tabular-nums`; IP in the normal font (2026-11-22, U11). Phone
@@ -717,3 +717,32 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   After the next factory reset the device is empty again.", password field (or the stored row
   with "Enter the password instead"),
   the 30-second hint; Cancel (back to the dialog) / red "Remove". No restart.
+
+## One setting on multiple devices (3.16.0, mockups `3.16.0` sheets 1-10, approved 2026-12-19)
+- **Entry from a popup:** a small button in the content of the popup of NTP server, Eco mode, Cloud,
+  Bluetooth, Websocket debug log (switch popups: "Turn off on multiple devices" / "Turn on on multiple devices"
+  by the new value; NTP dialog: "Set on multiple devices") and the access point form (always "turn off"). The
+  button row of the popup is unchanged. It opens the dialog "Device settings" with setting and value preset
+  (still changeable); see `settings.md` for the dialog.
+- **Result "Device settings – result" (title icon tune):** line "<setting> → <value>", a counter, per device one
+  line: "Saved and read back", "Saved and read back · restart required to apply", "<error> – nothing
+  changed" (red), "Skipped: <reason>". Yellow box naming the devices that report a required restart; red
+  "Restart now" restarts exactly these without a question (parallel `/restart`), closes the dialog and shows the
+  toast "Restart sent to n devices" (warning toast "n devices could not be restarted"); when both happen, one
+  warning toast joins them: "Restart sent to n devices · n devices could not be restarted" (approved 2026-12-19).
+- **Log:** kind "Setting", line "Multiple devices · <setting>: <value> · n devices · x changed · y failed ·
+  z skipped"; it opens to one line per device ("off → on · restart required", "failed – …", "skipped – …");
+  colour = worst result (red only when nothing changed and something failed). Phone tile: "<setting>: <value> ·
+  n devices", then the result.
+- **HTTPS certificate on multiple devices (1a):** choice "HTTPS certificate" in the same dialog: explanation,
+  list "Gen n · ip · HTTP" with "→ set up certificate" (or "→ set up – replaces its present certificate"),
+  not possible: already HTTPS, Gen1, battery device, firmware older than 2.0, busy. Yellow box (each key sent
+  unencrypted once to its Shelly, never stored; restarts one after the other) and a hint; "Continue" opens
+  "Set up HTTPS certificates?" (lock) with the required tick "I understand that each key is sent unencrypted
+  once", red "Set up on n devices" and "Back". Progress "Setting up certificates … device x of n" with a bar,
+  rows Done / running device with the four steps / Next; closable, the work goes on (toast at the end when
+  closed: "Set up HTTPS certificates – result: x done · y failed · z skipped", warning toast when one failed;
+  approved 2026-12-19). Result "Set up HTTPS certificates – result": per device "Answers over HTTPS · certificate trusted ·
+  <SHA-256>" or the error; after an error behind the upload "Certificate sent: SHA-256 …".
+- **Failed set up or replace of one device (5.2):** below the failure the section "Certificate sent to the Shelly"
+  (Device, Valid, SHA-256) with a hint, only if the certificate was already sent.
