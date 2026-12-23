@@ -10,7 +10,9 @@ its pin, another certificate is "changed", no pin is "not trusted" before any
 connection, redirects stay refused. Last part: the Gen1 write-back of a backup restore
 over the same requests, the upload of a device backup to a device with a request body
 limit (HTTP 413: smaller blocks), and the command of a device backup restore that never
-reaches the device or gets no answer."""
+reaches the device or gets no answer. No request and no WebSocket handshake names an origin
+(firmware 2.2.2: refused as cross-origin), and a device without the methods of device
+backups and default configurations is named as such."""
 
 import asyncio
 import base64
@@ -27,6 +29,7 @@ import shelly_backup
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 from fake_shelly import NATIVE_KEY, FakeGen1, native_zip
+from main import USER_AGENT
 
 REALM = "shellyplus1-a8032ab12345"  # Gen2+ device ID, also the Digest realm
 PASSWORD = "pw-1"
@@ -47,7 +50,8 @@ class FakeDevice:
     routes: path -> answer (a dict becomes JSON, a web.Response is sent as it is, a
     callable gets the request and its JSON body and may be a coroutine; "*" answers
     every other path). Every request is recorded as
-    (method, path with query, Authorization header, JSON body). With a password
+    (method, path with query, Authorization header, JSON body), its headers in headers.
+    With a password
     every path but /shelly asks for it like the real devices: Gen2+ with a Digest
     challenge (a new nonce each time, SHA-256), Gen1 with Basic; the server checks
     the answer itself. realm is the Digest realm the device challenges with and binds
@@ -65,6 +69,7 @@ class FakeDevice:
         self.realm = realm
         self.routes = dict(routes or {})
         self.requests = []
+        self.headers = []
         self.nonces = []
 
     def authorized(self, request, header):
@@ -100,6 +105,7 @@ class FakeDevice:
         body = await request.json() if request.can_read_body else None
         header = request.headers.get("Authorization")
         self.requests.append((request.method, request.path_qs, header, body))
+        self.headers.append(request.headers)
         if self.blocked is not None and self.blocked(header is not None, body):
             return web.Response(status=429, text="Too Many Requests")
         if self.password is not None and request.path != "/shelly" and not self.authorized(request, header):
@@ -1254,3 +1260,84 @@ async def test_refused_sign_in_while_waiting_for_the_restart(session, monkeypatc
     statuses = [h for _m, _p, h, b in dev.requests if b and b["method"] == "Sys.GetStatus" and h]
     if blocked:
         assert len(statuses) == 2  # the one before the restart and the blocked one, nothing after it
+
+
+# ---------------------------------------------------------------- Firmware 2.2.2
+
+
+def cross_origin(headers):
+    """The headers of a request that name an origin (firmware 2.2.2 refuses another one than its own on /rpc)."""
+    return [name for name in ("Origin", "Referer") if name in headers]
+
+
+async def test_no_http_request_names_an_origin():
+    """Requests as the app sends them (session of main): no Origin and no Referer reach the
+    device – /shelly, an RPC call unsigned and signed, the signed repeat after a stale
+    nonce, the challenge request, a GET of the RPC endpoint."""
+    async with (
+        aiohttp.ClientSession(headers={"User-Agent": USER_AGENT}, trust_env=False) as session,
+        StaleDevice(lambda number, _body: {"stale": "true"} if number == 0 else None,
+                    routes={"/shelly": GEN2_INFO, "/rpc": rpc({}), "*": GEN2_INFO}) as dev,
+    ):
+        await shelly.answers(session, dev.origin)
+        await shelly.device_rpc(session, dev.origin, "Sys.GetStatus", auth=gen2_auth())
+        assert await shelly._challenge(session, dev.origin)
+        await shelly.device_get(session, dev.origin, "/rpc/Shelly.GetDeviceInfo", gen2_auth())
+    assert [(m, p, h is not None) for m, p, h, _b in dev.requests] == [
+        ("GET", "/shelly", False), ("POST", "/rpc", False), ("POST", "/rpc", True), ("POST", "/rpc", True),
+        ("POST", "/rpc", False), ("GET", "/rpc/Shelly.GetDeviceInfo", False), ("GET", "/rpc/Shelly.GetDeviceInfo", True)]
+    assert len(dev.headers) == 7 and all(h["User-Agent"] == USER_AGENT for h in dev.headers)
+    assert [cross_origin(h) for h in dev.headers] == [[]] * 7
+
+
+async def test_websocket_handshake_names_no_origin():
+    """The handshake of the update channel, with the headers of the app's session as the
+    installation passes them, carries no Origin and no Referer."""
+    async def handler(request, _body):
+        ws = web.WebSocketResponse()
+        await ws.prepare(request)
+        async for msg in ws:
+            await ws.send_json({"id": json.loads(msg.data)["id"], "src": REALM, "result": None})
+        return ws
+
+    async with (
+        aiohttp.ClientSession(headers={"User-Agent": USER_AGENT}, trust_env=False) as session,
+        FakeDevice(routes={"/rpc": handler}) as dev,
+    ):
+        async with shelly.OtaChannel(dev.origin, None, session.headers) as channel:
+            assert await channel.update("http://h/x.zip") is True
+    assert len(dev.headers) == 1 and dev.headers[0]["Upgrade"].lower() == "websocket"
+    assert dev.headers[0]["User-Agent"] == USER_AGENT and cross_origin(dev.headers[0]) == []
+
+
+@pytest.mark.parametrize(("method", "text"), [
+    ("Sys.CreateBackup", shelly_backup.NATIVE_UNSUPPORTED),
+    ("Sys.CreateDefaultConfig", shelly_backup.DEFAULT_CONFIG_UNSUPPORTED),
+    ("Sys.ClearDefaultConfig", shelly_backup.DEFAULT_CONFIG_UNSUPPORTED),
+])
+@pytest.mark.parametrize("known", [False, True], ids=["no-handler", "unavailable"])
+async def test_lost_method_is_named_without_a_restart(session, method, text, known):
+    """A protected device whose firmware no longer knows the method ("No handler", code
+    404): a text the user understands, no password error, the request signed once and not
+    repeated, no restart. Code -114 (unavailable for the moment) stays the device's error."""
+    answers = rpc_by_method({"Sys.GetStatus": {"uptime": 5}})
+
+    def answer(request, body):
+        if known and body["method"] == method:
+            return {"id": body["id"], "src": REALM, "error": {"code": -114, "message": "Resource unavailable"}}
+        return answers(request, body)
+
+    async with FakeDevice(password=PASSWORD, routes={"/rpc": answer}) as dev:
+        target = shelly_backup.Target(session, 2, dev.origin, gen2_auth())
+        with pytest.raises(shelly.ShellyError) as err:
+            if method == "Sys.CreateBackup":
+                await shelly_backup.native_create(target, lambda _step: None)
+            elif method == "Sys.CreateDefaultConfig":
+                await shelly_backup.default_config_create(target, "Def-Config pass 42", lambda _step: None)
+            else:
+                await shelly_backup.default_config_clear(target, "Def-Config pass 42")
+    assert str(err.value) == ("Device reports: Resource unavailable (code -114)" if known else text)
+    assert not isinstance(err.value, shelly.AuthError)
+    assert isinstance(err.value, shelly_backup.MethodGoneError) is not known  # only it notes "not supported"
+    asked = [(b["method"], h is not None) for _m, _p, h, b in dev.requests if b["method"] != "Sys.GetStatus"]
+    assert asked == [(method, False), (method, True)]

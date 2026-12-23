@@ -635,6 +635,8 @@ async def _exchange(
 ) -> tuple[int, Any]:
     """The requests of one _call (see there, also for once and presigned) to url with the
     ssl parameter pin."""
+    # Never an Origin or Referer header, neither here nor in the session: firmware 2.2.2 and
+    # later rejects a request to /rpc that names another origin than the device (CSRF protection)
     method = "GET" if body is None else "POST"
     headers: dict[str, str] | None = None  # the Authorization header once credentials are sent
     if presigned is not None and auth is not None:
@@ -876,6 +878,8 @@ class OtaChannel:
         )
         try:
             async with asyncio.timeout(OTA_WS_OPEN_S):  # a device that never answers the upgrade
+                # No origin= and no Origin or Referer in headers: firmware 2.2.2 and later rejects
+                # a handshake on /rpc that names another origin than the device (see _exchange)
                 self.ws = await self.session.ws_connect(
                     self.url, timeout=aiohttp.ClientWSTimeout(ws_close=5), max_msg_size=MAX_WS_FRAME, ssl=self.ssl
                 )

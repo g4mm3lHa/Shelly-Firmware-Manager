@@ -320,6 +320,9 @@ def _sent_texts() -> list[str]:
         manager_backups.UPLOAD_SLOW,
         # A device that did not answer again after the restore of its device backup (restart line of the result)
         shelly_backup.NATIVE_GONE,
+        # A device that lost the methods of device backups and default configurations with its firmware
+        shelly_backup.NATIVE_UNSUPPORTED,
+        shelly_backup.DEFAULT_CONFIG_UNSUPPORTED,
         # Limits of reading a device for a backup (detail of a device in the result of a run)
         manager_backups.DEVICE_RUN_SLOW,
         shelly_backup.SCRIPT_TOO_LARGE.format(size="X"),

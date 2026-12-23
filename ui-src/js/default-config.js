@@ -18,6 +18,9 @@ const TITLE = () => t("Default configuration");
 const configOf = d => d.default_config || {};
 /** True while the option is on and the device can keep one (and is listed in Home Assistant). */
 export const manageable = d => !!(ui.state && ui.state.default_config_manage) && configOf(d).supported === true && !d.removed;
+/** True while the option is on and this app keeps the password of a default configuration for a device that can no
+ *  longer keep one (its firmware dropped it): its menu entry stays, greyed out with the reason. */
+export const configLost = d => !!(ui.state && ui.state.default_config_manage) && configOf(d).supported === false && !!configOf(d).password_stored && !d.removed;
 /** "Set on <time>" (or "Set" without a time) of a set default configuration, "Not set", or null while unknown. */
 function setText(dc) {
   if (dc.exists === true) return dc.created ? t("Set on {time}", {time: fmt(dc.created)}) : t("Set");
@@ -81,11 +84,13 @@ function storedRow(typeInstead) {
  *  then "Set the current setup as default" (new password twice) or "Replace with the current
  *  setup" (its password, or the stored one), the yellow warning, the required tick and "Remove …"
  *  on the left while one is set. why: the reason it is not possible now (a message instead).
- *  While the status is not known (not read yet) only a message: setting and replacing differ.
+ *  A device that cannot keep one, or whose status is not known (not read yet: setting and
+ *  replacing differ), gets only a message.
  *  typed: the password field is shown although one is stored. */
 export function openDefaultConfig(d, why, typed = false) {
   if (why) { message(TITLE(), why, "warning", "fileCog"); return; }
   const dc = configOf(d), set = dc.exists === true, stored = set && !!dc.password_stored && !typed;
+  if (dc.supported === false) { message(TITLE(), serverText("This Shelly cannot keep a default configuration"), "warning", "fileCog"); return; }
   if (!set && dc.exists !== false) {
     message(TITLE(), t("The status of the default configuration is not known yet – check first"), "info", "fileCog"); return;
   }
@@ -202,13 +207,16 @@ const RUN_TITLE = () => t("Set default config");
 const RUN_INTRO = () => t(
   "Each Shelly keeps a copy of its whole setup on itself; a factory reset then restores that setup instead of emptying the device. Nothing is stored in this app. Every device restarts once. Needs firmware 2.2.0 or later.",
 );
+/** True for a version from firmware 2.2.0 on, the first one with default configurations. */
+const hasFirmware = version => { const [major, minor] = String(version || "").split(".").map(Number); return major > 2 || (major === 2 && minor >= 2); };
 /** Why a device cannot get a default configuration in a run of "Set default config" now, or null
- *  when it can (the order of the server's checks): Gen 1, no such function, status not read,
+ *  when it can (the order of the server's checks): Gen 1, no such function (firmware too old, or
+ *  not offered by the device: battery devices and models without it), status not read,
  *  work on the device, or one is set whose password this app does not keep. */
 function runOff(d) {
   const dc = configOf(d);
   if (d.gen === 1) return t("not on Gen 1");
-  if (dc.supported === false) return t("needs firmware 2.2.0 or later");
+  if (dc.supported === false) return d.battery === true || hasFirmware(d.version) ? t("not supported by this device") : t("needs firmware 2.2.0 or later");
   if (dc.supported !== true || typeof dc.exists !== "boolean") return t("status unknown – check first");
   if (d.default_config_blocker) return t("busy or not reachable – try again later");
   if (dc.exists && !dc.password_stored) return t("set – its password is not stored in this app; replace it in the dialog of the device");

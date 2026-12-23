@@ -7,6 +7,16 @@ devices in one step, and the app can report to Home Assistant with sensors. Defa
 configurations for multiple devices get their own button, and the Backups tab is now
 **Backups & Config**.
 
+Changes in rc3
+
+Changed
+- Default configuration: devices that lost it with firmware 2.2.2 show "not supported by
+  this device" as the reason; a stored password is kept.
+
+Fixed
+- Default configuration and device backup: a device that lost the function since its last
+  check gets a clear message instead of its raw error, and is then no longer offered it.
+
 Changes in rc2
 
 Changed
