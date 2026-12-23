@@ -12,7 +12,8 @@ over the same requests, the upload of a device backup to a device with a request
 limit (HTTP 413: smaller blocks), and the command of a device backup restore that never
 reaches the device or gets no answer. No request and no WebSocket handshake names an origin
 (firmware 2.2.2: refused as cross-origin), and a device without the methods of device
-backups and default configurations is named as such."""
+backups and default configurations is named as such. The dialog of one setting
+(Manager.refresh_settings) sends only the requests whose values it shows."""
 
 import asyncio
 import base64
@@ -28,8 +29,12 @@ import shelly
 import shelly_backup
 from aiohttp import web
 from aiohttp.test_utils import TestServer
+from conftest import A
 from fake_shelly import NATIVE_KEY, FakeGen1, native_zip
 from main import USER_AGENT
+
+# The real functions: the net fixture (Manager tests) replaces them in every test that uses it
+REAL_DEVICE_INFO, REAL_READ_SETTINGS = shelly.device_info, shelly.read_settings
 
 REALM = "shellyplus1-a8032ab12345"  # Gen2+ device ID, also the Digest realm
 PASSWORD = "pw-1"
@@ -248,6 +253,121 @@ async def test_every_request_of_a_settings_read_answers_its_own_challenge(sessio
     assert [o["key"] for o in settings["outputs"]] == ["switch:0"]
     methods = [b["method"] for _m, _p, h, b in dev.requests if h]
     assert methods == list(results) and len(dev.requests) == 2 * len(results) and len(dev.nonces) == len(results)
+
+
+# Status and script list of the device of the dialog tests: connected to the cloud, proxy script running
+DIALOG_RESULTS = {
+    "Cloud.GetStatus": {"connected": True},
+    "Shelly.GetStatus": {"cloud": {"connected": True}, "ble": {"flags": ["scanning"]}},
+    "Script.List": {"scripts": [{"name": "aioshelly_ble_integration", "running": True}]},
+}
+BLE_ON, BLE_AUTO = {"enable": True}, {"rpc": {"enable": False}}  # a switch; firmware 2.0+: automatic
+READ_AT = 1000  # settings_at of the known device before a dialog opens
+
+
+@pytest.fixture
+async def dialog(mgr, session, monkeypatch):
+    """dialog(setting, password, cloud, ble, stored) opens the dialog of a setting for device A
+    over the real transport: a Gen2+ Shelly with that configuration (NTP server "new.local"),
+    known with the stored values. Returns (answer, entry of the device, names of all requests)."""
+    await mgr.scan()
+    monkeypatch.setattr(shelly, "device_info", REAL_DEVICE_INFO)
+    monkeypatch.setattr(shelly, "read_settings", REAL_READ_SETTINGS)
+    mgr.session = session
+
+    async def open_dialog(setting=None, password=None, cloud=True, ble=BLE_ON, stored=None):
+        dev = mgr.devices[A]
+        dev.pop("settings_error", None)
+        dev.update(gen=2, shelly_id=REALM, ntp="old.local", cloud=True, cloud_connected=False, ble=True,
+                   ble_proxy=False, ble_active=None, settings_at=READ_AT)
+        dev.update(stored or {})
+        if password:
+            mgr.credentials.store(A, mgr.credentials.candidate(2, REALM, password))
+        config = {"sys": {"device": {"eco_mode": True}, "sntp": {"server": "new.local"}}, "cloud": {"enable": cloud},
+                  "ble": ble}
+        routes = {"/shelly": {**GEN2_INFO, "mac": dev["mac"], "auth_en": password is not None},
+                  "/rpc": rpc_by_method({"Shelly.GetConfig": config, **DIALOG_RESULTS})}
+        async with FakeDevice(password=password, routes=routes) as device:
+            dev["origin"] = device.origin
+            answer = await mgr.refresh_settings(A, *([] if setting is None else [setting]))
+        return answer, dev, [b["method"] if b else path for _m, path, _h, b in device.requests]
+
+    return open_dialog
+
+
+@pytest.mark.parametrize("password", [None, PASSWORD], ids=["open", "password"])
+@pytest.mark.parametrize(("setting", "ble", "methods"), [
+    *((setting, BLE_ON, []) for setting in ("name", "ntp", "aop", "eco", "debug_ws", "ap")),
+    ("cloud", BLE_ON, ["Cloud.GetStatus"]),
+    ("ble", BLE_ON, ["Script.List"]),
+    (None, BLE_ON, ["Cloud.GetStatus", "Script.List"]),
+    ("eco", BLE_AUTO, []),
+    ("cloud", BLE_AUTO, ["Shelly.GetStatus"]),  # one status of all components instead of the cloud status
+    ("ble", BLE_AUTO, ["Shelly.GetStatus", "Script.List"]),
+    (None, BLE_AUTO, ["Shelly.GetStatus", "Script.List"]),
+])
+async def test_dialog_of_a_setting_reads_only_what_it_shows(dialog, password, setting, ble, methods):
+    """Cloud and Bluetooth on: /shelly and Shelly.GetConfig always, the cloud status and the
+    script list only for the dialog that shows them – 2 or 3 requests instead of 4, with a
+    device password 3 or 5 instead of 7 (every RPC once more with the signature). Values not
+    read are missing in the answer, stay as stored and do not count as read now."""
+    answer, dev, asked = await dialog(setting, password, ble=ble, stored={"ble": shelly.AUTO if ble is BLE_AUTO else True})
+    times = 2 if password else 1
+    assert asked == ["/shelly"] + [m for m in ["Shelly.GetConfig", *methods] for _ in range(times)]
+    assert answer["ntp"] == dev["ntp"] == "new.local" and answer["eco"] is True
+    cloud_read = "Cloud.GetStatus" in methods or "Shelly.GetStatus" in methods
+    ble_read = "Script.List" in methods
+    assert ("cloud_connected" in answer, "ble_proxy" in answer) == (cloud_read, ble_read)
+    assert (dev["cloud_connected"], dev["ble_proxy"]) == (cloud_read, ble_read)  # stored False, read True
+    assert (dev["settings_at"] > READ_AT) is (cloud_read and ble_read)
+
+
+async def test_dialog_takes_what_the_configuration_decides(dialog):
+    """Cloud and Bluetooth off by Shelly.GetConfig: the values that depend on them end like
+    after a full read, without a further request, so the read counts as complete."""
+    answer, dev, asked = await dialog("eco", cloud=False, ble={"enable": False},
+                                      stored={"cloud_connected": True, "ble_proxy": True, "ble_active": True})
+    assert asked == ["/shelly", "Shelly.GetConfig"]
+    for values in (answer, dev):
+        assert (values["cloud"], values["cloud_connected"]) == (False, None)
+        assert (values["ble"], values["ble_proxy"], values["ble_active"]) == (False, False, None)
+    assert dev["settings_at"] > READ_AT
+
+
+@pytest.mark.parametrize(("setting", "stored", "ble"), [
+    ("eco", {"cloud": False, "cloud_connected": None}, BLE_ON),
+    ("ntp", {"ble": False}, BLE_ON),
+    ("cloud", {"ble": True}, BLE_AUTO),
+], ids=["cloud", "bluetooth", "bluetooth automatic"])
+async def test_dialog_reads_everything_after_a_switch_was_turned_on_meanwhile(dialog, setting, stored, ble):
+    """Cloud or Bluetooth is on in another way than stored: the value that would be left out
+    belongs to the old state, so everything is read instead of showing it."""
+    answer, dev, asked = await dialog(setting, ble=ble, stored=stored)
+    status = "Shelly.GetStatus" if ble is BLE_AUTO else "Cloud.GetStatus"
+    assert asked[-3:] == ["Shelly.GetConfig", status, "Script.List"]
+    for values in (answer, dev):
+        assert values["cloud_connected"] is True and values["ble_proxy"] is True
+        assert values["ble_active"] is (True if ble is BLE_AUTO else None)
+    assert dev["settings_at"] > READ_AT
+
+
+async def test_dialog_of_a_switch_turned_on_meanwhile_reads_only_its_own_value(dialog):
+    """The cloud dialog finds the cloud on: its connection is read anyway, nothing more."""
+    _answer, dev, asked = await dialog("cloud", stored={"cloud": False, "cloud_connected": None})
+    assert asked == ["/shelly", "Shelly.GetConfig", "Cloud.GetStatus"] and dev["cloud_connected"] is True
+
+
+@pytest.mark.parametrize("stored", [
+    {"settings_error": {"message": "Device not reachable", "severity": "warning"}}, {"settings_at": None},
+], ids=["last read failed", "never read"])
+async def test_dialog_reads_everything_while_the_values_are_not_confirmed(dialog, stored):
+    """After a failed read (or before the first one) any dialog reads everything: only then
+    the error mark ends, otherwise values that were not read would count as confirmed."""
+    answer, dev, asked = await dialog("eco", stored=stored)
+    assert asked == ["/shelly", "Shelly.GetConfig", "Cloud.GetStatus", "Script.List"]
+    assert answer["cloud_connected"] is dev["cloud_connected"] is True
+    assert answer["ble_proxy"] is dev["ble_proxy"] is True
+    assert "settings_error" not in dev and dev["settings_at"] > READ_AT
 
 
 async def test_password_missing(session):

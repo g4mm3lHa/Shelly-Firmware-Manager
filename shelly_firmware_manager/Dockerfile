@@ -5,15 +5,22 @@
 # Check for a newer image on every revision of the app.
 FROM python:3.12.16-alpine3.24@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89 AS deps
 ENV PYTHONDONTWRITEBYTECODE=1 PIP_DISABLE_PIP_VERSION_CHECK=1
-# Dependencies are installed offline from the bundled wheels, verified by hash
+# Dependencies are installed offline from the bundled wheels, verified by hash. No bytecode
+# here (it is compiled in the final image) and one fixed time for every file and folder:
+# the same packages then give the same image layer in every build, and an update of the
+# app does not download them again.
 COPY requirements.txt /tmp/requirements.txt
 COPY wheels /tmp/wheels
-RUN pip install --no-cache-dir --no-index --find-links /tmp/wheels --require-hashes \
-        --target /deps -r /tmp/requirements.txt
+RUN pip install --no-cache-dir --no-compile --no-index --find-links /tmp/wheels --require-hashes \
+        --target /deps -r /tmp/requirements.txt \
+    && find /deps -exec touch -h -d "2026-01-01 00:00:00" {} +
 
 # Same pinned base image for the runtime
 FROM python:3.12.16-alpine3.24@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PYTHONPATH=/deps
+# Directly on the base image: a layer is only recognised as already present together with
+# all layers below it, so nothing that differs between two builds may come before it.
+COPY --from=deps /deps /deps
 # No package tooling at runtime: pip/setuptools/wheel are not used by the app and
 # only add attack surface. The pinned base image itself stays unchanged.
 RUN rm -rf /usr/local/bin/pip /usr/local/bin/pip3 /usr/local/bin/pip3.12 \
@@ -23,7 +30,6 @@ RUN rm -rf /usr/local/bin/pip /usr/local/bin/pip3 /usr/local/bin/pip3.12 \
         /usr/local/lib/python3.12/site-packages/pkg_resources /usr/local/lib/python3.12/site-packages/_distutils_hack \
         /usr/local/lib/python3.12/site-packages/distutils-precedence.pth \
         /usr/local/lib/python3.12/site-packages/wheel /usr/local/lib/python3.12/site-packages/wheel-*.dist-info
-COPY --from=deps /deps /deps
 COPY app /app
 # Bytecode of the packages and the app is compiled once here, so a start does not compile
 # them again (nothing is written at runtime: PYTHONDONTWRITEBYTECODE). A file that fails

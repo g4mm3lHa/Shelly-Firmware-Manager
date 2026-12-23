@@ -320,9 +320,12 @@ class DeviceRoutes(Handlers):
         return web.json_response({"available": entries is not None, "versions": entries or []})
 
     async def settings_refresh(self, request: web.Request) -> web.StreamResponse:
-        """Read the live settings from the Shelly before editing."""
+        """Read the live settings from the Shelly before editing. "setting" (optional) names
+        the setting whose dialog opens: only its values are read and answered; an unknown
+        one is 400 (checked by the manager)."""
         device_id = self.device_id_from(request)
-        return web.json_response(await guarded(self.mgr.refresh_settings(device_id)))
+        body = await json_body(request)
+        return web.json_response(await guarded(self.mgr.refresh_settings(device_id, body.get("setting"))))
 
     async def password_state(self, request: web.Request) -> web.StreamResponse:
         """Read the password protection live from the Shelly before the password dialog

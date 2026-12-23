@@ -656,12 +656,16 @@ SETTING_KEYS = ("shelly_name", "ntp", "eco", "outputs", "ap", "ap_config", "ble"
 EXAMPLE_OUTPUTS = [{"key": "switch:0", "name": "switch:0", "aop": "restore_last", "options": ["off", "on", "restore_last"]}]
 
 
-async def demo_refresh(device_id):
-    """Settings of a device dialog from the stored values (refusals of the app stay)."""
+async def demo_refresh(device_id, setting=None):
+    """Settings of a device dialog from the stored values (refusals of the app stay); like
+    the app without the values that only the dialog of another setting shows."""
     dev = m._settings_device(device_id)
     if dev.get("unreachable"):
         raise ShellyError("Device not reachable")
     values = {key: dev[key] for key in SETTING_KEYS if key in dev}
+    for key, switch in (("cloud_connected", "cloud"), ("ble_proxy", "ble")):
+        if setting not in (None, switch) and dev.get(switch) is True:
+            values.pop(key, None)
     values.setdefault("outputs", EXAMPLE_OUTPUTS)
     # A Shelly output without a name is named by its key (like shelly._output)
     values["outputs"] = [{**o, "name": o.get("name") or o["key"]} for o in values["outputs"]]

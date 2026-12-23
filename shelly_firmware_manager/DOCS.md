@@ -323,7 +323,7 @@ can hide it; on a phone it is a row in the details.
 access point, Bluetooth, cloud, actions and schedules, the websocket debug log and HTTPS,
 and restart the device. The popup of an icon starts with the current state; "?" means the
 value is unknown (also the power-on action while the outputs of a device have never been
-read). The tooltip of an icon names when the value was last read; a sleeping battery
+read). The tooltip of an icon names when all values were last read together; a sleeping battery
 device shows its last known value. Every change is read back from the device; a value the device
 accepted but did not apply is reported as a warning and logged as failed. If the Shelly
 reports that a change needs a restart, the success message offers **Restart now**. The
