@@ -22,7 +22,7 @@ from conftest import A, B, C
 from events import EventLog
 from fake_shelly import FakeShelly
 from helpers import make_manager, web_client
-from shelly import DeviceError, ShellyError
+from shelly import DeviceError, ShellyError, UnsupportedError
 
 NEW = "2.2.0"  # first firmware whose default configuration the app uses
 SECRET = "Def-Config pass 42"  # password of the default configurations in these tests
@@ -440,6 +440,169 @@ async def test_typed_password_replaces_a_wrong_stored_one(net, shellys):
         mgr.reserve_default_config(A, None, True, "alice")
 
 
+async def test_firmware_that_dropped_the_method_is_not_possible(net, shellys, monkeypatch):
+    """A device with a default configuration whose new firmware no longer lists the method:
+    until its methods were asked for the status is unknown (never "cannot"); afterwards
+    setting, replacing and removing are refused as not possible, a run skips it with the
+    same reason, and the stored password stays."""
+    mgr = await checked_manager(net, shellys, default_config_manage=True, default_config_passwords_store=True)
+    kitchen = fake(shellys, net, A)
+    await set_default(mgr, A)
+    mgr.clear_default_config_job()
+    asked = len(kitchen.default_params)
+    name, ip, _v, _o = net.devices[A]
+    net.devices[A] = (name, ip, "2.2.2", "2.2.2")
+    kitchen.defaults = False
+
+    async def refused(text):
+        """Setting, replacing (stored password) and removing are refused, a run skips the device."""
+        for password in (SECRET, None):
+            with pytest.raises(ShellyError, match=f"^{text}$"):
+                mgr.reserve_default_config(A, password, True, "alice")
+            with pytest.raises(ShellyError, match=f"^{text}$"):
+                await mgr.remove_default_config(A, password, "alice")
+        job = await default_run(mgr, [A])
+        assert [(r["result"], r["detail"]) for r in job["results"]] == [("skipped", text)]
+        mgr.clear_backup_run()
+        assert mgr.default_config_view(A, mgr.devices[A])["password_stored"] is True
+        assert mgr.default_config_passwords.get(A) == SECRET and len(kitchen.default_params) == asked
+
+    async def no_answer(_target):
+        raise ShellyError("busy")
+
+    with monkeypatch.context() as unanswered:
+        unanswered.setattr(shelly_backup, "listed_methods", no_answer)
+        await mgr.check_device(A)
+    assert mgr.devices[A]["version"] == "2.2.2" and mgr.default_config_view(A, mgr.devices[A])["supported"] is None
+    await refused(manager_backups.DEFAULT_CONFIG_UNKNOWN)
+    await mgr.check_device(A)
+    view = mgr.default_config_view(A, mgr.devices[A])
+    assert view["supported"] is False and view["exists"] is None
+    await refused(shelly_backup.DEFAULT_CONFIG_UNSUPPORTED)
+
+
+def saved(device_id, field):
+    """A field of the device as the state file holds it."""
+    return json.loads(data_paths.STATE_FILE.read_text())["devices"][device_id].get(field)
+
+
+@pytest.mark.parametrize("way", ["replace", "typed", "remove", "run"])
+async def test_method_lost_after_the_check_is_noted_and_keeps_the_password(net, shellys, way):
+    """The device loses the method between its check and the request (new firmware
+    meanwhile): replacing, removing and a run fail with "cannot keep a default
+    configuration" and note it in the saved record – not supported, no status –, so the next
+    try is refused without a request; no restart, the stored password stays, a typed one is
+    not stored. The check with the new firmware asks for the methods again."""
+    mgr = await checked_manager(net, shellys, default_config_manage=True, default_config_passwords_store=True)
+    kitchen, hall = fake(shellys, net, A), fake(shellys, net, B)
+    await set_default(mgr, A)
+    mgr.clear_default_config_job()
+    kitchen.defaults = hall.defaults = False
+    text = shelly_backup.DEFAULT_CONFIG_UNSUPPORTED
+    lost = [A]
+    if way == "remove":
+        with pytest.raises(ShellyError, match=f"^{text}$"):
+            await mgr.remove_default_config(A, None, "alice")
+    elif way == "run":
+        lost = [A, B]
+        job = await default_run(mgr, lost)
+        assert [(r["result"], r["detail"]) for r in job["results"]] == [("failed", text)] * 2
+        mgr.clear_backup_run()
+    else:
+        job = await set_default(mgr, A, password="Typed-now-1" if way == "typed" else None)
+        assert job["ok"] is False and job["error"] == text and job["step"] == "request"
+        mgr.clear_default_config_job()
+    for device_id in lost:
+        view = mgr.default_config_view(device_id, mgr.devices[device_id])
+        assert view["supported"] is False and view["exists"] is None and view["created"] is None
+        record = saved(device_id, "default_config")
+        assert record["ok"] is False and "status" not in record and record == mgr.devices[device_id]["default_config"]
+    assert mgr.default_config_view(A, mgr.devices[A])["password_stored"] is True
+    assert mgr.default_config_view(B, mgr.devices[B])["supported"] is (way != "run")
+    assert mgr.native_support(mgr.devices[A]) is False and "recheck" not in mgr.devices[A]["native_backup"]
+    calls = len(kitchen.calls)
+    with pytest.raises(ShellyError, match=f"^{text}$"):
+        mgr.reserve_default_config(A, None, True, "alice")
+    with pytest.raises(ShellyError, match=f"^{text}$"):
+        await mgr.remove_default_config(A, None, "alice")
+    assert len(kitchen.calls) == calls and kitchen.restarts == 1 and hall.restarts == 0 and not mgr.device_checks
+    assert mgr.default_config_passwords.get(A) == SECRET and not mgr.default_config_passwords.has(B)
+    # A later firmware has the method again: the check asks and reads the status
+    name, ip, _v, _o = net.devices[A]
+    net.devices[A] = (name, ip, "2.2.3", "2.2.3")
+    kitchen.defaults = True
+    lists = kitchen.calls.count("Shelly.ListMethods")
+    await mgr.check_device(A)
+    view = mgr.default_config_view(A, mgr.devices[A])
+    assert view["supported"] is True and view["exists"] is True and view["password_stored"] is True
+    assert kitchen.calls.count("Shelly.ListMethods") == lists + 1
+
+
+async def test_method_noted_as_lost_is_asked_for_again_at_the_same_version(net, shellys, monkeypatch):
+    """A refusal as unknown that has passed at the next check (e.g. the former firmware is
+    back): the check asks for the methods although the version is unchanged – also after a
+    check whose question got no answer – and from then on once per firmware again."""
+    mgr = await checked_manager(net, shellys, default_config_manage=True, default_config_passwords_store=True)
+    kitchen = fake(shellys, net, A)
+    await set_default(mgr, A)
+    mgr.clear_default_config_job()
+    kitchen.defaults = False
+    assert (await set_default(mgr, A, password=None))["ok"] is False
+    kitchen.defaults = True
+
+    async def no_answer(_target):
+        raise ShellyError("busy")
+
+    with monkeypatch.context() as unanswered:
+        unanswered.setattr(shelly_backup, "listed_methods", no_answer)
+        await mgr.check_device(A)
+    assert mgr.default_config_view(A, mgr.devices[A])["supported"] is False
+    lists = kitchen.calls.count("Shelly.ListMethods")
+    for _ in range(2):
+        await mgr.check_device(A)
+        view = mgr.default_config_view(A, mgr.devices[A])
+        assert mgr.devices[A]["version"] == NEW and view["supported"] is True and view["exists"] is True
+        assert kitchen.calls.count("Shelly.ListMethods") == lists + 1
+    # Still without the method: not possible, asked once as well
+    mgr.clear_default_config_job()
+    kitchen.defaults = False
+    assert (await set_default(mgr, A, password=None))["ok"] is False
+    for _ in range(2):
+        await mgr.check_device(A)
+        assert mgr.default_config_view(A, mgr.devices[A])["supported"] is False
+        assert kitchen.calls.count("Shelly.ListMethods") == lists + 2
+    assert mgr.default_config_passwords.get(A) == SECRET
+
+
+@pytest.mark.parametrize("error", [
+    DeviceError("Device reports: Resource unavailable (code -114)", -114, "Resource unavailable"),
+    DeviceError("Device reports: Wrong password (code -103)", -103, "Wrong password"),
+    UnsupportedError("Not supported by this device"),
+    ShellyError("Invalid answer"),
+    TimeoutError(),
+], ids=["unavailable", "wrong-password", "other-method-unknown", "refused", "timeout"])
+async def test_other_errors_leave_the_record_of_the_device_alone(net, shellys, monkeypatch, error):
+    """Only "does not know the method" notes a default configuration as not supported: after
+    any other error of setting, removing or a run the record is unchanged (UnsupportedError:
+    the answer to another request than the one of the default configuration)."""
+    mgr = await checked_manager(net, shellys, default_config_manage=True, default_config_passwords_store=True)
+    await set_default(mgr, A)
+    mgr.clear_default_config_job()
+    before = json.loads(json.dumps(mgr.devices[A]["default_config"]))
+    assert before["ok"] is True and before["status"]["exists"] is True
+
+    async def fails(*_args):
+        raise error
+
+    monkeypatch.setattr(shelly_backup, "default_config_create", fails)
+    monkeypatch.setattr(shelly_backup, "default_config_clear", fails)
+    assert (await set_default(mgr, A, password=None))["ok"] is False
+    with pytest.raises(ShellyError):
+        await mgr.remove_default_config(A, None, "alice")
+    assert (await default_run(mgr, [A]))["results"][0]["result"] == "failed"
+    assert mgr.devices[A]["default_config"] == before and mgr.default_config_passwords.get(A) == SECRET
+
+
 async def test_busy_device_is_refused(net, shellys):
     """No default configuration while the device is installed, checked, backed up or restored,
     while a run of "Back up now" or a schedule runs, or while its certificate needs a review."""
@@ -581,7 +744,7 @@ async def test_run_sets_and_replaces_one_device_after_the_other(net, shellys, mo
     assert results[B]["result"] == "set" and results[B]["severity"] == "success" and results[B]["created"]
     assert results[A]["result"] == "replaced" and results[A]["detail"] == "" and results[A]["too_big"] is None
     assert results[C] == {"id": C, "device": mgr.devices[C]["name"], "result": "skipped", "severity": "warning",
-                          "detail": manager_backups.DEFAULT_CONFIG_UNSUPPORTED, "too_big": None, "created": None}
+                          "detail": shelly_backup.DEFAULT_CONFIG_UNSUPPORTED, "too_big": None, "created": None}
     assert hall.default_params == [{"password": SECRET}] and kitchen.default_params[-1] == {"password": "Kitchen-first-1"}
     assert hall.restarts == 1 and kitchen.restarts == 2 and mgr.default_config_passwords.get(B) == SECRET
     assert not mgr.restarting and mgr.default_config_view(B, mgr.devices[B])["exists"] is True

@@ -838,6 +838,12 @@ HTTPS makes its device backup over HTTPS with its trusted certificate only; whil
 certificate is not trusted or has changed, nothing is sent – no device backup, no restore
 and no app backup instead (see [Devices](#devices)).
 
+**Shortly after an installation:** from firmware 2.2.2 on, a device backup makes a firmware
+that was just installed final: the Shelly can then no longer fall back to the previous one by
+itself. Check the device first, and leave some time between a scheduled installation and a
+schedule with device backups. Restoring a device backup may have the same effect. App backups
+are not affected.
+
 **The key:** without a key a device backup cannot be restored. With **Store keys of
 device backups** off (default) the result dialog shows the key of each device, with a
 copy button per row and **Copy all** (one line "Device: key" each); it closes only after
@@ -948,6 +954,11 @@ keep one):
 - Until a check has read the status of the default configuration, the dialog only asks you to
   check first (**Check now** or the check of the device).
 
+Firmware 2.2.2 no longer offers a default configuration on battery devices that sleep, nor your
+own default configuration on devices whose reset button is not controlled by the firmware.
+While the password of such a device is stored here, its menu entry stays, greyed out with "not
+supported by this device"; the password is kept.
+
 A default configuration also holds the Wi-Fi access data: remove it before you pass the device
 on. If the password is lost, only the device itself helps: hold its button for 30 seconds –
 this returns it to its true factory settings and removes the default configuration.
@@ -974,8 +985,8 @@ default configurations** on by itself asks for a confirmation.
 **Backups & Config** tab (next to **Back up now**, only while **Manage default configurations**
 is on) opens the dialog of the same name. Tick the devices; those without a default configuration are ticked at once, devices that
 have one are listed with the date and replaced only if you tick them. Devices that cannot be
-set are folded under **n not possible** with the reason: Gen1, firmware older than 2.2.0, a
-default configuration whose password is not stored in this app, status unknown, busy. The
+set are folded under **n not possible** with the reason: Gen1, firmware older than 2.2.0, not
+supported by this device (battery device, or a model without it), a default configuration whose password is not stored in this app, status unknown, busy. The
 section **Password** appears only while a ticked device has no default configuration: enter one
 new password twice for all of them. A device that is replaced uses its stored password (see
 **Store passwords of default configurations**). Tick that you understand the restarts and the
@@ -1348,6 +1359,8 @@ Gen2+ firmware is downloaded over HTTPS only.
 | The key of the device backup could not be stored – the backup was discarded | The key could not be written to the app data (for example a full disk), so the backup – which could never be restored without it – was not kept. Check the free space of Home Assistant, then try again |
 | The device backup belongs to another model (…) – nothing was restored | The Shelly at the address reads the backup as made on another model. A device backup is restored only to its own model; restore an app backup instead or use the device it was made on |
 | The device reads the backup as not encrypted – nothing was restored | The Shelly did not find the encryption the app expects in the file; nothing was changed. Download the backup to keep it and report the firmware version |
+| This Shelly cannot keep a default configuration | The Shelly does not offer this function: Gen1, battery device, firmware older than 2.2.0, or a firmware that dropped it for this model (2.2.2). Nothing was changed and a stored password is kept |
+| not supported by this device (device backup) | The Shelly stopped offering device backups while the backup was waiting to start, e.g. because it updated its firmware meanwhile. Nothing was stored and the device was not restarted. Make an app backup instead |
 | Not enough space on the device: the setup needs …, the default configuration may take up to … (default configuration) | The current setup is larger than the space the Shelly reserves for its default configuration. Nothing was changed and the device was not restarted. Remove scripts or other parts you do not need, then try again |
 | Device reports: … (default configuration, wrong password) | The Shelly refused the password of its default configuration; nothing was changed. Enter the password chosen when it was set (with a stored password: **Enter the password instead**). If it is lost, hold the button on the device for 30 seconds (true factory settings) |
 | The device could not store the default configuration (…) | The Shelly restarted but reported an error for its default configuration. Run **Check now** and look at the line **Default configuration** in the device details, then try again |

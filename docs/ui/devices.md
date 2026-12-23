@@ -679,7 +679,9 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   while the device is busy (installation, check, reload, restore, restart incl. device backup,
   a run of "Back up now", a schedule run, a certificate to review): the reason as a hint below
   the entry, unless the common hint of the menu (full check or work on the device) names one.
-  Also a selectable action icon (see Action icons).
+  Also a selectable action icon (see Action icons). A device that can no longer keep one (its
+  firmware dropped it) while its password is stored here keeps the entry, greyed out with "Not
+  available – not supported by this device"; without a stored password it has no entry.
 - **Dialog "Default configuration"** (title icon file-cog, yellow): status strip (Set yellow /
   Not set), explanation, section Device (Device, Default configuration, "Space on the device"
   = "up to <max_size>"), section "Set the current setup as default" or "Replace with the
@@ -695,7 +697,9 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   default" / "Replace" (enabled with the tick and the password; different passwords: error line
   in the dialog). While the status is not known (not read yet, or unknown after a failed
   restart) only the message "The status of the default configuration is not known yet – check
-  first" (no "Not set" with a new password; 3.15.0-rc1 findings A6). Passwords follow the rule of
+  first" (no "Not set" with a new password; 3.15.0-rc1 findings A6); while the device cannot
+  keep one only "This Shelly cannot keep a default configuration" (safety net: the entry is
+  greyed out then). Passwords follow the rule of
   the device passwords (A8): 1–128 characters, no control characters, "No password entered." /
   "The passwords do not match." as error line.
 - **Progress and result:** device name, check list "Requested from the device" ("Password

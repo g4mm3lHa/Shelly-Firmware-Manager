@@ -19,7 +19,9 @@
 - The log entry of a run (expandable per device) on a desktop and a phone tile.
 - Phones: tile buttons follow the chosen action icons; the tab strip scrolls sideways.
 - "Set default config" beside "Back up now" (Backups & Config tab): list, password section,
-  progress and result with a blue Close (state faked).
+  progress and result with a blue Close (state faked). Devices that cannot keep a default
+  configuration: the reason in "n not possible"; the ⋮ menu keeps the entry greyed out with
+  it only while a password is stored.
 Screenshots <width>-<view>.png go to the shots directory."""
 
 import json
@@ -34,6 +36,7 @@ from features.base import (
     TAB_STRIP_JS,
     check,
     dialog,
+    menu_items,
     open_page,
     refresh_state,
     tabs_fit,
@@ -41,6 +44,8 @@ from features.base import (
 )
 
 SHUTTER, TERRACE, KITCHEN, LIVING, HALL, FRIDGE, GUEST = (f"{i:032x}" for i in (6, 11, 0, 1, 2, 14, 19))
+# Devices that cannot keep a default configuration (_dc_devices): firmware 2.2.2 with and without a stored password, battery
+LOST, NEVER, BATTERY = "Wallbox meter", "Boiler", "Carport"
 SHA_A = ":".join(f"{b:02X}" for b in bytes(range(10, 42)))
 SHA_B = ":".join(f"{b:02X}" for b in bytes(range(100, 132)))
 SETTINGS = ["NTP server", "Eco mode", "Cloud", "Bluetooth", "Websocket debug log", "Access point", "HTTPS certificate"]
@@ -525,7 +530,10 @@ def _tab_strip(c):
 
 def _dc_devices():
     """Default configuration states per device ID for "Back up now": without one (ticked),
-    with one and its stored password, with one without it, firmware too old, unknown, busy."""
+    with one and its stored password, with one without it, firmware too old, unknown, busy;
+    not supported although the firmware is new enough (2.2.2; LOST with a stored password, NEVER
+    without one) and by a battery device (BATTERY, firmware below 2.2.0: only the flag tells it
+    from "firmware too old")."""
     def dc(supported, exists, stored=False):
         return {"default_config": {"supported": supported, "exists": exists, "created": 1765000000 if exists else None, "error": None,
                                    "max_size": 65536, "read": 1766000000, "password_stored": stored}, "default_config_blocker": None}
@@ -533,7 +541,37 @@ def _dc_devices():
     devices.update({f"{0:032x}": dc(True, False), f"{1:032x}": dc(True, False), f"{2:032x}": dc(True, True, True),
                     f"{3:032x}": dc(True, True, False), f"{6:032x}": dc(None, None), f"{11:032x}": dc(True, False)})
     devices[f"{11:032x}"]["default_config_blocker"] = "restarting"
+    devices[f"{23:032x}"] = {**dc(False, None, True), "version": "2.2.2", "battery": False}
+    devices[f"{15:032x}"] = {**dc(False, None), "version": "2.2.2", "battery": False}
+    devices[f"{21:032x}"] = {**dc(False, None), "version": "1.4.0", "battery": True}
     return devices
+
+
+def _default_config_menu(c):
+    """Entry "Default configuration" of the ⋮ menu (state faked by _default_config): usable on a
+    device with one, greyed out with the reason below it on a device that can no longer keep one
+    while its password is stored, no entry on one without a stored password."""
+    case, f = c.case, c.f
+    close = "() => document.dispatchEvent(new KeyboardEvent('keydown', {key: 'Escape'}))"
+    entry = "Default configuration"
+    f.click("#tab-devices")
+    refresh_state(c.page, f)
+    items = dict(menu_items(f, "Hall"))
+    check(f"{case}: ⋮ menu – Default configuration usable on a supported device", items.get(entry) is False, str(items))
+    f.evaluate(close)
+    items = dict(menu_items(f, LOST))
+    button = f.locator("#rowmenu button", has_text=entry)
+    reason = button.evaluate("b => (b.nextElementSibling || {}).textContent") if button.count() == 1 else None
+    check(f"{case}: ⋮ menu – entry greyed out with its reason while a password is stored", items.get(entry) is True
+          and reason == f"Not available – {UNSUPPORTED}", f"{items} {reason}")
+    if button.count():
+        button.scroll_into_view_if_needed()
+    _shot(c, "dc-menu-unsupported")
+    f.evaluate(close)
+    for name in (NEVER, BATTERY):
+        items = dict(menu_items(f, name))
+        check(f"{case}: ⋮ menu – no entry without a stored password ({name})", items and entry not in items, str(items))
+        f.evaluate(close)
 
 
 def _default_config(c):
@@ -543,6 +581,7 @@ def _default_config(c):
     case, f, page = c.case, c.f, c.page
     fake = {"default_config_manage": True, "default_config_passwords_store": True, "backup_job": None}
     _fake_state(page, fake, _dc_devices())
+    _default_config_menu(c)
     f.click("#tab-backups")
     refresh_state(page, f)
     config = f.locator("#bk-config")
@@ -567,12 +606,23 @@ def _default_config(c):
     check(f"{case}: default configuration – reasons not possible", {
         "needs firmware 2.2.0 or later", "status unknown – check first", "busy or not reachable – try again later",
         "set – its password is not stored in this app; replace it in the dialog of the device"} <= reasons, str(reasons))
+    check(f"{case}: default configuration – not supported although the firmware is new enough, and by a battery device",   # Doorbell: the demo's own battery device
+          [(r[0], r[4]) for r in rows if r[2] == UNSUPPORTED] == [(n, True) for n in sorted((LOST, NEVER, BATTERY, "Doorbell"))],
+          str([r for r in rows if r[2] == UNSUPPORTED]))
     head = f.locator("#dlg-body .bulk-all").inner_text().strip()
     check(f"{case}: head tick – devices without a default configuration", head.startswith("All devices without a default configuration (2 of"),
           head)
     password = f.locator("#dlg-body input[type=password]")
     check(f"{case}: password section shown while a device without one is ticked", password.first.is_visible() and password.count() == 2)
     _shot(c, "dc-list")
+    off = f.locator("#dlg-body details.bulk-off")
+    summary = off.locator("summary").inner_text()
+    check(f"{case}: default configuration – count of the devices not possible", summary == "20 not possible"
+          and sum(r[4] for r in rows) == 20 and len(rows) == 23, f"{summary} {len(rows)}")
+    off.locator("summary").click()
+    off.locator(".bulk-row", has_text=LOST).scroll_into_view_if_needed()
+    _shot(c, "dc-not-possible")
+    off.locator("summary").click()
     button = f.locator("#dlg-btns button").last
     check(f"{case}: Set on 2 devices disabled until tick and passwords", button.inner_text() == "Set on 2 devices" and button.is_disabled(),
           button.inner_text())

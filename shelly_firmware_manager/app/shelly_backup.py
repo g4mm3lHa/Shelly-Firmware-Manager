@@ -1078,6 +1078,18 @@ NATIVE_RESTORE = "restore"
 # The device did not answer again within NATIVE_WAIT_S (dialog, log)
 NATIVE_GONE = "the device did not come back within 2 minutes"
 
+# A device that no longer knows NATIVE_METHOD when its device backup starts (its firmware
+# changed since it was asked for its methods)
+NATIVE_UNSUPPORTED = "not supported by this device"
+
+
+class MethodGoneError(ShellyError):
+    """The device answered that it does not know the method of a device backup or a default
+    configuration (NATIVE_UNSUPPORTED, DEFAULT_CONFIG_UNSUPPORTED); nothing was changed and it
+    was not restarted. Raised for this answer only, never for another refusal or a missing
+    answer: the callers note the function as not supported by the device."""
+
+
 # Outcome of Sys.RestoreBackup (native_restore; result of the restore dialog and its log entry)
 NATIVE_CONFIRMED = "confirmed"  # the device restarted after the command and answers again
 NATIVE_UNCONFIRMED = "unconfirmed"  # the command was sent, but no restart of the device was detected
@@ -1269,7 +1281,8 @@ async def native_create(target: Target, step: Callable[[str], None]) -> tuple[by
     device creates the key), Shelly.Reboot (the device writes the backup while it starts),
     wait until Sys.GetStatus reports a new backup, then download it in blocks. step is
     called with each step that begins. Returns (archive, key); ShellyError if the device
-    refuses, returns no key, reports an error of the backup, does not come back within
+    refuses, does not know the method (MethodGoneError, no restart), returns no key,
+    reports an error of the backup, does not come back within
     NATIVE_WAIT_S or delivers an archive that is not encrypted (native_encrypted). Every
     request goes through the transport of the shelly module (HTTPS with the device's pin
     where it has one); a refused password or a certificate that needs a review
@@ -1277,7 +1290,10 @@ async def native_create(target: Target, step: Callable[[str], None]) -> tuple[by
     as "not ready yet" as long as _starting says so."""
     before, _error, _uptime = await _backup_status(target)
     step(NATIVE_CREATE)
-    answer = await target.rpc(NATIVE_METHOD, {"encrypt": True})
+    try:
+        answer = await target.rpc(NATIVE_METHOD, {"encrypt": True})
+    except UnsupportedError:
+        raise MethodGoneError(NATIVE_UNSUPPORTED) from None
     try:
         key = native_key(answer.get("key"))
     except ValueError:
@@ -1473,6 +1489,10 @@ async def native_restore(target: Target, key: str | None, step: Callable[[str], 
 
 DEFAULT_CONFIG_METHOD = "Sys.CreateDefaultConfig"  # listed by Shelly.ListMethods on a device that can do it
 
+# A device that cannot keep a default configuration (also one whose firmware no longer knows
+# the methods when it is set, replaced or removed)
+DEFAULT_CONFIG_UNSUPPORTED = "This Shelly cannot keep a default configuration"
+
 DEFAULT_CONFIG_TOO_BIG = -108  # error code: the setup does not fit ("Not enough space (N > M bytes)"); nothing changed
 
 # Steps of setting a default configuration (progress of the dialog)
@@ -1542,6 +1562,7 @@ async def default_config_create(
     the restart until the device confirmed it).
 
     Raised: DefaultConfigTooBig when the setup does not fit (nothing changed, no restart);
+    MethodGoneError if the device does not know the method (the same);
     the device's refusal (e.g. a wrong password) as DeviceError (nothing changed, no
     restart); ShellyError if the device reports an error of the default configuration after
     the restart or does not confirm it within NATIVE_WAIT_S. A refused password or a
@@ -1552,6 +1573,8 @@ async def default_config_create(
     step(DEFAULT_REQUEST)
     try:
         await target.rpc(DEFAULT_CONFIG_METHOD, {"password": password})
+    except UnsupportedError:
+        raise MethodGoneError(DEFAULT_CONFIG_UNSUPPORTED) from None
     except DeviceError as err:
         if err.code == DEFAULT_CONFIG_TOO_BIG:
             raise DefaultConfigTooBig(err.detail) from None
@@ -1599,5 +1622,9 @@ async def default_config_create(
 async def default_config_clear(target: Target, password: str) -> None:
     """Remove the default configuration of the device (Sys.ClearDefaultConfig with its
     password; no restart). The device's refusal (e.g. a wrong password) is raised as
-    DeviceError – nothing was changed."""
-    await target.rpc("Sys.ClearDefaultConfig", {"password": password})
+    DeviceError, a device that does not know the method as MethodGoneError
+    – nothing was changed."""
+    try:
+        await target.rpc("Sys.ClearDefaultConfig", {"password": password})
+    except UnsupportedError:
+        raise MethodGoneError(DEFAULT_CONFIG_UNSUPPORTED) from None

@@ -192,7 +192,6 @@ OTHER_NOT_RESTORED = "Another device answers at the address – nothing was rest
 DEFAULT_CONFIG_OFF = (
     "Default configurations are not managed – switch on “Manage default configurations” (Settings → Backups)"
 )
-DEFAULT_CONFIG_UNSUPPORTED = "This Shelly cannot keep a default configuration"
 DEFAULT_CONFIG_REMOVED = "Removed from Home Assistant – its default configuration cannot be changed here"
 DEFAULT_CONFIG_BUSY = "A default configuration is being changed – please try again afterwards"
 DEFAULT_CONFIG_UNKNOWN = "The status of the default configuration is not known yet – check first"
@@ -453,7 +452,8 @@ class Backups(DeviceSettings):
     async def detect_native(self, device_id: str, dev: Device) -> None:
         """At a check: ask a device that may have a device backup whether it lists
         Sys.CreateBackup and Sys.CreateDefaultConfig – once per firmware version (kept as
-        native_backup and default_config {"version", "ok"}); a device with default
+        native_backup and default_config {"version", "ok"}), and again after the device
+        refused one of them as unknown (_note_unsupported); a device with default
         configurations then reports their status (read at every check, see
         _read_default_config). A failed request leaves it unknown and never fails the check;
         a sign-in block and a certificate that needs a review are raised (no further request
@@ -463,7 +463,9 @@ class Backups(DeviceSettings):
             dev.pop("native_backup", None)
             dev.pop("default_config", None)
             return
-        if self.native_support(dev) is None or self.default_config_support(dev) is None:
+        records = (dev.get("native_backup"), dev.get("default_config"))
+        refused = any(isinstance(r, dict) and r.get("recheck") is True for r in records)
+        if refused or self.native_support(dev) is None or self.default_config_support(dev) is None:
             try:
                 methods = await shelly_backup.listed_methods(self._target(device_id, dev))
             except (AuthBlockedError, *CERTIFICATE_ERRORS):
@@ -475,10 +477,21 @@ class Backups(DeviceSettings):
             found = dev.get("default_config")
             known: dict[str, Any] = found if isinstance(found, dict) else {}
             dev["default_config"] = {**known, "version": version, "ok": shelly_backup.DEFAULT_CONFIG_METHOD in methods}
+            dev["default_config"].pop("recheck", None)
         if self.default_config_support(dev):
             await self._read_default_config(device_id, dev)
         else:
             dev.get("default_config", {}).pop("status", None)
+
+    @staticmethod
+    def _note_unsupported(dev: Device, field: str) -> None:
+        """The device refused a method as unknown (shelly_backup.MethodGoneError): note in its
+        record (field "native_backup" or "default_config") that it does not support the
+        function, without the last status; the caller saves. The version is the one of the
+        last check, although the device usually runs another one by now. "recheck": the next
+        check asks the device for its methods even if that version is unchanged
+        (detect_native), so a passing refusal does not stay."""
+        dev[field] = {"version": dev.get("version"), "ok": False, "recheck": True}
 
     async def _native_backup(
         self,
@@ -497,7 +510,8 @@ class Backups(DeviceSettings):
         discarded: it could never be restored) and None is returned, else the key itself –
         kept in memory until the result dialog confirms it as saved, never stored or logged.
         Failures are noted and logged like those of an app backup (see _backup) and raised;
-        then the retention applies. keys_required
+        then the retention applies. A device that does not know the method is noted as
+        unable to make one (_note_unsupported). keys_required
         (schedule): a backup whose key can no longer be stored (option switched off while the
         device worked) is not stored, its key is never returned. The caller
         checks _native_guard just before, with no await in between."""
@@ -535,6 +549,8 @@ class Backups(DeviceSettings):
                 shown = None
         except (TimeoutError, ShellyError, aiohttp.ClientError, OSError, KeyError, ValueError) as err:
             await self._note_certificate(dev, err)  # a certificate that needs a review: keep the presented one
+            if isinstance(err, shelly_backup.MethodGoneError):
+                self._note_unsupported(dev, "native_backup")  # saved by _backup_failed
             severity = _failure_severity(err, dev)
             self._backup_failed(dev, reason, note, user, err, _failure_text(err), severity, log_entry)
             raise
@@ -1369,14 +1385,18 @@ class Backups(DeviceSettings):
     def _default_config_device(self, device_id: str) -> Device:
         """Device whose default configuration may be changed now: the option is on, the
         device supports it, it is listed in Home Assistant and nothing blocks it
-        (default_config_blocker); ShellyError with the reason otherwise."""
+        (default_config_blocker); ShellyError with the reason otherwise (support not known
+        yet: DEFAULT_CONFIG_UNKNOWN, never "cannot")."""
         if not self.default_config_managed:
             raise ShellyError(DEFAULT_CONFIG_OFF)
         dev = self.devices[device_id]
         if dev.get("removed"):
             raise ShellyError(DEFAULT_CONFIG_REMOVED)
-        if not self.default_config_support(dev):
-            raise ShellyError(DEFAULT_CONFIG_UNSUPPORTED)
+        support = self.default_config_support(dev)
+        if support is False:
+            raise ShellyError(shelly_backup.DEFAULT_CONFIG_UNSUPPORTED)
+        if support is None:
+            raise ShellyError(DEFAULT_CONFIG_UNKNOWN)
         code = self.default_config_blocker(device_id)
         if code:
             raise ShellyError(self.block_text(code))
@@ -1477,7 +1497,9 @@ class Backups(DeviceSettings):
         with secret. work holds the outcome as default_config_job does ("device", "replace",
         "user", "step", "ok", "error", "too_big", "back_s", "created", "stored", "store_error");
         step gets each step that begins. A typed password (typed) is stored afterwards while
-        passwords are stored. Logged with the kind "config" (default_set / default_failed, never
+        passwords are stored. A device that does not know the method is noted as unable to keep
+        one (_note_unsupported; its stored password stays). Logged with the kind "config"
+        (default_set / default_failed, never
         the password). Returns the severity of the outcome ("success" when set)."""
         try:
             info, _mac = await self._identity(device_id, dev)
@@ -1492,6 +1514,9 @@ class Backups(DeviceSettings):
             work["error"] = _failure_text(err)
             severity = severity_of(err)
             self._default_failed(dev, work, severity)
+            if isinstance(err, shelly_backup.MethodGoneError):
+                self._note_unsupported(dev, "default_config")
+                self.save()
             return severity
         except Exception as err:
             log.exception("%s: unexpected error while setting the default configuration", work["device"])
@@ -1529,7 +1554,7 @@ class Backups(DeviceSettings):
             raise ShellyError(DEFAULT_CONFIG_REMOVED)
         support = self.default_config_support(dev)
         if support is False:
-            raise ShellyError(DEFAULT_CONFIG_UNSUPPORTED)
+            raise ShellyError(shelly_backup.DEFAULT_CONFIG_UNSUPPORTED)
         exists = self.default_config_view(device_id, dev)["exists"]
         if support is None or exists is None:
             raise ShellyError(DEFAULT_CONFIG_UNKNOWN)
@@ -1682,7 +1707,8 @@ class Backups(DeviceSettings):
         """Remove the default configuration of the device (Sys.ClearDefaultConfig with its
         password; no restart) and forget its stored password. Returns the new view
         (default_config_view). ValueError without a password; ShellyError if it is not
-        possible now or the device refuses (e.g. a wrong password: nothing changed)."""
+        possible now or the device refuses (e.g. a wrong password: nothing changed; a device
+        that does not know the method is noted as unable to keep one, _note_unsupported)."""
         dev = self._default_config_device(device_id)
         if self.default_config_view(device_id, dev)["exists"] is not True:
             raise ShellyError("No default configuration is set on this Shelly")
@@ -1699,6 +1725,9 @@ class Backups(DeviceSettings):
             log.warning("%s: default configuration not removed: %s", name, text)
             self.events.add("config", severity=severity_of(err), event="default_remove_failed", device=name, error=text,
                             user=user)
+            if isinstance(err, shelly_backup.MethodGoneError):
+                self._note_unsupported(dev, "default_config")
+                self.save()
             raise ShellyError(text) from None
         finally:
             self._default_removing.discard(device_id)

@@ -197,7 +197,8 @@ as the UI change). Read when you change the Backups tab, a backup dialog or the 
 - **List (section Devices):** "All devices without a default configuration (n of m)"; a device without one is ticked,
   "Gen n · no default configuration", "→ set default configuration"; with one and a stored password unticked
   "set on <time> – tick to replace it", ticked "→ replace with the current setup". "n not possible" folded with the
-  reason: not on Gen 1, needs firmware 2.2.0 or later, "set – its password is not stored in this app; replace it in
+  reason: not on Gen 1, needs firmware 2.2.0 or later, not supported by this device (battery device, or firmware
+  2.2.0 or later without the function; approved 2026-12-23), "set – its password is not stored in this app; replace it in
   the dialog of the device", status unknown – check first, busy.
 - **Password section** (two fields, hint) only while a ticked device has no default configuration; stored passwords
   are used for replaced devices. Yellow box (restart one after the other, access data after a factory reset), required

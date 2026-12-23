@@ -11,7 +11,7 @@ import {
 } from "./device-settings.js";
 import {load, render} from "./main.js";
 import {openDeviceBackups, reasonLabel} from "./backups.js";
-import {defaultConfigLine, defaultConfigPill, manageable, openDefaultConfig} from "./default-config.js";
+import {configLost, defaultConfigLine, defaultConfigPill, manageable, openDefaultConfig} from "./default-config.js";
 import {afterUpdateNote, gettingStartedCard, openComparison, openReport, unreachableBlock} from "./diagnosis.js";
 import {
   certLabel, certPill, certificateLine, certificateSection, httpsAction, httpsOff, httpsOffLine, needsReview, openHttps,
@@ -451,7 +451,8 @@ function actionStrip(d, labeled) {
     ...shownActions().map(a => a.entry ? menuIcon(d, a, c, labeled) : a.node(d, labeled)));
 }
 /** Why the default configuration of a device cannot be changed now ("" while possible). */
-const defaultBlocked = d => d.default_config_blocker ? t("Not available – {reason}", {reason: blockerText(d.default_config_blocker, d)}) : "";
+const defaultBlocked = d => configLost(d) ? t("Not available – {reason}", {reason: t("not supported by this device")})
+  : d.default_config_blocker ? t("Not available – {reason}", {reason: blockerText(d.default_config_blocker, d)}) : "";
 /** Ignored devices: additional yellow marker next to the status, no function. */
 const ignoredPill = d => d.ignored ? el("span", t("Ignored"), "pill p-ignored") : null;
 // Tooltip of the "Removed" marker: still reachable at the last address or not (unknown
@@ -1029,10 +1030,11 @@ const MENU_ACTIONS = [
     entry: (d, c) => ({label: t("NTP server"), run: () => editValue(d, "ntp"), enabled: c.can, why: blockedLine(d).trim()})},
   {key: "backups", icon: "backup", label: t("Backups"), entry: d => ({label: t("Backups"), run: () => openDeviceBackups(d.id), enabled: true})},
   // Default configuration – only while "Manage default configurations" is on and only for a
-  // device that can keep one; yellow while one is set. Greyed out with its reason below it
+  // device that can keep one, or no longer can while its password is stored (configLost);
+  // yellow while one is set. Greyed out with its reason below it
   // unless the common hint of the menu (menu_blocker) already names one
   {key: "default_config", icon: "fileCog", label: t("Default configuration"), offered: s => !!s.default_config_manage,
-    entry: (d, c) => manageable(d) ? {label: t("Default configuration"), run: () => openDefaultConfig(d), enabled: !d.default_config_blocker,
+    entry: (d, c) => manageable(d) || configLost(d) ? {label: t("Default configuration"), run: () => openDefaultConfig(d), enabled: !defaultBlocked(d),
       note: c.blocked ? "" : defaultBlocked(d), why: defaultBlocked(d), set: !!(d.default_config && d.default_config.exists)} : null},
   // Ignore – a device removed from Home Assistant cannot be ignored, it can be removed from
   // the list instead; an ignored device shows the icon yellow ("Resume device")
