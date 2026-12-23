@@ -7,6 +7,15 @@ devices in one step, and the app can report to Home Assistant with sensors. Defa
 configurations for multiple devices get their own button, and the Backups tab is now
 **Backups & Config**.
 
+Changes in rc4
+
+Changed
+- Action icons: the popup reads only the setting of the icon and opens faster (Gen2+
+  with cloud and Bluetooth on: 2 or 3 requests, not 4; with password 3 or 5, not 7).
+- Action icons: "Read" in the tooltip changes only after a complete read.
+- App updates load less: unchanged packages are not downloaded again, only their
+  compiled bytecode (from the update after this one on).
+
 Changes in rc3
 
 Changed

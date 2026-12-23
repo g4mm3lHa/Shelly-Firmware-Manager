@@ -594,7 +594,7 @@ def _run_keys(c):
     closed = wait_until(lambda: not f.evaluate(DIALOG_OPEN_JS))
     check(f"{case}: keys – the tick and Close send run/clear with keys_saved", closed and cleared == [{"keys_saved": True}],
           str(cleared))
-    check(f"{case}: keys – the closed dialog is emptied", f.evaluate(DIALOG_EMPTY_JS))
+    check(f"{case}: keys – the closed dialog is emptied", wait_until(lambda: f.evaluate(DIALOG_EMPTY_JS)))
     # No keys waiting any more (confirmed in another tab, or the app restarted): nothing to try again;
     # first the reload after the close is answered (the bar of the run is gone)
     bar = f.locator(".notice.bk-job", has_text="the keys of the device backups are not saved yet")

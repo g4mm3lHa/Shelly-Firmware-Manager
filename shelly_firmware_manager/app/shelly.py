@@ -1496,6 +1496,7 @@ async def read_settings(
     fw_type: str | None,
     auth: DeviceAuth | None = None,
     extended: bool = False,
+    setting: str | None = None,
 ) -> dict[str, Any]:
     """Shelly name, NTP server, eco mode, AP, Bluetooth, cloud and websocket debug
     switch, battery flag and power-on action of all outputs – one request (Gen2+
@@ -1523,6 +1524,13 @@ async def read_settings(
     schedules are active: Gen2+ needs Webhook.List and Schedule.List (no batch RPC
     exists), Gen1 needs /settings/actions; schedules of Gen1 are part of /settings.
     Only the boolean "has an active entry" is kept – never URLs, calls or scripts.
+
+    setting (the dialog of one setting, never with extended; None: everything) saves a
+    Gen2+ device the requests of the other settings: the cloud and the component status
+    are read only for "cloud" and – with Bluetooth AUTO – "ble", the script list only for
+    "ble". A value not read is left out (cloud_connected, ble_proxy, ble_active), unless
+    the configuration alone decides it (cloud or Bluetooth off).
+
     A failed optional request leaves its value unknown, but a sign-in block
     (AuthBlockedError) ends the read at once: the device gets no further request."""
     outputs: list[dict[str, Any]] = []
@@ -1542,8 +1550,9 @@ async def read_settings(
         # The sys status is read only when extended and the sys config gives no wakeup_period.
         sys_wanted = extended and not _positive(system.get("wakeup_period"))
         # Bluetooth switched by the Shelly itself: whether it is in use now comes from the
-        # status of all components, read only together with the sys or the cloud status
-        ble_auto = extra["ble"] == AUTO and (sys_wanted or extra["cloud"] is True)
+        # status of all components, read only together with the sys or the cloud status and
+        # for a dialog that shows one of the two (setting)
+        ble_auto = extra["ble"] == AUTO and (sys_wanted or extra["cloud"] is True) and setting in (None, "cloud", "ble")
         if extra["ble"] != AUTO:
             extra["ble_active"] = None
         if (extra["cloud"] is True and sys_wanted) or ble_auto:
@@ -1558,11 +1567,15 @@ async def read_settings(
             sys_wanted = False
         else:
             battery = {}
-            extra["cloud_connected"] = (
-                await _cloud_connected(session, origin, auth) if extra["cloud"] is True else None
-            )
+            if extra["cloud"] is not True:
+                extra["cloud_connected"] = None
+            elif setting in (None, "cloud"):
+                extra["cloud_connected"] = await _cloud_connected(session, origin, auth)
         # The proxy script needs Bluetooth: read while it is on or switched by the Shelly itself
-        extra["ble_proxy"] = await _ble_proxy(session, origin, auth) if extra["ble"] in (True, AUTO) else False
+        if extra["ble"] not in (True, AUTO):
+            extra["ble_proxy"] = False
+        elif setting in (None, "ble"):
+            extra["ble_proxy"] = await _ble_proxy(session, origin, auth)
         if _positive(system.get("wakeup_period")):
             extra["battery"] = True
         if extended:

@@ -49,3 +49,12 @@ def test_ui_sources_build_no_html_from_text():
         if UNSAFE_DOM.search(line)
     ]
     assert hits == []
+
+
+def test_package_layer_is_the_same_in_every_build():
+    """The packages come directly on the base image and with fixed file times, so an app update does not load them again."""
+    dockerfile = (Path(__file__).resolve().parents[1] / "shelly_firmware_manager" / "Dockerfile").read_text()
+    packages, runtime = re.split(r"^FROM (?!.* AS deps$).*$", dockerfile, maxsplit=1, flags=re.M)
+    steps = [line.split()[0] for line in runtime.splitlines() if re.match(r"(?:RUN|COPY|ADD|WORKDIR)\b", line)]
+    assert steps[0] == "COPY" and runtime.index("COPY --from=deps /deps /deps") < runtime.index("\nRUN ")
+    assert "--no-compile" in packages and "find /deps -exec touch -h -d " in packages

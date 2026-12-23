@@ -91,7 +91,7 @@ class Manager(Schedules):
             "step_target",
             "info_refreshed",
             "settings_error",
-            "settings_at",  # time the settings were last read from the device (tooltips of the action icons)
+            "settings_at",  # time the settings were last read completely (tooltips of the action icons)
             "error_level",
             "ota_progress",
             "ota_phase",

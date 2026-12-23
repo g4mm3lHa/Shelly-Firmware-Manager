@@ -14,8 +14,10 @@ import data_paths
 import manager
 import manager_checks
 import manager_core
+import manager_devices
 import manager_installs
 import manager_store
+import schedule
 import shelly
 import shelly_cloud
 import web_base
@@ -180,14 +182,16 @@ async def test_state_etag_ignores_running_step_seconds(client, mgr, monkeypatch)
 
 
 async def test_state_etag_stays_while_a_check_is_due(client, mgr, monkeypatch):
-    """A due automatic check names its due time as the next run: polls seconds apart get the same ETag (304)."""
+    """A due automatic check names its due time as the next run: polls seconds apart get the same ETag (304).
+    The clock of the state is fixed: it starts at the due time itself."""
     await mgr.scan()
     mgr.schedule = {"days": 7, "time": "02:45", "anchor": "2020-01-01", "last_date": None}
+    due = schedule.instant(datetime.date(2020, 1, 8), "02:45", mgr.tz)
+    monkeypatch.setattr(manager, "time", SimpleNamespace(time=lambda: due))
     r1 = await client.get("/api/state")
     tag, nxt = r1.headers["ETag"], (await r1.json())["schedule"]["next"]
-    assert nxt < time.time()
-    real = time.time
-    monkeypatch.setattr(manager, "time", SimpleNamespace(time=lambda: real() + 5))
+    assert nxt == due
+    monkeypatch.setattr(manager, "time", SimpleNamespace(time=lambda: due + 5))
     assert (await client.get("/api/state", headers={"If-None-Match": tag})).status == 304
 
 
@@ -1028,6 +1032,22 @@ async def test_confirmed_installation_goes_to_recently_updated(client, mgr, net,
     assert await mgr.install(B, mgr.devices[B]["sha256"], "alice") is False
     row = (await rows())[B]
     assert mgr.devices[B]["status"] == manager_core.STATUS_UNCLEAR and row["section"] == "updates"
+
+
+async def test_http_settings_refresh_names_the_setting(client, mgr, net):
+    """POST /api/devices/{id}/settings/refresh: "setting" is one of the settings with a dialog
+    or missing (null counts as missing); anything else is 400 and contacts no device."""
+    await mgr.scan()
+    url, net.asked[:] = f"/api/devices/{A}/settings/refresh", []
+    for setting in ("", "Cloud", "cloud ", "outputs", "auth_enabled", True, 1, ["cloud"], {"cloud": 1}):
+        r = await client.post(url, json={"setting": setting}, headers=hdr(client))
+        assert r.status == 400 and await r.text() == "Unknown setting", setting
+    assert (await client.post(url, json=["cloud"], headers=hdr(client))).status == 400
+    assert (await client.post(url, json={"setting": "cloud"})).status == 403
+    assert net.asked == []
+    for body in ({}, {"setting": None}, *({"setting": s} for s in manager_devices.DIALOG_SETTINGS)):
+        r = await client.post(url, json=body, headers=hdr(client))
+        assert r.status == 200 and (await r.json())["ntp"] == "time.local", body
 
 
 async def test_http_one_setting_on_multiple_devices(client, mgr, net, monkeypatch):

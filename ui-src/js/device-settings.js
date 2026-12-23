@@ -47,9 +47,10 @@ function multiEntry(text, open) {
 }
 
 const READING = t("Reading current values from the Shelly …");
-/** Read the live settings, then continue with next(live); errors are shown. */
-async function withLive(d, title, next) {
-  const live = await readFirst(title, READING, () => api(`${devUrl(d)}/settings/refresh`, {}));
+/** Read the live values of a setting (name, ntp, aop, eco, ble, cloud, debug_ws, ap), then continue
+ *  with next(live); errors are shown. live may lack values that belong to another setting only. */
+async function withLive(d, title, setting, next) {
+  const live = await readFirst(title, READING, () => api(`${devUrl(d)}/settings/refresh`, {setting}));
   if (live) next(live);
 }
 /** Send changes; quiet = close the dialog on success unless a restart is required.
@@ -80,7 +81,7 @@ function restartOffer(d, title) {
 /** Edit the Shelly name (with old -> new confirmation) or the NTP server. */
 export function editValue(d, key) {
   const {label, prop} = FIELDS[key], title = `${label} – ${d.name}`;
-  withLive(d, title, live => {
+  withLive(d, title, key, live => {
     const value = input("text", {value: live[prop] || "", maxLength: key === "name" ? 64 : 260});
     const old = live[prop] || "", error = formError();
     // NTP: the same server on multiple devices (the typed value is preset there)
@@ -99,7 +100,7 @@ export function editValue(d, key) {
 /** Power-on action of all outputs. */
 export function editAop(d) {
   const title = `${t("Power-on action")} – ${d.name}`;
-  withLive(d, title, live => {
+  withLive(d, title, "aop", live => {
     if (!live.outputs.length) { message(title, t("This device has no outputs with a power-on action.")); return; }
     const selects = live.outputs.map(o => {
       const sel = selectList(o.options.map(v => [v, aopLabel(v)]), o.aop); sel.setAttribute("aria-label", o.name);
@@ -151,7 +152,7 @@ const SWITCHES = {
  *  ("Turn on" / "Turn off"). */
 export function editSwitch(d, key) {
   const {label, icon: iconName, onTone, missing, extra} = SWITCHES[key], title = `${label} – ${d.name}`;
-  withLive(d, title, live => {
+  withLive(d, title, key, live => {
     if (typeof live[key] !== "boolean") { message(title, missing); return; }
     const target = !live[key];
     // The same change on multiple devices: the value the main button would set is preset there
@@ -178,7 +179,7 @@ const apPasswordFits = text => !apPasswordBad(text) && text.length >= AP_PASSWOR
 const apPill = (on, open) => !on ? t("Off") : open === true ? t("On · open") : open === false ? t("On · password") : t("On");
 export function editAccessPoint(d) {
   const label = t("Access point"), title = `${label} – ${d.name}`;
-  withLive(d, title, live => {
+  withLive(d, title, "ap", live => {
     const conf = live.ap_config;
     if (typeof live.ap !== "boolean" || !conf) { message(title, t("This device does not offer an access point switch.")); return; }
     const protectedNow = live.ap && conf.open === false, openNow = live.ap && conf.open === true, error = formError();

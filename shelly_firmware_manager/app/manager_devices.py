@@ -95,6 +95,11 @@ SETTING_LABELS = {
     "debug_ws": "Websocket debug log",
     "ap": "Access point",
 }
+# Settings with a dialog of their own that reads the device first (refresh_settings)
+DIALOG_SETTINGS = ("name", "aop", *BULK_SETTINGS)
+# Switch and the value read with a request of its own while it is on: the dialog of another
+# setting leaves the value out
+LEFT_OUT_VALUES = (("cloud", "cloud_connected"), ("ble", "ble_proxy"))
 # Why a setting for multiple devices leaves a device out (besides the BLOCK_* codes of edit_blocker
 # and the HEALTH_BLOCK_* codes of health_blocker, whose texts SETTING_TEXTS includes)
 SETTING_UNSUPPORTED = "unsupported"  # the device or its firmware does not have the setting
@@ -115,7 +120,8 @@ SETTING_NOT_APPLIED = "The Shelly accepted the request but did not apply it (rea
 SETTING_UNVERIFIED = "Sent, but the Shelly could not be read back – check it again"
 # Ending of the failure texts above that the log entry of the run leaves out of "detail"
 NOTHING_CHANGED = " – nothing changed"
-# Refusals of a whole set_settings request: an unknown setting, and turning the access point on
+# Refusals of a whole set_settings request: an unknown setting (refresh_settings refuses it
+# too), and turning the access point on
 UNKNOWN_SETTING = "Unknown setting"
 AP_ONLY_OFF = "The access point can only be turned off on multiple devices"
 # Most devices of one request for several devices (passwords, settings)
@@ -207,18 +213,34 @@ class DeviceSettings(Transfers):
             self.session, dev["origin"], self._auth_for(device_id), lambda gen, _sid, mac: refuse_other(dev, gen, mac)
         )
 
-    async def refresh_settings(self, device_id: str) -> dict[str, Any]:
+    async def refresh_settings(self, device_id: str, setting: object = None) -> dict[str, Any]:
         """Read the current settings directly from the Shelly (before editing); another
-        Shelly at its address is refused first (_known_device)."""
+        Shelly at its address is refused first (_known_device).
+
+        setting (DIALOG_SETTINGS, else ValueError before any request) names the setting
+        whose dialog opens: only what it shows is read (see shelly.read_settings). The
+        answer leaves out what was not read; the stored values of it stay, and so does the
+        time of the last read (settings_at), so they are not shown as read now. Everything
+        is read without setting, while the stored values are not confirmed (their last read
+        failed, settings_error, or there was none yet), and when cloud or Bluetooth is on
+        in another way than stored: the stored value left out belongs to the old state."""
+        if setting is not None and (not isinstance(setting, str) or setting not in DIALOG_SETTINGS):
+            raise ValueError(UNKNOWN_SETTING)
         dev = self._settings_device(device_id)
         await self._known_device(device_id, dev)
-        settings = await shelly.read_settings(
-            self.session, dev["gen"], dev["origin"], dev["type"], self._auth(device_id, dev)
-        )
+        if dev.get("settings_error") or not dev.get("settings_at"):
+            setting = None
+        device = (self.session, dev["gen"], dev["origin"], dev["type"], self._auth(device_id, dev))
+        settings = await shelly.read_settings(*device, setting=setting)
+        left_out = [(switch, value) for switch, value in LEFT_OUT_VALUES if value not in settings]
+        if setting is not None and any(settings.get(switch) != dev.get(switch) for switch, _value in left_out):
+            setting = None
+            settings = await shelly.read_settings(*device)
         dev.update(settings)
         self._pin_accepted(dev)
-        dev.pop("settings_error", None)
-        dev["settings_at"] = int(time.time())
+        if setting is None or not left_out:
+            dev.pop("settings_error", None)
+            dev["settings_at"] = int(time.time())
         self.save()
         return settings
 

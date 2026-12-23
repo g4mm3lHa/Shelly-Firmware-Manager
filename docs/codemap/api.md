@@ -20,7 +20,7 @@ system error while an upload or import is stored answers 409 `STORAGE_FAILED` wi
 | `POST /api/devices/{id}/health` | `device_health` (`{}` → `{health: {rssi?, uptime?, temperature?, overtemp?, battery?}}`, read now, only reported values; asleep / unreachable at the last check, busy, another Shelly or a device error → 409) |
 | `GET /api/devices/{id}/downgrades` | `downgrade_versions`, `downgrade_blocker` |
 | `GET /api/devices/{id}/changelog` | `changelog_for` |
-| `POST /api/devices/{id}/settings/refresh` | `refresh_settings` |
+| `POST /api/devices/{id}/settings/refresh` | `refresh_settings` (`setting` optional = the dialog that opens: name/ntp/aop/eco/cloud/ble/debug_ws/ap, another value → 400; only its values are read, `cloud_connected` / `ble_proxy` / `ble_active` not read are missing in the answer and stay as stored; without it, with `settings_error`, before the first read or with cloud / Bluetooth on in another way than stored: everything) |
 | `POST /api/devices/{id}/settings` | `change_settings` (answer: `verified`, `not_applied`; `ap_config` = access point form `{enable, ssid, security: keep|password|open, password, accept_open, range_extender}` – the password (8–63 characters) goes to the device only) |
 | `POST /api/devices/{id}/restart` | `restart_watched` (command; error → answer) + background `watch_restart` (`restarting` from the command until the device answers – a full check waits for it, a single check is refused –, else the device error) |
 | `POST /api/devices/{id}/password/state` | `read_protection` (live `/shelly` before the password dialog: `{protected, password_set}`, Gen1 also `username` (stored name, else `admin`); refused by `edit_blocker` and for another Shelly at the address) |

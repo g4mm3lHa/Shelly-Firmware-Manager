@@ -153,7 +153,8 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   stored password, else grey.
 - **Time of the values (Q4, approved 2026-11-29):** the tooltips of the action icons (not
   of greyed-out "not supported" ones) end with a line "Read: <date time>" (when the
-  settings were last read from the device: check, reload, dialog, read-back); a sleeping
+  settings were last read from the device: check, reload, dialog, read-back; a dialog that
+  leaves out the cloud connection or the Bluetooth proxy keeps the earlier time); a sleeping
   battery device shows "Last known value · read: <date time>". The icons themselves stay
   as they are.
 - Access point (MDI "access-point"), actions (link icon) and schedules red while
@@ -681,7 +682,8 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   the entry, unless the common hint of the menu (full check or work on the device) names one.
   Also a selectable action icon (see Action icons). A device that can no longer keep one (its
   firmware dropped it) while its password is stored here keeps the entry, greyed out with "Not
-  available – not supported by this device"; without a stored password it has no entry.
+  available – not supported by this device" (approved 2026-12-23); without a stored password it
+  has no entry.
 - **Dialog "Default configuration"** (title icon file-cog, yellow): status strip (Set yellow /
   Not set), explanation, section Device (Device, Default configuration, "Space on the device"
   = "up to <max_size>"), section "Set the current setup as default" or "Replace with the
