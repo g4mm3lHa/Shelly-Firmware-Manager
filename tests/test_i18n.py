@@ -174,6 +174,17 @@ def _server_patterns() -> list[re.Pattern[str]]:
     return out
 
 
+def test_server_texts_meet_their_own_pattern_first():
+    """serverText uses the first text that matches: every text with a placeholder (its values as "X") matches
+    its own pattern before the one of a more general text."""
+    texts = [text for text in server_texts() if "{" in text]
+    patterns = [pattern for pattern, text in zip(_server_patterns(), server_texts(), strict=True) if "{" in text]
+    for text in texts:
+        sample = re.sub(r"\{\w+\}", "X", text)
+        first = next(own for pattern, own in zip(patterns, texts, strict=True) if pattern.match(sample))
+        assert first == text, (text, first)
+
+
 def _texts_of(node: ast.expr) -> list[str]:
     """Possible values of a string expression: a literal, an f-string (each value as "X"),
     both sides of a conditional; [] for anything else (a variable, a call)."""

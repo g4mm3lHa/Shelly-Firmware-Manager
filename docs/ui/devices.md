@@ -154,7 +154,8 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
 - **Time of the values (Q4, approved 2026-11-29):** the tooltips of the action icons (not
   of greyed-out "not supported" ones) end with a line "Read: <date time>" (when the
   settings were last read from the device: check, reload, dialog, read-back; a dialog that
-  leaves out the cloud connection or the Bluetooth proxy keeps the earlier time); a sleeping
+  leaves out the cloud connection or the Bluetooth proxy keeps the earlier time, approved
+  2026-12-23); a sleeping
   battery device shows "Last known value · read: <date time>". The icons themselves stay
   as they are.
 - Access point (MDI "access-point"), actions (link icon) and schedules red while

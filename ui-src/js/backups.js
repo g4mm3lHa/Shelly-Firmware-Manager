@@ -231,11 +231,10 @@ export function renderBackups() {
   // while a backup run goes on, the button opens it
   const code = s.backup_blocker, blocked = !!code && code !== "backup_running";
   $("bk-now").disabled = blocked; setTip($("bk-now"), blocked ? blockerText(code, null, s) : "");
-  // "Set default config" only while the option is on; the same blockers, and none while a backup run of another kind goes on
-  // (a run of default configurations: the button opens it)
-  const config = $("bk-config"), job = s.backup_job, other = !!job && job.kind !== RUN_KIND && !job.finished;
-  config.hidden = !s.default_config_manage; config.disabled = blocked || other;
-  setTip(config, blocked ? blockerText(code, null, s) : other ? blockerText("backup_running", null, s) : "");
+  // "Set default config" only while the option is on; the same blockers, and it opens an existing run the same way
+  const config = $("bk-config");
+  config.hidden = !s.default_config_manage; config.disabled = blocked;
+  setTip(config, blocked ? blockerText(code, null, s) : "");
   const cards = jobNotes(s);
   if (v.warning) cards.push(el("div", v.warning, "warnbox"));
   if (!v.totals.count) {
@@ -1006,8 +1005,5 @@ $("bk-filter").replaceWith(bkFilter.node);
 $("bk-now").prepend(icon("backup"));
 $("bk-now").onclick = openBackupNow;
 $("bk-config").prepend(icon("fileCog"));
-// While a run of default configurations exists (running, or its result not looked at yet) the button opens it
-$("bk-config").onclick = () => {
-  const job = ui.state && ui.state.backup_job;
-  if (job && job.kind === RUN_KIND) openDefaultRun(toTab); else openSetDefaultConfig(toTab);
-};
+// While a run of any kind exists (running, or its result not looked at yet) the button opens it, like "Back up now"
+$("bk-config").onclick = () => { if (ui.state && ui.state.backup_job) openRun(); else openSetDefaultConfig(toTab); };

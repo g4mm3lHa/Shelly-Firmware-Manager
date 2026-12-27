@@ -155,7 +155,8 @@ async function skipFirstStart(title) {
   await guarded(title || t("First start"), title ? "importIcon" : undefined, async () => { await api("api/first-start/skip", {}); closeModal(); });
 }
 const PHASES = {queued: t("starting"), registry: t("reading the device list"), devices: t("checking devices"),
-  download: t("downloading firmware"), changelog: t("checking firmware information")};
+  download: t("downloading firmware"), changelog: t("checking firmware information"),
+  certificates: t("waiting until the HTTPS certificates are set up")};
 /** Global progress line (and bar) of a running check. */
 function renderProgress(p) {
   const box_ = $("progress");

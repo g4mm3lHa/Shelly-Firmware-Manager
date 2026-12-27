@@ -9,7 +9,9 @@
   lowercase reasons: asleep, not reachable – state faked – and an error of the device itself at
   the last check; a device with an error of the update server stays selectable),
   hints and the yellow Bluetooth proxy box, confirmation with "Back" (ticks kept), "Working on …"
-  with a spinner, result with "restart required" and "Restart now" (toast).
+  with a spinner, result with "restart required" and "Restart now" (toast); the dialog is held
+  while the run works (X, Escape) and free again after a failed request.
+- The progress line of a full check that waits for a running certificate run (state faked).
 - "Settings are being changed" as the reason of a greyed-out action icon (state faked).
 - The button "Turn off/on on multiple devices" in a single-device popup (preset choice).
 - "HTTPS certificate" in the same dialog: list, confirmation with the required tick, progress
@@ -19,7 +21,7 @@
 - The log entry of a run (expandable per device) on a desktop and a phone tile.
 - Phones: tile buttons follow the chosen action icons; the tab strip scrolls sideways.
 - "Set default config" beside "Back up now" (Backups & Config tab): list, password section,
-  progress and result with a blue Close (state faked). Devices that cannot keep a default
+  progress and result with a blue Close, a password that could not be stored (state faked). Devices that cannot keep a default
   configuration: the reason in "n not possible"; the ⋮ menu keeps the entry greyed out with
   it only while a password is stored.
 Screenshots <width>-<view>.png go to the shots directory."""
@@ -299,6 +301,56 @@ def _device_settings(c):
     refresh_state(page, f)
 
 
+def _held_while_working(c):
+    """The dialog stays while a run of "Device settings" works: X and Escape (also again and
+    again) do nothing, "Close" is greyed out; a failed request shows its error and frees it."""
+    case, f, page = c.case, c.f, c.page
+    f.click("#tab-settings")
+    f.locator("#set-device-settings").click()
+    f.locator("#dlg-body select").select_option("eco")
+    f.locator("#dlg-body label", has_text="Turn on").first.click()
+    f.wait_for_selector("#dlg-body .bulk-row")
+    f.locator("#dlg-btns button", has_text="Continue").click()
+    wait_until(lambda: "Apply to" in str(dialog(f)["buttons"]))
+    held = []
+    page.route("**/api/devices/settings", lambda r: held.append(r))   # given up below, after the dialog was tried to close
+    f.locator("#dlg-btns button").last.click()
+    wait_until(lambda: "Working on " in dialog(f)["body"] and held)
+    f.locator("#dlg-x").click()
+    for _ in range(3):
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(100)   # a close by the browser would open the dialog again
+    d = dialog(f)
+    check(f"{case}: held while the run works – X and Escape do nothing, Close greyed out", f.evaluate("() => document.getElementById('dlg').open")
+          and "Working on " in d["body"] and d["buttons"] == [["Close", True]], f"{d['body'][:100]} {d['buttons']}")
+    if held:
+        try:
+            held[0].abort()
+        except PlaywrightError:
+            pass   # the page gave the request up meanwhile
+    error = wait_until(lambda: f.locator("#dlg-body .msg-error").count() == 1)
+    check(f"{case}: failed request – error with Close", error and dialog(f)["buttons"] == [["Close", False]], str(dialog(f)["buttons"]))
+    page.keyboard.press("Escape")
+    check(f"{case}: failed request – the dialog closes again", wait_until(lambda: not f.evaluate("() => document.getElementById('dlg').open")))
+    page.unroute("**/api/devices/settings")
+
+
+def _check_waits(c):
+    """A full check that waits for a running certificate run (state faked): its progress line says so."""
+    case, f, page = c.case, c.f, c.page
+    _fake_state(page, {"progress": {"kind": "manual", "total": 0, "done": 0, "errors": 0, "phase": "certificates"}})
+    f.click("#tab-devices")
+    refresh_state(page, f)
+    line = f.locator("#progress-text")
+    wait_until(line.is_visible)
+    check(f"{case}: full check waits – progress line", line.inner_text() == "Checking devices · waiting until the HTTPS certificates are set up",
+          line.inner_text())
+    check(f"{case}: no overflow (waiting check)", f.evaluate(OVERFLOW_JS) <= 0)
+    _shot(c, "check-waits")
+    page.unroute("**/api/state")
+    refresh_state(page, f)
+
+
 def _setting_blocker(c):
     """While settings of a device are being changed (edit_blocker "setting", state faked) its
     action icons are greyed out with the reason "Settings are being changed"."""
@@ -529,7 +581,7 @@ def _tab_strip(c):
 
 
 def _dc_devices():
-    """Default configuration states per device ID for "Back up now": without one (ticked),
+    """Default configuration states per device ID for "Set default config": without one (ticked),
     with one and its stored password, with one without it, firmware too old, unknown, busy;
     not supported although the firmware is new enough (2.2.2; LOST with a stored password, NEVER
     without one) and by a battery device (BATTERY, firmware below 2.2.0: only the flag tells it
@@ -673,6 +725,23 @@ def _default_config(c):
     check(f"{case}: default configuration – result title and blue Close", d["title"] == "Set default config"
           and "primary" in (close.get_attribute("class") or ""), f"{d['title']} {close.get_attribute('class')}")
     _shot(c, "dc-result")
+    # The password of one device could not be stored: its yellow line, no hint that it is stored
+    stored = "The new password is stored encrypted in this app and used automatically."
+    fake["backup_job"] = dict(job, total=2, done=2, finished=True, steps={}, devices=job["devices"][:2], results=[
+        dict(job["results"][0], severity="warning", detail="Could not be stored: No space left on device – details in the app log"),
+        {"id": LIVING, "device": "Living room ceiling with a really long device name", "result": "set", "severity": "success", "detail": "",
+         "too_big": None, "created": 1766100100}])
+    f.locator("#dlg-btns button", has_text="Close").click()
+    wait_until(lambda: not f.evaluate("() => document.getElementById('dlg').open"))
+    refresh_state(page, f)
+    config.click()
+    wait_until(lambda: "2 of 2 devices now have" in dialog(f)["body"], 8)
+    warned = f.locator("#dlg-body li.warn").all_inner_texts()
+    body = dialog(f)["body"]
+    check(f"{case}: default configuration – password not stored: yellow line with the reason, no hint that it is stored",
+          len(warned) == 1 and "Kitchen light" in warned[0] and "The password could not be stored in this app – keep it in a safe place." in warned[0]
+          and "No space left on device" in warned[0] and stored not in body and "this app does not store it" not in body, f"{warned} {body[:500]}")
+    _shot(c, "dc-not-stored")
     fake["backup_job"] = None
     f.locator("#dlg-btns button", has_text="Close").click()
     page.unroute("**/api/backups/run")
@@ -688,6 +757,8 @@ def device_settings(browser, out):
         c = SimpleNamespace(case=case, f=f, page=page, out=out, width=width, embedded=embedded)
         _settings_cards(c)
         _device_settings(c)
+        _held_while_working(c)
+        _check_waits(c)
         _popup_entry(c)
         if width > 700:
             _setting_blocker(c)

@@ -1848,6 +1848,7 @@ export default {
   "Waiting for the device …": "À espera do dispositivo …",
   "Waiting for the Shelly to download the firmware": "A aguardar que o Shelly transfira o firmware",
   "waiting for the Shelly to report {version}": "a aguardar que o Shelly indique {version}",
+  "waiting until the HTTPS certificates are set up": "a aguardar que os certificados HTTPS sejam configurados",
   "Warning": "Aviso",
   "Warnings": "Avisos",
   "weak": "fraco",

@@ -1290,6 +1290,7 @@ class Installs(Checks):
             "id": first["id"], "device": first["name"], "kind": CERT_SETUP, **CERT_DEVICE_FIELDS, "finished": False,
             "run": {"total": len(devices), "index": 1, "pending": devices[1:], "results": []}, "user": user,
         }  # fmt: skip
+        self.cert_run_ended = asyncio.Event()  # a full check waits for the end of the run
         log.info("Certificate set-up on %d device(s) requested by %s", len(devices), user)
         return chosen
 
@@ -1298,7 +1299,8 @@ class Installs(Checks):
         other (_certificate_run_turn: each with its own key and certificate, its restart and
         its log entries like a single set-up). An error of one device is its result, the run
         goes on with the next; finished is set once all are done (also when the run is
-        cancelled: the devices not reached keep no result)."""
+        cancelled: the devices not reached keep no result). A full check started meanwhile
+        waits for that end (cert_run_ended)."""
         job = self.cert_job
         if job is None or job["finished"] or job.get("run") is None:
             return
@@ -1313,6 +1315,9 @@ class Installs(Checks):
                 run["index"] += 1
         finally:
             job["finished"] = True
+            if self.cert_run_ended is not None:
+                self.cert_run_ended.set()
+                self.cert_run_ended = None
 
     async def _certificate_run_turn(self, job: dict[str, Any], run: dict[str, Any]) -> None:
         """The turn of the running device of a run (job["id"]): skipped with the reason when it
@@ -1361,13 +1366,18 @@ class Installs(Checks):
 
     def _run_blocker(self, device_id: str) -> str | None:
         """cert_blocker of a device of the running run without the run itself (its job would
-        name CERT_JOB_RUNNING for every device): asked with no job for that moment, without
-        an await, so nothing else sees the gap."""
+        name CERT_JOB_RUNNING for every device) and without a full check that is only reserved
+        and waits for the end of the run (Checks.scan; a check that runs holds the lock): asked
+        with no job and no such reservation for that moment, without an await, so nothing else
+        sees the gap."""
         job, self.cert_job = self.cert_job, None
+        progress = self.progress
+        if not self.lock.locked():
+            self.progress = None
         try:
             return self.cert_blocker(device_id)
         finally:
-            self.cert_job = job
+            self.cert_job, self.progress = job, progress
 
     def cert_job_view(self) -> dict[str, Any] | None:
         """The running or last certificate job or run for its dialog (public_state "cert_job";

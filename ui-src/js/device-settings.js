@@ -640,7 +640,8 @@ function multiDialog(key, value, picked) {
   }}], "tune");
   layout(); fill(false);
 }
-/** Second step: the question, the names, setting and new value; red "Apply to n devices" sends it. */
+/** Second step: the question, the names, setting and new value; red "Apply to n devices" sends it. The dialog is held
+ *  (X, Escape, a close by the browser) until the result or the error of the request replaces it. */
 function multiConfirm(key, value, picked) {
   const n = picked.length, vars = {setting: MULTI_LABELS[key]};
   const question = key === "ntp" ? tn(n, "Set {setting} on {n} device?", "Set {setting} on {n} devices?", vars)
@@ -653,7 +654,8 @@ function multiConfirm(key, value, picked) {
     action: async () => {
       const working = box("div", "progress", el("span", null, "spinner"), el("span", t("Working on {count} …", {count: tn(n, "1 device", "{n} devices")})));
       working.setAttribute("role", "status");
-      modal(MULTI_TITLE, [working], [], "tune");
+      modal(MULTI_TITLE, [working], [{text: t("Close"), cancel: true, hold: true, action: () => {}}], "tune");
+      gateButton(() => false);
       const r = await api("api/devices/settings", {setting: key, value, devices: picked.map(d => d.id), confirm: true});
       multiResult(key, value, r.results || []);
     }});

@@ -444,8 +444,8 @@ def _import_zip(c):
 def _back_up_now_blocked(c):
     """"Back up now" and "Set default config" of the tab (state faked): "Set default config"
     only while default configurations are managed; both greyed out with the reason during a
-    schedule run; while a backup run goes on "Back up now" stays enabled (it opens that run)
-    and "Set default config" is greyed out."""
+    schedule run; while a backup run goes on, or its result was not looked at yet, both stay
+    enabled and "Set default config" opens that run or its result."""
     case, f, page = c.case, c.f, c.page
     fake = {"default_config_manage": False}
     _fake_state(page, fake)
@@ -467,10 +467,28 @@ def _back_up_now_blocked(c):
           and config.get_attribute("data-tip") == tip, str(config.get_attribute("data-tip")))
     fake.update(backup_blocker="backup_running", schedule_running=None,
                 backup_job={"kind": "backup", "total": 3, "done": 1, "finished": False, "devices": [], "steps": {}, "results": []})
+    page.route("**/api/backups/run/clear", lambda r: _fulfill(r, json={"ok": True}))
     refresh_state(page, f)
     check(f"{case}: Back up now stays enabled during a backup run", button.is_enabled() and not button.get_attribute("data-tip"))
-    check(f"{case}: Set default config greyed out during a backup run", config.is_disabled()
-          and config.get_attribute("data-tip") == "A backup run is in progress", str(config.get_attribute("data-tip")))
+    enabled = config.is_enabled() and not config.get_attribute("data-tip")
+    config.click()
+    opened = wait_until(lambda: "Backing up … 1 of 3 devices" in dialog(f)["body"], 8)
+    check(f"{case}: Set default config opens a running backup run", enabled and opened and dialog(f)["title"] == "Back up now",
+          f"{enabled} {dialog(f)['title']} {dialog(f)['body'][:120]}")
+    f.locator("#dlg-btns button", has_text="Close").click()
+    wait_until(lambda: not f.evaluate(DIALOG_OPEN_JS))
+    fake.update(backup_blocker=None, backup_job={"kind": "app", "total": 1, "done": 1, "finished": True, "devices": [], "steps": {},
+                                                 "results": [{"device": "Hall", "result": "failed", "detail": "Device not reachable: timeout"}]})
+    refresh_state(page, f)
+    enabled = config.is_enabled()
+    config.click()
+    opened = wait_until(lambda: "0 of 1 device backed up." in dialog(f)["body"], 8)
+    check(f"{case}: Set default config opens the result of a backup run not looked at yet", enabled and opened
+          and "Not stored – Device not reachable: timeout." in dialog(f)["body"], f"{enabled} {dialog(f)['title']} {dialog(f)['body'][:160]}")
+    fake["backup_job"] = None
+    f.locator("#dlg-btns button", has_text="Close").click()
+    wait_until(lambda: not f.evaluate(DIALOG_OPEN_JS))
+    page.unroute("**/api/backups/run/clear")
     page.unroute("**/api/state")
     refresh_state(page, f)
 

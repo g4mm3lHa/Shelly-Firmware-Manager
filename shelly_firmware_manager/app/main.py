@@ -29,7 +29,7 @@ from shelly import plain
 from tls import CertificatePins
 from web_ui import build_ui_app
 
-VERSION = "3.16.0-rc4"  # must match config.yaml
+VERSION = "3.16.0"  # must match config.yaml
 
 OPTIONS_FILE = Path("/data/options.json")
 UI_PORT = 8099  # Ingress (internal)
@@ -60,7 +60,7 @@ OPTION_POLL_S = 5.0
 # WebSocket ping interval of the event connection: a connection lost without a close
 # (e.g. Home Assistant restarted behind the proxy) is noticed within about this time
 HA_WS_HEARTBEAT_S = 30.0
-# Longest wait for each answer of the sign-in and the subscriptions
+# Longest wait for each answer of the sign-in, and for the confirmation of all subscriptions
 HA_WS_ANSWER_S = 30.0
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -334,15 +334,19 @@ async def remove_states(mgr: Manager) -> None:
     """Remove the three entities from Home Assistant (DELETE, once each; an entity Home
     Assistant does not know any more counts as removed). Errors are only logged: a state
     left behind is gone after the next start of Home Assistant."""
+    removed = True
     for entity_id in ha_sensors.ENTITIES:
         try:
             status = await _states_request(mgr, "DELETE", entity_id, None)
         except (TimeoutError, aiohttp.ClientError) as err:
             log.warning("Sensor %s not removed from Home Assistant: %s", entity_id, err or type(err).__name__)
+            removed = False
             continue
         if status >= 400 and status != 404:
+            removed = False
             log.warning("Sensor %s not removed from Home Assistant: HTTP %s", entity_id, status)
-    log.info("Sensors removed from Home Assistant")
+    if removed:
+        log.info("Sensors removed from Home Assistant")
 
 
 async def run_ha_sensors(mgr: Manager) -> None:
@@ -446,7 +450,7 @@ async def listen_ha_events(mgr: Manager, connected: Callable[[], None]) -> None:
     data is never read. CHECK_EVENT starts a check (Checks.check_from_ha), STARTED_EVENT and
     every new connection write the states anew (Home Assistant may have restarted). connected
     is called once both subscriptions are confirmed. A lost connection, a refused
-    subscription or an unreadable message raises."""
+    subscription, one not confirmed within HA_WS_ANSWER_S or an unreadable message raises."""
     ws_url = manager_core.SUPERVISOR.replace("http", "ws", 1) + "/core/websocket"
     async with mgr.session.ws_connect(
         ws_url, heartbeat=HA_WS_HEARTBEAT_S, timeout=aiohttp.ClientWSTimeout(ws_close=10)
@@ -458,10 +462,16 @@ async def listen_ha_events(mgr: Manager, connected: Callable[[], None]) -> None:
         for sub_id, event_type in subscriptions.items():
             await ws.send_json({"id": sub_id, "type": "subscribe_events", "event_type": event_type})
         confirmed: set[int] = set()
+        confirm_by = time.monotonic() + HA_WS_ANSWER_S
         receiving: asyncio.Future[list[dict[str, Any]]] = asyncio.ensure_future(_ha_answer(ws))
         try:
             while sensors_on(mgr):
-                done, _ = await asyncio.wait({receiving}, timeout=OPTION_POLL_S)
+                pending = len(confirmed) < len(subscriptions)
+                left = confirm_by - time.monotonic()
+                if pending and left <= 0:
+                    raise ConnectionError("subscriptions not confirmed by Home Assistant in time")
+                wait_s = min(OPTION_POLL_S, left) if pending else OPTION_POLL_S
+                done, _ = await asyncio.wait({receiving}, timeout=wait_s)
                 if not done:
                     continue
                 items = receiving.result()

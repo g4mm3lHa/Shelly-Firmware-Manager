@@ -113,8 +113,9 @@ SETTING_TEXTS = {
     SETTING_UNKNOWN: "value unknown – reload device info",
     **HEALTH_BLOCK_TEXTS,
 }
-# Results of a device of set_settings that failed: the error before or while writing, a value the
-# device did not apply (with the value it reads back), a change that could not be read back
+# Results of a device of set_settings that failed: the error before or while writing (refused, never
+# reached, or no answer and the read-back shows another value), a value the device did not apply
+# (with the value it reads back), a change that could not be read back
 SETTING_FAILED = "{error} – nothing changed"
 SETTING_NOT_APPLIED = "The Shelly accepted the request but did not apply it (read back: {value}) – nothing changed"
 SETTING_UNVERIFIED = "Sent, but the Shelly could not be read back – check it again"
@@ -370,7 +371,8 @@ class DeviceSettings(Transfers):
         self.save()
 
     async def change_settings(
-        self, device_id: str, changes: dict[str, Any], user: str = "unknown", log_entry: bool = True
+        self, device_id: str, changes: dict[str, Any], user: str = "unknown", log_entry: bool = True,
+        confirm_lost: bool = False,
     ) -> tuple[dict[str, Any], bool, bool, list[str]]:
         """Validate, send to the Shelly, read back.
 
@@ -387,18 +389,23 @@ class DeviceSettings(Transfers):
         (setting_actions, see device_busy: no installation, restart or other change meanwhile);
         released also on an error. Nothing within asks _settings_device or edit_blocker again.
         log_entry False: no entry of its own (the run of a schedule writes one entry for
-        all its devices)."""
+        all its devices). confirm_lost (the run of set_settings): when the settings were sent
+        and only the answer is missing (shelly.answer_missing), they are read back instead of
+        raising the error at once. The device holds them: the normal result (restart_required
+        False, it did not tell). It cannot be read: verified False. It holds another value: the
+        error of the write is raised, now confirmed. The settings are never sent again."""
         dev = self._settings_device(device_id)
         self.setting_actions[device_id] = self.setting_actions.get(device_id, 0) + 1
         try:
-            return await self._write_settings(device_id, dev, changes, user, log_entry)
+            return await self._write_settings(device_id, dev, changes, user, log_entry, confirm_lost)
         finally:
             left = self.setting_actions.pop(device_id, 1) - 1
             if left:
                 self.setting_actions[device_id] = left
 
     async def _write_settings(
-        self, device_id: str, dev: Device, changes: dict[str, Any], user: str, log_entry: bool
+        self, device_id: str, dev: Device, changes: dict[str, Any], user: str, log_entry: bool,
+        confirm_lost: bool,
     ) -> tuple[dict[str, Any], bool, bool, list[str]]:
         """The work of change_settings on the device it checked and marked as busy: validate,
         send, read back, log; the same result and errors."""
@@ -427,21 +434,30 @@ class DeviceSettings(Transfers):
             if key in clean and (dev.get(key) == UNSUPPORTED or (key == "ble" and dev.get(key) == AUTO)):
                 raise ValueError(f"This device/firmware has no {label}")
         diff = self._settings_diff(dev, clean)
+        sending = False  # the settings are on their way: an error may belong to the answer only
+        lost: Exception | None = None  # the answer to the settings is missing, the read-back decides
+        restart = False
         try:
             await self._known_device(device_id, dev)
+            sending = True
             restart = await shelly.write_settings(
                 self.session, dev["gen"], dev["origin"], clean, self._auth(device_id, dev)
             )
         except (TimeoutError, ShellyError, aiohttp.ClientError, ValueError) as err:
-            readable = self._ap_refusal(err, dev, clean)
-            # A readable refusal keeps the device's answer (up to 160 characters): 400 hold it in full
-            error = (error_text(readable, 400) if readable else error_text(err, 300)) or type(err).__name__
-            if log_entry:
-                self.events.add("setting", ok=False, device=dev.get("name"), changes=diff, user=user, error=error)
-            if readable:
-                raise ShellyError(readable) from err
-            raise
-        if "eco" in clean:  # the device may restart and miss the read-back
+            if confirm_lost and sending and shelly.answer_missing(err, dev["gen"]):
+                lost = err
+                log.warning("%s: no answer to the settings (%s) – reading them back", dev.get("name"),
+                            error_text(err, 300) or type(err).__name__)
+            else:
+                readable = self._ap_refusal(err, dev, clean)
+                # A readable refusal keeps the device's answer (up to 160 characters): 400 hold it in full
+                error = (error_text(readable, 400) if readable else error_text(err, 300)) or type(err).__name__
+                if log_entry:
+                    self.events.add("setting", ok=False, device=dev.get("name"), changes=diff, user=user, error=error)
+                if readable:
+                    raise ShellyError(readable) from err
+                raise
+        if "eco" in clean and lost is None:  # the device may restart and miss the read-back
             dev["eco"] = clean["eco"]
         verified = await self._read_settings(device_id, dev)  # show what the device really stored
         not_applied = self._not_applied(dev, clean) if verified else []
@@ -450,7 +466,10 @@ class DeviceSettings(Transfers):
             log.warning("%s: %s (changed by %s)", dev.get("name"), error, user)
             if log_entry:
                 self.events.add("setting", ok=False, device=dev.get("name"), changes=diff, user=user, error=error)
-        else:
+            if lost is not None:
+                self.save()
+                raise lost
+        elif verified or lost is None:
             log.info("%s: settings changed by %s (%s)", dev.get("name"), user, ", ".join(sorted(clean)))
             if log_entry:
                 self.events.add("setting", device=dev.get("name"), changes=diff, user=user)
@@ -942,7 +961,10 @@ class DeviceSettings(Transfers):
     ) -> tuple[str, str, str | None, bool]:
         """Change the setting on one device of set_settings without a log entry of its own.
         Returns (result ok|error|skipped, message for the UI, detail for the log entry of the
-        run – the message without its ending NOTHING_CHANGED, None if ok –, restart required)."""
+        run – the message without its ending NOTHING_CHANGED, None if ok –, restart required).
+        A write whose answer is missing is read back first (change_settings, confirm_lost):
+        "nothing changed" is only said when the device refused the setting, was never reached
+        or shows another value."""
         code = self.setting_step(device_id, setting)
         if code:
             reason = SETTING_TEXTS.get(code) or BLOCKER_TEXTS.get(code, code)
@@ -950,7 +972,7 @@ class DeviceSettings(Transfers):
         name = self.devices[device_id].get("name")
         try:
             _settings, restart, verified, not_applied = await self.change_settings(
-                device_id, {setting: target}, user=user or "unknown", log_entry=False
+                device_id, {setting: target}, user=user or "unknown", log_entry=False, confirm_lost=True
             )
         except (TimeoutError, ShellyError, aiohttp.ClientError, ValueError, KeyError) as err:
             error = error_text(err, 300) or type(err).__name__

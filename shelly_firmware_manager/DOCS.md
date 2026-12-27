@@ -1069,9 +1069,10 @@ and value preset, still changeable).
 
 Each device is set and read back on its own, up to **Max. parallel installations** at the same
 time; one device that fails or does not apply the value does not stop the others. No device is
-restarted automatically: the result names the devices that need a restart to apply the change
+restarted automatically. While its settings are written, a device takes no installation, restart or
+other change; a due scheduled installation waits. The result names the devices that need a restart to apply the change
 and offers **Restart now** for exactly these. If Home Assistant uses a Shelly as Bluetooth proxy,
-it turns Bluetooth on again; the dialog warns about it. The run writes one log entry (kind
+it turns Bluetooth on again; the dialog warns about it. A run of one setting writes one log entry (kind
 **Setting**) that opens to the result of each device; its colour follows the worst result.
 
 **HTTPS certificate** sets up a certificate on each chosen Shelly (Gen2 or later, firmware 2.0 or
@@ -1080,6 +1081,9 @@ with "replaces its present certificate", one reached over HTTPS is folded as not
 once unencrypted (tick **I understand that each key is sent unencrypted once**), and the devices
 restart one after the other, about a minute each. A device that fails stays on HTTP and the run
 goes on. You can close the progress dialog; the result shows the SHA-256 of each certificate.
+The log gets one entry for each device, none for the run.
+A full check started meanwhile (**Check now**, the schedule or Home Assistant) waits until all
+devices of the run are done, then it runs.
 Replacing and removing stay in the dialog of the device (see
 [Shellys reached over HTTPS](#shellys-reached-over-https)).
 
@@ -1367,6 +1371,7 @@ Gen2+ firmware is downloaded over HTTPS only.
 | The device restarted but reported no new default configuration | The Shelly restarted, but its status did not confirm a new default configuration. Run **Check now**: the device details show whether one is set and when; then try again if needed |
 | The status of the default configuration is not known yet – check first | The app has not read the status yet, or the last restart did not end in time (the device is then checked again after 10 seconds). Wait for that check or run **Check now**, then open the dialog again |
 | The device did not come back within 2 minutes (default configuration) | The device restarted to store its default configuration and did not answer again in time. Check that it is powered and in the Wi-Fi, then run **Check now**: the device details show whether it was stored |
+| The password could not be stored in this app – keep it in a safe place. (default configuration) | The default configuration is set, but the app could not save its password. Keep the password yourself and enter it when you replace or remove the default configuration |
 | Default configurations are not managed – switch on “Manage default configurations” | Switch on **Manage default configurations** in the Settings tab (card **Backups**) |
 | This device is of another model – a device backup is restored only to a device of its model | The chosen device is not of the backup's model. Choose a device of the same model under **Restore to** |
 | This device cannot restore a device backup | The chosen device has not shown for sure that it supports device backups (firmware 2.2.0 or later, checked with its current firmware). Update it if needed, run **Check now**, then try again |
@@ -1388,9 +1393,10 @@ Gen2+ firmware is downloaded over HTTPS only.
 | Error … Stored version X is ready and can be installed manually | The Shelly server could not be asked. Check again later, or install the stored version at your own risk |
 | Download does not match the SHA-256 named by the manufacturer's URL | The download was damaged or altered and was not stored – check again |
 | not supported by this device / Bluetooth runs automatically – no switch / not on Gen 1 / value unknown – reload device info (Device settings) | The device is skipped in a run of **Device settings** for that reason. Reload the device info with **Check now** if the value is unknown; otherwise use the dialog of the device |
+| Settings are being changed – please try again in a moment | The app is writing settings to this Shelly. Wait a moment, then repeat the action |
 | battery device asleep – wake it up and check it first / not reachable at the last check – check it first / error at the last check – check it first (Device settings, HTTPS certificate) | The last check did not reach the device or ended with an error of the device itself (an error of the Shelly update server, e.g. no internet, does not count), so a run of **Device settings** or of HTTPS certificates skips it. Wake a battery device up (e.g. press its button), make sure the device is powered and in the Wi-Fi, run **Check now**, then start the run again |
-| … – nothing changed / The Shelly accepted the request but did not apply it (read back: …) – nothing changed (Device settings) | The device refused the setting or kept its old value; nothing was changed there. Check the device, then repeat the run for it |
-| Sent, but the Shelly could not be read back – check it again | The device got the setting but did not answer the read-back. Reload the device info and check the value |
+| … – nothing changed / The Shelly accepted the request but did not apply it (read back: …) – nothing changed (Device settings) | The device refused the setting, could not be reached or kept its old value (read back if only its answer was missing); nothing was changed there. Check the device, then repeat the run for it |
+| Sent, but the Shelly could not be read back – check it again | The setting was sent, but the device did not answer the read-back, so the app does not know whether it was changed. Reload the device info and check the value |
 | The access point can only be turned off on multiple devices | Turning the access point on needs its name and password: use the access point form in the dialog of the device |
 | The Shelly is reached over HTTPS already | The device is skipped in a certificate run because it already uses HTTPS |
 | Set – its password is not stored in this app; replace it in the dialog of the device | **Set default config** skips the device: its password is unknown to the app. Replace the default configuration in the dialog of the device |
@@ -1800,6 +1806,8 @@ devices. The buttons below the section **HTTPS certificate** are:
   any other Shelly switches HTTPS off and the app reaches it over HTTP again at once; the
   result says so, and no **Back to HTTP** step follows. The password hint in the dialog
   appears only for a Shelly with a password.
+- If set up or replace fails after the certificate was sent, the dialog shows its SHA-256, so you can
+  recognise it later.
 
 Please note:
 

@@ -18,7 +18,7 @@ import {keyList} from "./backups.js";
 // All app options, grouped into cards in this order (Title Case card heads). Saving
 // stores them in the app (settings.json) and restarts it, unless only options of NO_RESTART
 // changed. [key, label, type, description, group]
-// in English (same texts as translations/en.yaml), translated when shown. The base colour
+// in English, translated when shown. The base colour
 // (group "Display") stands in the card Display with the language (languageCard).
 const OPTION_GROUPS = ["Checks", "Download Server", "Firmware & Storage", "Backups", "Home Assistant", "Logs", "Advanced"];
 const STORAGE = "Firmware & Storage";

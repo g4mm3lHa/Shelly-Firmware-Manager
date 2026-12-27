@@ -13,7 +13,8 @@ limit (HTTP 413: smaller blocks), and the command of a device backup restore tha
 reaches the device or gets no answer. No request and no WebSocket handshake names an origin
 (firmware 2.2.2: refused as cross-origin), and a device without the methods of device
 backups and default configurations is named as such. The dialog of one setting
-(Manager.refresh_settings) sends only the requests whose values it shows."""
+(Manager.refresh_settings) sends only the requests whose values it shows. A Device settings
+run whose write loses its answer reads the setting back (Manager.set_settings)."""
 
 import asyncio
 import base64
@@ -24,6 +25,7 @@ import re
 
 import aiohttp
 import device_tls
+import manager_devices
 import pytest
 import shelly
 import shelly_backup
@@ -1461,3 +1463,135 @@ async def test_lost_method_is_named_without_a_restart(session, method, text, kno
     assert isinstance(err.value, shelly_backup.MethodGoneError) is not known  # only it notes "not supported"
     asked = [(b["method"], h is not None) for _m, _p, h, b in dev.requests if b["method"] != "Sys.GetStatus"]
     assert asked == [(method, False), (method, True)]
+
+
+# ---------------------------------------------------------------- Device settings run: the answer to the write is lost
+
+
+class LostAnswer(FakeDevice):
+    """A Shelly holding eco mode (off) whose answer to the settings write gets lost.
+
+    applies: it takes the value first. loss: "drop" closes the connection, "silent" does not
+    answer within the time limit, "garbled" answers no JSON. dead: it answers nothing after the write."""
+
+    def __init__(self, gen, loss, applies, dead, password, mac):
+        super().__init__(gen=gen, password=password)
+        self.loss, self.applies, self.dead = loss, applies, dead
+        self.eco, self.writes = False, 0
+        info = {**GEN2_INFO, "mac": mac, "auth_en": password is not None}
+        if gen == 1:
+            info = {"type": "SHSW-1", "mac": mac.upper(), "auth": password is not None, "fw": "20230913-112003/v1.14.0-gcb84623"}
+        self.routes = {"/shelly": info, "/rpc": self.rpc, "/settings": self.settings}
+
+    async def write(self, request, value):
+        self.writes += 1
+        if self.applies:
+            self.eco = value
+        if self.loss == "garbled":
+            return web.Response(text="<html>")
+        if self.loss == "silent":
+            await asyncio.sleep(1)
+        request.transport.close()
+        return web.Response()
+
+    async def rpc(self, request, body):
+        if body["method"] == "Sys.SetConfig":
+            return await self.write(request, body["params"]["config"]["device"]["eco_mode"])
+        if self.dead and self.writes:
+            request.transport.close()
+        result = {"sys": {"device": {"eco_mode": self.eco}}} if body["method"] == "Shelly.GetConfig" else {}
+        return web.json_response({"id": body["id"], "result": result})
+
+    async def settings(self, request, _body):
+        if "eco_mode_enabled" in request.query:
+            return await self.write(request, request.query["eco_mode_enabled"] == "true")
+        if self.dead and self.writes:
+            request.transport.close()
+        return web.json_response({"eco_mode_enabled": self.eco, "sntp": {"server": "time.local"}})
+
+
+@pytest.fixture
+async def settings_run(mgr, session, monkeypatch):
+    """settings_run(device, gen) turns eco mode on for device A at that server by a Device
+    settings run over the real transport: (result of the device, its entry, finding)."""
+    await mgr.scan()
+    monkeypatch.setattr(shelly, "device_info", REAL_DEVICE_INFO)
+    monkeypatch.setattr(shelly, "read_settings", REAL_READ_SETTINGS)
+    monkeypatch.setattr(shelly, "DEVICE_TIMEOUT", aiohttp.ClientTimeout(total=0.3, sock_connect=0.2))
+    mgr.session = session
+
+    async def run_on(device, gen):
+        dev = mgr.devices[A]
+        dev.update(gen=gen, shelly_id=REALM, eco=False, origin=device.origin, settings_at=READ_AT)
+        if device.password:
+            mgr.credentials.store(A, mgr.credentials.candidate(gen, REALM, device.password))
+        results = await mgr.set_settings("eco", True, [A], confirm=True, user="u")
+        return results[0], dev, mgr.events.entries[-1]["findings"][0]
+
+    return run_on
+
+
+@pytest.mark.parametrize("password", [None, PASSWORD], ids=["open", "password"])
+@pytest.mark.parametrize("loss", ["drop", "silent", "garbled"])
+@pytest.mark.parametrize("gen", [1, 2])
+async def test_lost_answer_to_a_settings_write_is_read_back(mgr, settings_run, gen, loss, password):
+    """The device took the value and only its answer is missing: read back, reported as changed
+    (no restart named). It did not take it: failed, "nothing changed" is confirmed. The value
+    is not sent again by the app."""
+    async with LostAnswer(gen, loss, True, False, password, mgr.devices[A]["mac"]) as device:
+        result, dev, finding = await settings_run(device, gen)
+        assert (result["result"], result["message"], result["restart_required"]) == ("ok", "", False)
+        assert dev["eco"] is True and "settings_error" not in dev and finding["detail"] is None
+        assert gen == 1 or device.writes == 1
+        device.applies, device.eco = False, False
+        result, dev, finding = await settings_run(device, gen)
+        assert result["result"] == "error" and result["message"].endswith(" – nothing changed")
+        assert dev["eco"] is False and finding["result"] == "error" and not mgr.setting_actions
+
+
+@pytest.mark.parametrize("loss", ["drop", "silent"])
+@pytest.mark.parametrize("gen", [1, 2])
+async def test_lost_answer_and_no_read_back_is_unverified(mgr, settings_run, gen, loss):
+    """Neither the answer to the write nor the read-back arrives: never "nothing changed"; the
+    values of the device are marked as not confirmed, the old one stays."""
+    async with LostAnswer(gen, loss, True, True, None, mgr.devices[A]["mac"]) as device:
+        result, dev, finding = await settings_run(device, gen)
+    assert result["result"] == "error" and result["message"] == manager_devices.SETTING_UNVERIFIED
+    assert finding["detail"] == manager_devices.SETTING_UNVERIFIED
+    assert dev["eco"] is False and dev["settings_error"]
+
+
+@pytest.mark.parametrize("gen", [1, 2])
+async def test_settings_run_on_a_device_never_reached_changed_nothing(mgr, settings_run, gen):
+    """No connection to the device at all: failed with "nothing changed", no read-back."""
+    async with LostAnswer(gen, "drop", True, False, None, mgr.devices[A]["mac"]) as device:
+        pass
+    result, dev, _finding = await settings_run(device, gen)
+    assert result["result"] == "error" and result["message"].endswith(" – nothing changed")
+    assert device.writes == 0 and "settings_error" not in dev
+
+
+async def test_lost_answer_in_the_dialog_of_one_device_stays_an_error(mgr, settings_run):
+    """The dialog of one device raises the error of the write as before (no read-back)."""
+    async with LostAnswer(2, "drop", True, False, None, mgr.devices[A]["mac"]) as device:
+        mgr.devices[A].update(gen=2, origin=device.origin, eco=False)
+        with pytest.raises(aiohttp.ClientError):
+            await mgr.change_settings(A, {"eco": True}, "u")
+        assert device.requests[-1][3]["method"] == "Sys.SetConfig" and mgr.events.entries[-1]["error"]
+
+
+@pytest.mark.parametrize(("error", "gen1", "gen2"), [
+    (TimeoutError(), True, True),
+    (aiohttp.ServerDisconnectedError(), True, True),
+    (shelly.UnreadableAnswerError("Invalid response from the device"), True, True),
+    (aiohttp.ConnectionTimeoutError("Connection timeout"), True, False),
+    (aiohttp.ClientConnectorError(None, OSError(111, "refused")), True, False),
+    (shelly.DeviceError("Device reports: x", -103, "x"), False, False),
+    (shelly.RejectedError(500), False, False),
+    (shelly.AuthError("The Shelly rejected the password"), False, False),
+    (shelly.CertificateChangedError("changed"), False, False),
+], ids=lambda value: type(value).__name__ if isinstance(value, Exception) else str(value))
+def test_errors_that_leave_a_settings_write_open(error, gen1, gen2):
+    """Only a missing or unreadable answer leaves open whether the device took the settings; a
+    connection never made does so for Gen1 only (aiohttp may have repeated the GET)."""
+    assert (shelly.answer_missing(error, 1), shelly.answer_missing(error, 2)) == (gen1, gen2)
