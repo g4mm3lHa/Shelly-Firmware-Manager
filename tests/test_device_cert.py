@@ -1174,3 +1174,107 @@ async def test_single_job_has_no_run_and_a_run_job_is_not_run_alone(mgr, net, sh
     assert not mgr.cert_job["finished"] and not net.reboots[1:]
     await mgr.run_certificate_run()
     assert mgr.cert_job["finished"] and mgr.cert_job["run"]["results"][0]["result"] == "ok"
+
+
+# ---------------------------------------------------------------- A full check waits for a run
+
+
+@pytest.fixture
+async def held_run(mgr, net, shelly_certs, monkeypatch):
+    """A run for A and C that stops in the work on A until release is set: (task, release)."""
+    await capable(mgr, net, A, C)
+    entered, release = asyncio.Event(), asyncio.Event()
+    real = manager_installs.Installs._create_certificate
+
+    async def create(self, device_id, dev, job):
+        entered.set()
+        await release.wait()
+        return await real(self, device_id, dev, job)
+
+    monkeypatch.setattr(manager_installs.Installs, "_create_certificate", create)
+    mgr.reserve_certificate_run([A, C], "u")
+    task = asyncio.create_task(mgr.run_certificate_run())
+    await entered.wait()
+    yield task, release
+    release.set()
+    await asyncio.gather(task, return_exceptions=True)
+
+
+def check_entries(mgr):
+    """The log entries of checks."""
+    return [e for e in mgr.events.entries if e["kind"] == "check"]
+
+
+@pytest.mark.parametrize("trigger", ["button", "schedule", "ha_event"])
+async def test_full_check_waits_for_the_end_of_a_run(mgr, held_run, monkeypatch, trigger):
+    """A full check started during a run is reserved (a second one is refused) and waits with the
+    phase "certificates"; the run sets up all its devices, then the check runs. Its duration
+    does not count the wait."""
+    run_task, release = held_run
+    before = len(check_entries(mgr))
+    order = []
+    real_scan_all = mgr._scan_all
+
+    async def scan_all():
+        order.append((mgr.cert_job["finished"], mgr.progress["phase"]))
+        return await real_scan_all()
+
+    monkeypatch.setattr(mgr, "_scan_all", scan_all)
+    if trigger == "button":
+        mgr.reserve_check("all")
+        check = asyncio.create_task(mgr.scan(user="alice"))
+    elif trigger == "schedule":
+        check = asyncio.create_task(mgr.scan(automatic=True))
+    else:
+        mgr.options = {**mgr.options, "ha_sensors": True}
+        assert mgr.check_from_ha() is True
+        check = mgr.ha_check
+    await asyncio.sleep(0.3)
+    assert mgr.checking and mgr.progress["phase"] == "certificates" and not mgr.lock.locked() and not order
+    assert mgr.public_state()["progress"]["phase"] == "certificates"
+    with pytest.raises(ShellyError):
+        mgr.reserve_check("all")
+    assert await mgr.scan(user="bob") is False
+    release.set()
+    assert await check is True
+    assert run_task.done() and [r["result"] for r in mgr.cert_job["run"]["results"]] == ["ok", "ok"]
+    assert order == [(True, "registry")] and not mgr.checking and mgr.cert_run_ended is None
+    entries = check_entries(mgr)[before:]
+    assert len(entries) == 1 and entries[0]["severity"] != "error"
+    assert entries[0]["devices"] == len(mgr.devices)
+
+
+async def test_check_reserved_just_before_a_turn_skips_no_device(mgr, net, shelly_certs):
+    """Between the reservation of a check and the start of its task the run asks for its next
+    device: the reservation alone is no reason to skip it; other certificate actions still
+    see the check. A check that runs (lock taken) skips the device as before."""
+    await capable(mgr, net, A, C)
+    mgr.reserve_certificate_run([A, C], "u")
+    mgr.reserve_check("all")
+    assert mgr._run_blocker(A) is None and mgr.checking and mgr.cert_job is not None
+    async with mgr.lock:
+        assert mgr._run_blocker(A) == manager_core.BLOCKER_TEXTS[manager_core.BLOCK_SCANNING]
+    await mgr.run_certificate_run()
+    assert [r["result"] for r in mgr.cert_job["run"]["results"]] == ["ok", "ok"]
+    assert await mgr.scan(user="alice") is True and not mgr.checking
+
+
+async def test_check_cancelled_while_it_waits_releases_its_reservation(mgr, held_run):
+    """A check cancelled during the wait (app stop) leaves no reservation, writes no log entry and
+    does not touch the run; a new check can start afterwards."""
+    run_task, release = held_run
+    before = len(check_entries(mgr))
+    mgr.reserve_check("all")
+    check = asyncio.create_task(mgr.scan(user="alice"))
+    await asyncio.sleep(0.02)
+    assert mgr.progress["phase"] == "certificates"
+    mgr.sensors_changed.clear()
+    check.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await check
+    assert not mgr.checking and mgr.progress is None and mgr.sensors_changed.is_set()
+    assert len(check_entries(mgr)) == before and not run_task.done()
+    release.set()
+    await run_task
+    assert [r["result"] for r in mgr.cert_job["run"]["results"]] == ["ok", "ok"]
+    assert await mgr.scan(user="alice") is True

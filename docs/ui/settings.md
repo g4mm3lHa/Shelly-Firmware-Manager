@@ -287,7 +287,8 @@ as the UI change). Read when you change the Settings tab, the firmware store or 
   per setting (Cloud text; yellow Bluetooth proxy box only when turning off; always "Every device is set and read back
   on its own. No device is restarted automatically."). Blue "Continue" opens the question ("Turn <setting> off on n
   devices?", names, Setting / New value) with "Back" (to the dialog, ticks kept) and red "Apply to n devices"; then a
-  spinner with "Working on n devices …", then the result (see `devices.md`). The dialog is locked while the run works.
+  spinner with "Working on n devices …", then the result (see `devices.md`). The dialog is locked while the run works
+  (X and Escape do nothing, "Close" is greyed out) until its result or an error is shown.
 - **Start from the Settings card (approved 2026-12-19):** the select starts with "Choose action" (it leaves the list
   after the first choice); nothing is preset. New value, Devices and the hints show once a setting is chosen; the
   switch radios start unticked and the devices show once a value is chosen; NTP needs a server in the field. "Continue"

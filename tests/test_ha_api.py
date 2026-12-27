@@ -53,6 +53,7 @@ class FakeSupervisor:
         self.info_status, self.info, self.info_requests = 200, {"result": "ok", "data": {"options": {}}}, 0
         # Event subscriptions: socket -> {subscription ID: event type}; a refused event type
         self.subscribers, self.refuse_event = {}, None
+        self.silent_event = None  # event type whose subscription is never confirmed
         self.deletes, self.delete_status = [], 200
         self.post_delay = 0.0  # seconds every POST waits before its answer (a silent Home Assistant)
 
@@ -104,6 +105,8 @@ class FakeSupervisor:
             kind = call["type"]
             for message in self.before:
                 await ws.send_json(message)
+            if kind == "subscribe_events" and call["event_type"] == self.silent_event:
+                continue
             if kind == "subscribe_events":
                 success = call["event_type"] != self.refuse_event
                 if success:
@@ -779,3 +782,35 @@ async def test_stop_cancels_a_check_started_by_an_event(ha, quick_loops):
     await asyncio.wait_for(started.wait(), 5)
     await stopped(task)
     assert m.ha_check.done() and not m.checking
+
+
+async def test_unconfirmed_subscription_is_opened_again_in_time(ha, quick_loops, monkeypatch, caplog):
+    """Home Assistant confirms only one subscription: after HA_WS_ANSWER_S the connection counts
+    as lost and is opened again; a confirmed connection is not cut by that limit."""
+    m, sup = ha
+    monkeypatch.setattr(main, "HA_WS_ANSWER_S", 0.2)
+    caplog.set_level(logging.INFO, logger="sfm")
+    m.options = {**m.options, "ha_sensors": True}
+    sup.silent_event = ha_sensors.STARTED_EVENT
+    task = asyncio.create_task(main.run_ha_events(m))
+    await until(lambda: len(event_connections(sup)) >= 2)
+    assert not m.sensors_changed.is_set() and "not confirmed by Home Assistant in time" in caplog.text
+    sup.silent_event = None
+    await until(lambda: m.sensors_changed.is_set())
+    connections = len(sup.connections)
+    await asyncio.sleep(0.4)
+    assert len(sup.connections) == connections and sup.open == 1
+    await stopped(task)
+
+
+@pytest.mark.parametrize(("status", "removed"), [(200, True), (404, True), (500, False)])
+async def test_removed_sensors_are_logged_only_without_an_error(ha, caplog, status, removed):
+    """The app log says that the sensors are removed only if Home Assistant took every removal
+    (an unknown entity counts as removed); otherwise only the warnings are there."""
+    m, sup = ha
+    caplog.set_level(logging.INFO, logger="sfm")
+    sup.delete_status = status
+    await main.remove_states(m)
+    messages = [r.getMessage() for r in caplog.records]
+    assert len(sup.deletes) == 3 and ("Sensors removed from Home Assistant" in messages) is removed
+    assert sum("not removed from Home Assistant" in t for t in messages) == (0 if removed else 3)

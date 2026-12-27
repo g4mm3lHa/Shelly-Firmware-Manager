@@ -274,6 +274,11 @@ class RejectedError(ShellyError):
         self.status = status
 
 
+class UnreadableAnswerError(ShellyError):
+    """The device answered a request with something that is no valid answer (no JSON object):
+    whether it carried the request out is not known."""
+
+
 class OtaError(ShellyError):
     """The device reported a failed update (Gen2+ event ota_error)."""
 
@@ -518,7 +523,6 @@ def _origin_only_errors(url: URL) -> Iterator[None]:
         raise aiohttp.ConnectionTimeoutError(f"Connection timeout to host {url.origin()}") from None
 
 
-# Request whose answer tells whether the device asks for a password, and with which challenge
 def _stale(challenge: str) -> bool:
     """Whether a Gen2+ Digest challenge (WWW-Authenticate) carries stale=true: the device
     knew the password but no longer the nonce it was signed for (a restart in between, a
@@ -542,6 +546,7 @@ def _ws_stale(message: object) -> bool:
     return stale is True or (isinstance(stale, str) and stale.strip().lower() == STALE_TRUE)
 
 
+# Request whose answer tells whether the device asks for a password, and with which challenge
 # (_challenge): read-only, protected on a protected Gen2+ device, small
 CHALLENGE_BODY = {"id": 1, "method": "Shelly.GetStatus"}
 
@@ -685,14 +690,14 @@ async def _device_json(
     params: Query | None = None,
 ) -> dict[str, Any]:
     """GET on the device; HTTP errors become a RejectedError (404: UnsupportedError), invalid
-    JSON a ShellyError."""
+    JSON an UnreadableAnswerError."""
     status, data = await _call(session, origin, path, auth, params=params)
     if status == 404:
         raise UnsupportedError(f"Not supported by this device ({clip(path, 40)})")
     if status >= 400:
         raise RejectedError(status)
     if not isinstance(data, dict):
-        raise ShellyError("Invalid response from the device")
+        raise UnreadableAnswerError("Invalid response from the device")
     return data
 
 
@@ -720,7 +725,7 @@ async def _rpc(
     if status >= 400:
         raise RejectedError(status)
     if not isinstance(result, dict):
-        raise ShellyError("Invalid response from the device")
+        raise UnreadableAnswerError("Invalid response from the device")
     answer = result.get("result")
     return answer if isinstance(answer, dict) else {}
 
@@ -1693,6 +1698,18 @@ def validate_settings(changes: dict[str, Any], outputs: list[dict[str, Any]]) ->
     if not clean:
         raise ValueError("Nothing to change")
     return clean
+
+
+def answer_missing(err: BaseException, gen: int) -> bool:
+    """Whether a settings write that failed with err (write_settings) may have reached the
+    device all the same, because only its answer is missing: no answer in time, a connection
+    lost on the way, an answer that cannot be read. False for a refusal of the device and for a
+    connection that was never made. Exception Gen1: aiohttp repeats a GET whose kept-alive
+    connection the device closed, so a connection that fails there does not tell that the
+    first one did not carry the request."""
+    if isinstance(err, (aiohttp.ClientConnectorError, aiohttp.ConnectionTimeoutError)):
+        return gen < 2
+    return isinstance(err, (TimeoutError, aiohttp.ClientError, UnreadableAnswerError))
 
 
 async def write_settings(

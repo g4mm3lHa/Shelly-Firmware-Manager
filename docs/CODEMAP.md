@@ -30,10 +30,10 @@ both servers in parallel (cancels checks/installations, saves the state), exit 0
 - `manager_core.py` (1): state, persistence, options, check slots → `test_check.py`, `test_options.py`, `test_state.py`, `test_ha_api.py`
 - `manager_store.py` (2): firmware store, downgrade → `test_firmware_store.py`
 - `manager_transfer.py` (3): upload, store export/import (firmware), backup export/import, transfers in parts → `test_firmware_store.py`, `test_store_transfer.py`, `test_backups.py`
-- `manager_devices.py` (4): device settings, passwords, device health → `test_device_settings.py`, `test_health.py`
+- `manager_devices.py` (4): device settings, one setting on multiple devices, passwords, device health → `test_device_settings.py`, `test_health.py`
 - `manager_backups.py` (5): backups of device settings and device backups (native): store, keys, restore, download, import; default configurations → `test_backups.py`, `test_native_backups.py`, `test_default_config.py`
 - `manager_checks.py` (6): full and single checks, offers, device certificates (trust, Back to HTTP, offers and blockers of the certificate actions, probe of HTTPS on at an http Shelly: marker `https_on`) → `test_check.py`, `test_offers.py`, `test_https_off.py`, `test_https_on.py`
-- `manager_installs.py` (7): installation, OTA, verification, certificate jobs (set up, replace, remove) → `test_install.py`, `test_device_cert.py`
+- `manager_installs.py` (7): installation, OTA, verification, certificate jobs (set up, replace, remove) and the certificate run on multiple devices → `test_install.py`, `test_device_cert.py`
 - `manager_schedules.py` (8): scheduled installations, schedules and their runs → `test_timetable.py`
 - `manager.py` (9): `Manager`, `public_state` → `test_web.py`
 - `web_ui.py`: Ingress UI + JSON API: CSRF/size middleware, page, state, route table → `test_web.py`, `test_security.py`
@@ -47,6 +47,7 @@ both servers in parallel (cancels checks/installations, saves the state), exit 0
 - `backup_store.py`: encrypted backup files and their list (no device access) → `test_backups.py`, `test_native_backups.py`
 - `shelly_backup.py`: read, compare and restore the settings of one device; device backups (native), default configuration → `test_backups.py`, `test_native_backups.py`, `test_default_config.py`, `test_device_transport.py`
 - `schedule.py`: schedule, DST → `test_schedule.py`
+- `ha_sensors.py`: sensors in Home Assistant: states and attributes (pure functions) → `test_ha_sensors.py`
 - `timetable.py`: schedules and "Install at": validation, next run (pure functions) → `test_timetable.py`
 - `app_options.py`: option validation → `test_options.py`
 - `events.py`: activity log → `test_state.py`

@@ -9,6 +9,7 @@
 import {t} from "./i18n.js";
 
 // Keep in sync with the server (tests/test_i18n.py checks the fixed texts).
+// The first matching text is used: one that a more general text would match too stands before it.
 const SERVER_TEXTS = [
   // Checks and status of a device
   "Battery device asleep – wake it up (e.g. press its button) and check it again. Last attempt: {error}",
@@ -25,9 +26,9 @@ const SERVER_TEXTS = [
   "Stored Gen1 firmware is now treated as imported – check the device again",
   "Provided firmware deleted – check the device again",
   "Beta version withdrawn – beta firmware is switched off in the settings",
-  "{error}. Stored version {version} is ready and can be installed manually – at your own risk: without the answer of the Shelly update server it cannot be verified whether an intermediate version is required first.",
   "{error}. Stored version {version} (imported file, not confirmed by Shelly) is ready and can be installed manually – at your own risk: without the answer of the Shelly update server it cannot be verified whether an intermediate version is required first.",
   "{error}. Stored version {version} (imported file, not confirmed by Shelly) is ready and can be installed manually – at your own risk.",
+  "{error}. Stored version {version} is ready and can be installed manually – at your own risk: without the answer of the Shelly update server it cannot be verified whether an intermediate version is required first.",
   "Unexpected error ({error}) – see the app log",
   "Shelly update server: {error}",
   "Invalid firmware ID reported by the device",
@@ -101,8 +102,8 @@ const SERVER_TEXTS = [
   "Firmware transferred, waiting for restart",
   "Waiting for the Shelly to download the firmware",
   "Updated",
-  "Downgraded to {version}",
   "Downgraded to {version} – a newer version is provided again at the next check",
+  "Downgraded to {version}",
   "App was restarted during the installation",
   "Target version not confirmed. {diagnosis}",
   "The Shelly reports {version} instead of the target version {target}",
@@ -245,8 +246,8 @@ const SERVER_TEXTS = [
   "battery device asleep – wake it up and check it first",
   "not reachable at the last check – check it first",
   "error at the last check – check it first",
-  "{error} – nothing changed",
   "The Shelly accepted the request but did not apply it (read back: {value}) – nothing changed",
+  "{error} – nothing changed",
   "Sent, but the Shelly could not be read back – check it again",
   "The device reported no usable Wi-Fi signal",
   // Refusals of the device health read (status dialog)

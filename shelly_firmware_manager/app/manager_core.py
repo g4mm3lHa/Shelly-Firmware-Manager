@@ -1090,6 +1090,9 @@ class ManagerCore:
         # for its dialog: device, kind, step, result (memory only; the private key of a new
         # certificate lives only inside the running job, see Installs.run_certificate_job)
         self.cert_job: dict[str, Any] | None = None
+        # Set when the running certificate run (cert_job with "run") ends; None while none runs.
+        # A full check waits for it (Checks.scan)
+        self.cert_run_ended: asyncio.Event | None = None
         # Devices held by the check after a failed default configuration (reserved, waiting or
         # running): a scheduled check waits for them (Checks.scan) instead of being cancelled
         self._rechecks: set[str] = set()

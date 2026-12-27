@@ -1491,7 +1491,7 @@ class Backups(DeviceSettings):
         step: Callable[[str], None],
     ) -> str:
         """Set the current setup as the default configuration of one device (or replace it),
-        the part shared by its dialog (run_default_config) and a run of "Back up now"
+        the part shared by its dialog (run_default_config) and a run of "Set default config"
         (_run_default_configs); the device is held as restarting by the caller. Identity of the
         device (another Shelly at its address is refused), then shelly_backup.default_config_create
         with secret. work holds the outcome as default_config_job does ("device", "replace",

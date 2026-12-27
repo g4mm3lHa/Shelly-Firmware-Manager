@@ -188,9 +188,9 @@ as the UI change). Read when you change the Backups tab, a backup dialog or the 
 
 ## "Set default config": default configurations of several devices (3.16.0, mockups `3.16.0` sheets 24-30, approved 2026-12-19; own button approved 2026-12-19)
 - **Button:** "Set default config" (MDI file-cog) in the toolbar right of "Back up now" (`#bk-config`), only while
-  "Manage default configurations" is on. Greyed out with the reason like "Back up now" (`backup_blocker`), and while a
-  backup run of another kind goes on ("A backup run is in progress"); while a run of default configurations exists it
-  opens that run (progress or result). "Back up now" offers only App backup and Device backup (native).
+  "Manage default configurations" is on. Greyed out with the reason like "Back up now" (`backup_blocker`); while a run
+  of any kind exists (running, or its result not looked at yet) it opens that run (progress or result), as "Back up now"
+  does (approved 2026-12-27). "Back up now" offers only App backup and Device backup (native).
 - **Dialog "Set default config"** (title icon file-cog): intro "Each Shelly keeps a copy of its whole setup on itself;
   a factory reset then restores that setup instead of emptying the device. Nothing is stored in this app. Every device
   restarts once. Needs firmware 2.2.0 or later." No "All Shellys" / "Areas" choice: the devices are a tick list.
@@ -208,6 +208,8 @@ as the UI change). Read when you change the Backups tab, a backup dialog or the 
   devices" with a bar and a list; the tab bar and "Show" lead back, "Show result" after the end. Result "n of m devices
   now have a default configuration of today's setup (k replaced)." with one line per device ("Default configuration
   set · confirmed by the device", "Replaced with the current setup · confirmed by the device", "Not set – <error>"), a
-  hint on the password and the blue "Close".
+  hint on the password and the blue "Close". A device whose new password could not be stored has a yellow line instead
+  ("The password could not be stored in this app – keep it in a safe place." and the error); the hint on the password is
+  then left out (approved 2026-12-27).
 ## German (F17)
 Backups, Jetzt sichern, Wiederherstellen, Anlass, Behalten, Vor Update, Kein Backup.

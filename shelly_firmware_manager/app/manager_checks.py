@@ -459,7 +459,9 @@ class Checks(Backups):
         instead of the derived one ("ha_event" for a check started by Home Assistant).
         A check that ran through sets last_full_check and clears last_check_failed, a failed
         one sets last_check_failed (a cancelled one changes neither); the sensors in Home
-        Assistant are written after every check (sensors_changed)."""
+        Assistant are written after every check (sensors_changed).
+        The reserved check waits for the end of a running certificate run
+        (_wait_for_certificates); its duration counts from the start after that."""
         if automatic:
             due, _ = schedule.status(self.schedule, time.time(), self.tz)
             if due:
@@ -473,6 +475,7 @@ class Checks(Backups):
                 if automatic:
                     self._skip_scheduled(str(err))
                 return False
+        await self._wait_for_certificates()  # no await between its end and the lock
         async with self.lock:
             started = time.monotonic()
             failure: str | None = None
@@ -570,6 +573,23 @@ class Checks(Backups):
             result=f"Ignored: {reason}",
             user=ha_sensors.HA_USER,
         )
+
+    async def _wait_for_certificates(self) -> None:
+        """The reserved full check waits (progress phase "certificates") until a running
+        certificate run for multiple devices has ended, so the run skips no device because of
+        the check (see Installs._run_blocker). No time limit: the run always ends, the limits of
+        each device bound it. Cancelled while waiting: the reservation is released."""
+        if self.cert_run_ended is None:
+            return
+        log.info("The check waits until the HTTPS certificates are set up")
+        self._progress()["phase"] = "certificates"
+        try:
+            while (ended := self.cert_run_ended) is not None:  # also a run started right after the last one
+                await ended.wait()
+        except asyncio.CancelledError:
+            self._end_check()
+            self.sensors_changed.set()
+            raise
 
     async def _wait_for_rechecks(self) -> None:
         """A scheduled check that is due while the only work running is the check of devices

@@ -317,8 +317,14 @@ function notSet(r) {
       {needed: fmtSize(r.too_big.needed), limit: fmtSize(r.too_big.limit)})} ${t("Nothing was changed and the device was not restarted.")}` : null;
   return t("Not set – {error}", {error: big || serverText(r.detail || "–")});
 }
-/** One device of the run as a line of the list: set, replaced (green), skipped (yellow, its reason) or not set (red). */
+/** True for a device that got a default configuration in the run while its new password could not be stored (detail: the error). */
+const notStored = r => (r.result === "set" || r.result === "replaced") && !!r.detail;
+/** One device of the run as a line of the list: set, replaced (green; yellow with the error when its
+ *  password could not be stored), skipped (yellow, its reason) or not set (red). */
 function runLine(r) {
+  if (notStored(r)) {
+    return checkLine("warn", r.device, `${t("The password could not be stored in this app – keep it in a safe place.")} ${serverText(r.detail)}`);
+  }
   if (r.result === "set") return checkLine("ok", r.device, t("Default configuration set · confirmed by the device"));
   if (r.result === "replaced") return checkLine("ok", r.device, t("Replaced with the current setup · confirmed by the device"));
   if (r.result === "skipped") return checkLine("warn", r.device, t("Skipped: {reason}", {reason: serverText(r.detail || "–")}));
@@ -371,7 +377,9 @@ export function openDefaultRun(back) {
       status.textContent = runProgress(job); bar.max = job.total; bar.value = job.done;
       return false;
     }
-    const {done} = runCounts(job), typed = (job.results || []).some(r => r.result === "set");
+    const results = job.results || [], {done} = runCounts(job);
+    // Where the new password is; none when it could not be stored for a device (its line says so)
+    const typed = results.some(r => r.result === "set") && !results.some(notStored);
     const close = async () => { await api("api/backups/run/clear", {}).catch(() => {}); await back(); };
     modal(title, [messageBody(runSummary(job), done === job.total ? "success" : done ? "warning" : "error"),
       section(t("Result"), box("ul", "prechk", ...lines)),

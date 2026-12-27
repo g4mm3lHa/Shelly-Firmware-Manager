@@ -112,6 +112,8 @@ as the UI change). Read when you change a dialog, the toolbar, card heads or too
 - No status under the page title: running checks, installations, reloads, restores and
   schedule runs show in their rows, the progress line, the dialogs or their tab. The line
   under the title is only for errors (storage error, page could not load).
+- **Progress line of a full check that waits for a running certificate run (approved 2026-12-27):** "Checking devices ·
+  waiting until the HTTPS certificates are set up"; the check starts once the run has ended.
 
 ## Logs tab (3.12.0, approved 2026-11-24)
 - Tick "Hide successful entries" (toolbar) hides every entry of severity success, not only

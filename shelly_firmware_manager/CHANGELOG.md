@@ -2,81 +2,56 @@
 
 ## 3.16.0
 
-Release candidate. One setting, or an HTTPS certificate, can be applied to multiple
-devices in one step, and the app can report to Home Assistant with sensors. Default
-configurations for multiple devices get their own button, and the Backups tab is now
-**Backups & Config**.
-
-Changes in rc4
-
-Changed
-- Action icons: the popup reads only the setting of the icon and opens faster (Gen2+
-  with cloud and Bluetooth on: 2 or 3 requests, not 4; with password 3 or 5, not 7).
-- Action icons: "Read" in the tooltip changes only after a complete read.
-- App updates load less: unchanged packages are not downloaded again, only their
-  compiled bytecode (from the update after this one on).
-
-Changes in rc3
-
-Changed
-- Default configuration: devices that lost it with firmware 2.2.2 show "not supported by
-  this device" as the reason; a stored password is kept.
-
-Fixed
-- Default configuration and device backup: a device that lost the function since its last
-  check gets a clear message instead of its raw error, and is then no longer offered it.
-
-Changes in rc2
-
-Changed
-- Tab **Backups & Config**: default configurations for multiple devices have their own
-  button **Set default config**; **Back up now** offers app and device backup again.
-- Device settings run opened from the Settings tab: no setting is preselected, the run
-  starts after choosing one. Opened from a device popup it keeps the preset.
-- Device settings and HTTPS certificate runs: asleep, unreachable and devices with an
-  error of their own at the last check are under "not possible" with the reason.
-- Device settings run: the confirmation offers **Back**, the progress shows a spinner.
-- A device is reserved while its settings are written: installation, restart and other
-  changes on it are refused meanwhile, a due scheduled installation waits.
-
-Fixed
-- Device settings run: a device without an NTP server can now get one (an empty server
-  counted as unknown value).
-- App stop with Home Assistant sensors on: the busy sensor is set to off.
-- Device settings run: reasons start in lower case, the "not possible" list shows the
-  generation only; the default configuration result closes with a blue button.
-
-Changes in rc1
+Released 2026-12-27. One setting, or an HTTPS certificate, can be applied to multiple
+devices in one step, and the app can report to Home Assistant with sensors.
 
 Added
-- Settings tab: new card **Device Settings** sets one setting on multiple devices:
-  NTP server, Eco mode, Cloud, Bluetooth, Websocket debug log, Access point (off only).
+- Settings tab: new card **Device Settings** sets one setting on multiple devices: NTP
+  server, Eco mode, Cloud, Bluetooth, Websocket debug log, Access point (off only).
+- The popups of these settings offer the same run, with setting and value preset.
 - Device settings run: each device is set and read back on its own, none is restarted
   automatically; the result lists devices that need a restart, with **Restart now**.
-- The popups of these settings offer the same run, with setting and value preset.
 - Device settings run can set up an HTTPS certificate on multiple devices (Gen2 or
   later, set up only): each device gets its own certificate, one device after the other.
-- One log entry per run, expandable to the result of each device.
+- Both runs list asleep, unreachable and devices with an error of their own at the last
+  check under "not possible" with the reason.
+- A full check started while such a certificate run is working waits for its end.
+- A run of one setting writes one log entry, expandable to the result of each device; a
+  certificate run logs each device like a single set-up.
+- **Set default config** button for a default configuration on multiple devices (Gen2+,
+  firmware 2.2.0 or later, only with **Manage default configurations**).
 - Settings tab, card **Home Assistant**: optional sensors (updates, last check, busy)
   and an optional device list in the update sensor; both off by default, no restart.
 - Home Assistant event `shelly_firmware_manager_check` starts a check (at most every
   15 minutes, never an installation); the log names the user "Home Assistant".
-- **Back up now**: third type **Default configuration** for multiple devices (Gen2+,
-  firmware 2.2.0 or later, only with **Manage default configurations**).
 - Device with a certificate that was sent before an error: the dialog shows its SHA-256.
 
 Changed
 - Tab **Backups** is now **Backups & Config**; on narrow phones the tab bar scrolls.
 - Settings tab, card **Display**: the action icons are chosen there (**Choose icons**);
   the icon in the column title is gone. Phone tiles show the same icons and order.
+- A device is reserved while its settings are written: installation, restart and other
+  changes on it are refused meanwhile, a due scheduled installation waits.
+- Action icons: the popup reads only the setting of the icon and opens faster; the time
+  "Read" in the tooltip changes only after a complete read.
+- Default configuration: devices that lost it with firmware 2.2.2 show "not supported by
+  this device" as the reason; a stored password is kept.
 - Device Passwords card: wording "multiple devices" instead of "several devices".
+- App updates load less, from the update after this one on: unchanged packages are not
+  downloaded again; their compiled bytecode still comes with every update.
+- Device backup: from firmware 2.2.2 on it makes a just installed firmware final, so the
+  Shelly can no longer fall back to the previous one by itself; check the device first.
+- Going back to an older app version is not supported.
 
 Fixed
 - Backup or default configuration of a device with a password: a refused sign-in while
   the device restarts no longer ends the run (stale nonce answered once more).
-- Installation: a restart command without answer, a sign-in block (429) while waiting
-  for the restart no longer abort it. A pinned device goes back to HTTP after the
-  restart only when its certificate was removed before without a restart.
+- Default configuration and device backup: a device that lost the function since its
+  last check gets a clear message instead of its raw error, and is no longer offered it.
+- Installation: a restart command without answer or a sign-in block (429) while waiting
+  for the restart no longer aborts it.
+- A pinned device goes back to HTTP after an installation's restart only when its
+  certificate was removed before without a restart.
 - Certificate set up: the old fingerprint is taken from the HTTPS state; after a change
   of the address to HTTPS the stored HTTPS state is cleared.
 
