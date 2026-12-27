@@ -1,7 +1,9 @@
 """Manager, layer 4 of 9: reading and changing a single Shelly – identity, settings,
 feature states, restart and the device password. The device password can also be
 stored or set on several devices in one step (set_passwords): each device is still
-set, verified, stored and logged on its own.
+set, verified, stored and logged on its own. One setting (BULK_SETTINGS) can be changed
+on multiple devices in one step (set_settings): each device is set and read back on its
+own, the run writes one log entry for all its devices.
 
 Nothing here looks for firmware: these are local device operations only.
 """
@@ -21,6 +23,7 @@ from manager_core import (
     BLOCKER_TEXTS,
     CERT_TRUSTING,
     CERTIFICATE_ERRORS,
+    HEALTH_BLOCK_TEXTS,
     STATUS_ASLEEP,
     STATUS_AVAILABLE,
     STATUS_CURRENT,
@@ -79,6 +82,51 @@ SETTINGS_ANSWER = (
     "shelly_name", "ntp", "eco", "ap", "ap_config", "ble", "ble_proxy", "ble_active", "cloud", "cloud_connected",
     "debug_ws", "outputs",
 )
+
+# Settings that can be changed on multiple devices in one step (set_settings); the access
+# point only off (turning it on needs its name and password)
+BULK_SETTINGS = ("ntp", "eco", "cloud", "ble", "debug_ws", "ap")
+# English names of BULK_SETTINGS for the activity log and the app log
+SETTING_LABELS = {
+    "ntp": "NTP server",
+    "eco": "Eco mode",
+    "cloud": "Cloud",
+    "ble": "Bluetooth",
+    "debug_ws": "Websocket debug log",
+    "ap": "Access point",
+}
+# Settings with a dialog of their own that reads the device first (refresh_settings)
+DIALOG_SETTINGS = ("name", "aop", *BULK_SETTINGS)
+# Switch and the value read with a request of its own while it is on: the dialog of another
+# setting leaves the value out
+LEFT_OUT_VALUES = (("cloud", "cloud_connected"), ("ble", "ble_proxy"))
+# Why a setting for multiple devices leaves a device out (besides the BLOCK_* codes of edit_blocker
+# and the HEALTH_BLOCK_* codes of health_blocker, whose texts SETTING_TEXTS includes)
+SETTING_UNSUPPORTED = "unsupported"  # the device or its firmware does not have the setting
+SETTING_BLE_AUTO = "ble_auto"  # Bluetooth runs automatically (firmware 2.0+): no switch
+SETTING_GEN1 = "gen1"  # access point and websocket debug log: not on Gen1 devices
+SETTING_UNKNOWN = "unknown_value"  # the current value of the device is not known (not read)
+SETTING_TEXTS = {
+    SETTING_UNSUPPORTED: "not supported by this device",
+    SETTING_BLE_AUTO: "Bluetooth runs automatically – no switch",
+    SETTING_GEN1: "not on Gen 1",
+    SETTING_UNKNOWN: "value unknown – reload device info",
+    **HEALTH_BLOCK_TEXTS,
+}
+# Results of a device of set_settings that failed: the error before or while writing (refused, never
+# reached, or no answer and the read-back shows another value), a value the device did not apply
+# (with the value it reads back), a change that could not be read back
+SETTING_FAILED = "{error} – nothing changed"
+SETTING_NOT_APPLIED = "The Shelly accepted the request but did not apply it (read back: {value}) – nothing changed"
+SETTING_UNVERIFIED = "Sent, but the Shelly could not be read back – check it again"
+# Ending of the failure texts above that the log entry of the run leaves out of "detail"
+NOTHING_CHANGED = " – nothing changed"
+# Refusals of a whole set_settings request: an unknown setting (refresh_settings refuses it
+# too), and turning the access point on
+UNKNOWN_SETTING = "Unknown setting"
+AP_ONLY_OFF = "The access point can only be turned off on multiple devices"
+# Most devices of one request for several devices (passwords, settings)
+BULK_MAX_DEVICES = 500
 
 
 class DeviceSettings(Transfers):
@@ -166,18 +214,34 @@ class DeviceSettings(Transfers):
             self.session, dev["origin"], self._auth_for(device_id), lambda gen, _sid, mac: refuse_other(dev, gen, mac)
         )
 
-    async def refresh_settings(self, device_id: str) -> dict[str, Any]:
+    async def refresh_settings(self, device_id: str, setting: object = None) -> dict[str, Any]:
         """Read the current settings directly from the Shelly (before editing); another
-        Shelly at its address is refused first (_known_device)."""
+        Shelly at its address is refused first (_known_device).
+
+        setting (DIALOG_SETTINGS, else ValueError before any request) names the setting
+        whose dialog opens: only what it shows is read (see shelly.read_settings). The
+        answer leaves out what was not read; the stored values of it stay, and so does the
+        time of the last read (settings_at), so they are not shown as read now. Everything
+        is read without setting, while the stored values are not confirmed (their last read
+        failed, settings_error, or there was none yet), and when cloud or Bluetooth is on
+        in another way than stored: the stored value left out belongs to the old state."""
+        if setting is not None and (not isinstance(setting, str) or setting not in DIALOG_SETTINGS):
+            raise ValueError(UNKNOWN_SETTING)
         dev = self._settings_device(device_id)
         await self._known_device(device_id, dev)
-        settings = await shelly.read_settings(
-            self.session, dev["gen"], dev["origin"], dev["type"], self._auth(device_id, dev)
-        )
+        if dev.get("settings_error") or not dev.get("settings_at"):
+            setting = None
+        device = (self.session, dev["gen"], dev["origin"], dev["type"], self._auth(device_id, dev))
+        settings = await shelly.read_settings(*device, setting=setting)
+        left_out = [(switch, value) for switch, value in LEFT_OUT_VALUES if value not in settings]
+        if setting is not None and any(settings.get(switch) != dev.get(switch) for switch, _value in left_out):
+            setting = None
+            settings = await shelly.read_settings(*device)
         dev.update(settings)
         self._pin_accepted(dev)
-        dev.pop("settings_error", None)
-        dev["settings_at"] = int(time.time())
+        if setting is None or not left_out:
+            dev.pop("settings_error", None)
+            dev["settings_at"] = int(time.time())
         self.save()
         return settings
 
@@ -307,7 +371,8 @@ class DeviceSettings(Transfers):
         self.save()
 
     async def change_settings(
-        self, device_id: str, changes: dict[str, Any], user: str = "unknown", log_entry: bool = True
+        self, device_id: str, changes: dict[str, Any], user: str = "unknown", log_entry: bool = True,
+        confirm_lost: bool = False,
     ) -> tuple[dict[str, Any], bool, bool, list[str]]:
         """Validate, send to the Shelly, read back.
 
@@ -320,9 +385,30 @@ class DeviceSettings(Transfers):
         Another Shelly at the address of the device is refused before the settings are sent
         (_known_device: nothing signed reaches it); that refusal is logged as a failed change
         like any other error of the device.
+        From the refusal check (_settings_device) to the end the device counts as busy
+        (setting_actions, see device_busy: no installation, restart or other change meanwhile);
+        released also on an error. Nothing within asks _settings_device or edit_blocker again.
         log_entry False: no entry of its own (the run of a schedule writes one entry for
-        all its devices)."""
+        all its devices). confirm_lost (the run of set_settings): when the settings were sent
+        and only the answer is missing (shelly.answer_missing), they are read back instead of
+        raising the error at once. The device holds them: the normal result (restart_required
+        False, it did not tell). It cannot be read: verified False. It holds another value: the
+        error of the write is raised, now confirmed. The settings are never sent again."""
         dev = self._settings_device(device_id)
+        self.setting_actions[device_id] = self.setting_actions.get(device_id, 0) + 1
+        try:
+            return await self._write_settings(device_id, dev, changes, user, log_entry, confirm_lost)
+        finally:
+            left = self.setting_actions.pop(device_id, 1) - 1
+            if left:
+                self.setting_actions[device_id] = left
+
+    async def _write_settings(
+        self, device_id: str, dev: Device, changes: dict[str, Any], user: str, log_entry: bool,
+        confirm_lost: bool,
+    ) -> tuple[dict[str, Any], bool, bool, list[str]]:
+        """The work of change_settings on the device it checked and marked as busy: validate,
+        send, read back, log; the same result and errors."""
         clean = shelly.validate_settings(changes, dev.get("outputs") or [])
         if ("ap" in clean or "ap_config" in clean) and dev.get("gen") == 1:
             raise ValueError(shelly.GEN1_AP_NOTE)
@@ -348,21 +434,30 @@ class DeviceSettings(Transfers):
             if key in clean and (dev.get(key) == UNSUPPORTED or (key == "ble" and dev.get(key) == AUTO)):
                 raise ValueError(f"This device/firmware has no {label}")
         diff = self._settings_diff(dev, clean)
+        sending = False  # the settings are on their way: an error may belong to the answer only
+        lost: Exception | None = None  # the answer to the settings is missing, the read-back decides
+        restart = False
         try:
             await self._known_device(device_id, dev)
+            sending = True
             restart = await shelly.write_settings(
                 self.session, dev["gen"], dev["origin"], clean, self._auth(device_id, dev)
             )
         except (TimeoutError, ShellyError, aiohttp.ClientError, ValueError) as err:
-            readable = self._ap_refusal(err, dev, clean)
-            # A readable refusal keeps the device's answer (up to 160 characters): 400 hold it in full
-            error = (error_text(readable, 400) if readable else error_text(err, 300)) or type(err).__name__
-            if log_entry:
-                self.events.add("setting", ok=False, device=dev.get("name"), changes=diff, user=user, error=error)
-            if readable:
-                raise ShellyError(readable) from err
-            raise
-        if "eco" in clean:  # the device may restart and miss the read-back
+            if confirm_lost and sending and shelly.answer_missing(err, dev["gen"]):
+                lost = err
+                log.warning("%s: no answer to the settings (%s) – reading them back", dev.get("name"),
+                            error_text(err, 300) or type(err).__name__)
+            else:
+                readable = self._ap_refusal(err, dev, clean)
+                # A readable refusal keeps the device's answer (up to 160 characters): 400 hold it in full
+                error = (error_text(readable, 400) if readable else error_text(err, 300)) or type(err).__name__
+                if log_entry:
+                    self.events.add("setting", ok=False, device=dev.get("name"), changes=diff, user=user, error=error)
+                if readable:
+                    raise ShellyError(readable) from err
+                raise
+        if "eco" in clean and lost is None:  # the device may restart and miss the read-back
             dev["eco"] = clean["eco"]
         verified = await self._read_settings(device_id, dev)  # show what the device really stored
         not_applied = self._not_applied(dev, clean) if verified else []
@@ -371,7 +466,10 @@ class DeviceSettings(Transfers):
             log.warning("%s: %s (changed by %s)", dev.get("name"), error, user)
             if log_entry:
                 self.events.add("setting", ok=False, device=dev.get("name"), changes=diff, user=user, error=error)
-        else:
+            if lost is not None:
+                self.save()
+                raise lost
+        elif verified or lost is None:
             log.info("%s: settings changed by %s (%s)", dev.get("name"), user, ", ".join(sorted(clean)))
             if log_entry:
                 self.events.add("setting", device=dev.get("name"), changes=diff, user=user)
@@ -704,7 +802,7 @@ class DeviceSettings(Transfers):
             raise ValueError("Invalid storage choice")
         if not isinstance(password, str) or not password:
             raise ValueError("No password entered")
-        if not isinstance(device_ids, list) or not device_ids or len(device_ids) > 500:
+        if not isinstance(device_ids, list) or not device_ids or len(device_ids) > BULK_MAX_DEVICES:
             raise ValueError("Choose at least one device")
         if not all(isinstance(i, str) and i in self.devices for i in device_ids):
             raise ValueError("Unknown device in the selection")
@@ -747,6 +845,151 @@ class DeviceSettings(Transfers):
         summary = {k: sum(1 for r in results if r["result"] == k) for k in ("ok", "error", "skipped")}
         log.info("Passwords (%s) on %d devices by %s: %s", mode, len(ids), user, summary)
         return list(results)
+
+    # ---------------------------------------------------------------------------------- One setting, several devices
+
+    def setting_step(self, device_id: str, setting: str) -> str | None:
+        """Why the setting (BULK_SETTINGS) cannot be changed on the device in a run for
+        multiple devices: a BLOCK_* code of edit_blocker, SETTING_GEN1 (access point and
+        websocket debug log on a Gen1 device), SETTING_UNSUPPORTED (the device reports no
+        such setting), SETTING_BLE_AUTO (Bluetooth runs automatically: no switch), a
+        HEALTH_BLOCK_* code of health_blocker (asleep, not reachable or an error of the device itself at the last
+        check: no request goes to it) or SETTING_UNKNOWN (the current value was not read; an
+        NTP server without a value after a successful read of the settings, settings_at, is
+        empty and fits) – checked in this order. None:
+        possible. The state of every device carries it for every setting (setting_steps);
+        the run checks it again per device."""
+        blocker = self.edit_blocker(device_id)
+        if blocker:
+            return blocker
+        dev = self.devices[device_id]
+        if setting in ("ap", "debug_ws") and dev.get("gen") == 1:
+            return SETTING_GEN1
+        value = dev.get(setting)
+        if value == UNSUPPORTED:
+            return SETTING_UNSUPPORTED
+        if setting == "ble" and value == AUTO:
+            return SETTING_BLE_AUTO
+        health = self.health_blocker(device_id)
+        if health:
+            return health
+        if value is None and not (setting == "ntp" and dev.get("settings_at")):
+            return SETTING_UNKNOWN
+        return None
+
+    def setting_steps(self, device_id: str) -> dict[str, str | None]:
+        """setting_step of the device for every setting of BULK_SETTINGS: {setting: code or None}."""
+        return {setting: self.setting_step(device_id, setting) for setting in BULK_SETTINGS}
+
+    @staticmethod
+    def _setting_value(value: object) -> str | None:
+        """A value of a setting as the log and the results show it: "on"/"off" for a switch,
+        the text (at most 64 characters, e.g. an NTP server) or None if it is not known."""
+        if isinstance(value, bool):
+            return "on" if value else "off"
+        return clip(value, 64) if isinstance(value, str) and value else None
+
+    async def set_settings(
+        self,
+        setting: object,
+        value: object,
+        device_ids: object,
+        confirm: object = False,
+        user: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """One setting (BULK_SETTINGS) for multiple devices in one step: each device is set
+        and read back on its own like in its settings dialog (change_settings), in parallel
+        up to the option max_parallel_installs; a failure on one device does not stop the
+        others, devices the setting does not fit or that are busy are skipped (setting_step,
+        checked again at each device's turn). A device that already has the value is written
+        again. No device is restarted. The request is refused as a whole (ValueError) for an
+        unknown setting, without confirm, for turning the access point on, an invalid value
+        (shelly.validate_settings) or a selection that is empty, too long or names an unknown
+        device; duplicates are dropped.
+        Returns one result per device: {"id", "name", "result": ok|error|skipped, "message"
+        ("" if ok), "restart_required" (True only if ok and the device asked for it)}. The run
+        writes one entry of the kind "setting" (event "run") with a finding per device."""
+        if not isinstance(setting, str) or setting not in BULK_SETTINGS:
+            raise ValueError(UNKNOWN_SETTING)
+        if confirm is not True:
+            raise ValueError("Confirmation required")
+        if setting == "ap" and value is not False:
+            raise ValueError(AP_ONLY_OFF)
+        target = shelly.validate_settings({setting: value}, [])[setting]
+        if not isinstance(device_ids, list) or not device_ids or len(device_ids) > BULK_MAX_DEVICES:
+            raise ValueError("Choose at least one device")
+        if not all(isinstance(i, str) and i in self.devices for i in device_ids):
+            raise ValueError("Unknown device in the selection")
+        ids = list(dict.fromkeys(device_ids))
+        new = self._setting_value(target) or ""
+        slots = asyncio.Semaphore(int(self.options.get("max_parallel_installs", 5)))
+        findings: list[dict[str, Any]] = []
+
+        async def one(device_id: str) -> dict[str, Any]:
+            """Change the setting on one device (skipped if it does not fit or is busy); adds
+            its finding for the log entry of the run."""
+            dev = self.devices[device_id]
+            name = str(dev.get("name") or "?")
+            async with slots:
+                old = self._setting_value(dev.get(setting))
+                result, message, detail, restart = await self._setting_on(device_id, setting, target, user)
+            findings.append({
+                "device": name, "result": result, "old": old, "new": new,
+                "restart_required": True if restart else None, "detail": detail,
+            })
+            return {"id": device_id, "name": name, "result": result, "message": message, "restart_required": restart}
+
+        results = list(await asyncio.gather(*(one(i) for i in ids)))
+        findings.sort(key=lambda f: (str(f["device"]).casefold(), str(f["device"])))
+        changed, failed, skipped = (sum(1 for r in results if r["result"] == k) for k in ("ok", "error", "skipped"))
+        text = f"{changed} changed"
+        if failed:
+            text += f" · {failed} failed"
+        if skipped:
+            text += f" · {skipped} skipped"
+        severity = "success" if not failed and not skipped else "error" if not changed and failed else "warning"
+        label = SETTING_LABELS[setting]
+        log.info("Setting %s → %s on %d devices by %s: %s", label, new, len(ids), user, text)
+        self.events.add(
+            "setting", severity=severity, event="run", setting=label, value=new, devices=len(ids),
+            changed=changed, failed=failed, skipped=skipped, result=text, findings=findings, user=user,
+        )
+        return results
+
+    async def _setting_on(
+        self, device_id: str, setting: str, target: object, user: str | None
+    ) -> tuple[str, str, str | None, bool]:
+        """Change the setting on one device of set_settings without a log entry of its own.
+        Returns (result ok|error|skipped, message for the UI, detail for the log entry of the
+        run – the message without its ending NOTHING_CHANGED, None if ok –, restart required).
+        A write whose answer is missing is read back first (change_settings, confirm_lost):
+        "nothing changed" is only said when the device refused the setting, was never reached
+        or shows another value."""
+        code = self.setting_step(device_id, setting)
+        if code:
+            reason = SETTING_TEXTS.get(code) or BLOCKER_TEXTS.get(code, code)
+            return "skipped", reason, reason, False
+        name = self.devices[device_id].get("name")
+        try:
+            _settings, restart, verified, not_applied = await self.change_settings(
+                device_id, {setting: target}, user=user or "unknown", log_entry=False, confirm_lost=True
+            )
+        except (TimeoutError, ShellyError, aiohttp.ClientError, ValueError, KeyError) as err:
+            error = error_text(err, 300) or type(err).__name__
+            log.warning("%s: %s not changed: %s", name, SETTING_LABELS[setting], error)
+            return "error", SETTING_FAILED.format(error=error), error, False
+        except Exception as err:
+            # An error no code path expects stays the result of this device
+            log.exception("%s: unexpected error while changing %s", name, SETTING_LABELS[setting])
+            message = unexpected_text(err)
+            return "error", message, message, False
+        if not verified:
+            return "error", SETTING_UNVERIFIED, SETTING_UNVERIFIED, False
+        if not_applied:
+            stored = self._setting_value(self.devices[device_id].get(setting)) or "unknown"
+            message = SETTING_NOT_APPLIED.format(value=stored)
+            return "error", message, message.removesuffix(NOTHING_CHANGED), False
+        return "ok", "", None, bool(restart)
 
     async def _password_action(
         self,

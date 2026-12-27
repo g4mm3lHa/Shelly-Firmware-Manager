@@ -174,6 +174,17 @@ def _server_patterns() -> list[re.Pattern[str]]:
     return out
 
 
+def test_server_texts_meet_their_own_pattern_first():
+    """serverText uses the first text that matches: every text with a placeholder (its values as "X") matches
+    its own pattern before the one of a more general text."""
+    texts = [text for text in server_texts() if "{" in text]
+    patterns = [pattern for pattern, text in zip(_server_patterns(), server_texts(), strict=True) if "{" in text]
+    for text in texts:
+        sample = re.sub(r"\{\w+\}", "X", text)
+        first = next(own for pattern, own in zip(patterns, texts, strict=True) if pattern.match(sample))
+        assert first == text, (text, first)
+
+
 def _texts_of(node: ast.expr) -> list[str]:
     """Possible values of a string expression: a literal, an f-string (each value as "X"),
     both sides of a conditional; [] for anything else (a variable, a call)."""
@@ -281,6 +292,19 @@ def _sent_texts() -> list[str]:
         manager_installs.CERT_REMOVE_REJECTED.format(error="X"),
         manager_installs.CERT_REMOVE_TIMEOUT,
         manager_installs.CERT_REMOVE_NO_RESTART.format(error="X"),
+        # One setting on multiple devices: skip reasons and device errors of the run, refusals of the route
+        *manager_devices.SETTING_TEXTS.values(),
+        manager_devices.SETTING_FAILED.format(error="X"),
+        manager_devices.SETTING_NOT_APPLIED.format(value="X"),
+        manager_devices.SETTING_UNVERIFIED,
+        "Unknown setting",
+        "The access point can only be turned off on multiple devices",
+        # HTTPS certificates on multiple devices: a device that is reached over HTTPS already is skipped
+        manager_installs.CERT_SKIP_HTTPS,
+        # Default configurations of several devices ("Set default config"): a device whose password is not stored, refusals of the route
+        manager_backups.DEFAULT_CONFIG_NO_PASSWORD,
+        "devices: a list of device IDs expected",
+        'type: "app", "native" or "default_config" expected',
         # A protected Shelly without a stored password
         shelly.PASSWORD_NEEDED,
         # A pinned Shelly that no longer answers over HTTPS, and the refusals of "Back to HTTP"
@@ -307,6 +331,9 @@ def _sent_texts() -> list[str]:
         manager_backups.UPLOAD_SLOW,
         # A device that did not answer again after the restore of its device backup (restart line of the result)
         shelly_backup.NATIVE_GONE,
+        # A device that lost the methods of device backups and default configurations with its firmware
+        shelly_backup.NATIVE_UNSUPPORTED,
+        shelly_backup.DEFAULT_CONFIG_UNSUPPORTED,
         # Limits of reading a device for a backup (detail of a device in the result of a run)
         manager_backups.DEVICE_RUN_SLOW,
         shelly_backup.SCRIPT_TOO_LARGE.format(size="X"),

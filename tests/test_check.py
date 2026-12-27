@@ -1773,3 +1773,28 @@ async def test_single_check_of_an_unreachable_device_reads_home_assistant_anew(m
     assert mgr.devices[A]["origin"] == "http://192.168.1.30"
     await mgr.check_device(A)
     assert scopes == [False, True, True, False]
+
+
+async def test_https_origin_drops_the_marker_https_on(mgr, net):
+    """The marker https_on (HTTPS on at a Shelly reached over http) never stays with an https
+    origin: a pin taken over from a second registry entry and a pinned device of a loaded state
+    at an http address both get the https address and lose the marker."""
+    await mgr.scan()
+    marker = {"at": 1, "sha256": "ab" * 32}
+    pin = {"sha256": "cd" * 32, "since": "2026-01-01"}
+    kept = mgr.devices[C]
+    kept.update(https_on=dict(marker), last_success=9e9)
+    assert kept["origin"].startswith("http://")
+    second = "0" * 31 + "e"
+    _second_entry(net, C, second)
+    mgr.devices[second] = {**kept, "tls": dict(pin), "last_success": 1}
+    mgr.devices[second].pop("https_on")
+    mgr._shelly_entries(net.registry(), full=True)
+    assert second not in mgr.devices and kept["tls"] == pin
+    assert kept["origin"].startswith("https://") and "new_ip" in kept and "https_on" not in kept
+    loaded = {"name": "Loaded", "origin": "http://192.168.1.40:80", "tls": dict(pin), "https_on": dict(marker)}
+    manager_core.ManagerCore._check_certificates(loaded)
+    assert loaded["origin"] == "https://192.168.1.40:443" and "https_on" not in loaded
+    plain = {"name": "Plain", "origin": "http://192.168.1.41:80", "https_on": dict(marker)}
+    manager_core.ManagerCore._check_certificates(plain)
+    assert plain["https_on"] == marker  # reached over http: the marker stays

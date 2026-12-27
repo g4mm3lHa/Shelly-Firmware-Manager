@@ -11,10 +11,12 @@ app's own options and restart. The Shellys themselves stay FakeNet."""
 import asyncio
 import contextvars
 import json
+import logging
 
 import aiohttp
 import app_options
 import data_paths
+import ha_sensors
 import main
 import manager
 import manager_core
@@ -49,6 +51,23 @@ class FakeSupervisor:
         self.open = 0
         self.post_status, self.post_answer = 200, {"result": "ok", "data": {}}
         self.info_status, self.info, self.info_requests = 200, {"result": "ok", "data": {"options": {}}}, 0
+        # Event subscriptions: socket -> {subscription ID: event type}; a refused event type
+        self.subscribers, self.refuse_event = {}, None
+        self.silent_event = None  # event type whose subscription is never confirmed
+        self.deletes, self.delete_status = [], 200
+        self.post_delay = 0.0  # seconds every POST waits before its answer (a silent Home Assistant)
+
+    async def fire(self, event_type, data=None):
+        """Send an event to every socket that subscribed to it (with data the app must not need)."""
+        for ws, subscriptions in list(self.subscribers.items()):
+            for sub_id, subscribed in subscriptions.items():
+                if subscribed == event_type and not ws.closed:
+                    event = {"event_type": event_type, "data": data or {"ip": "192.168.1.66"}, "origin": "LOCAL"}
+                    await ws.send_json({"id": sub_id, "type": "event", "event": event})
+
+    async def delete(self, request):
+        self.deletes.append((request.path, request.headers.get("Authorization")))
+        return web.json_response({"message": "Entity removed."}, status=self.delete_status)
 
     async def app_info(self, _request):
         self.info_requests += 1
@@ -62,6 +81,7 @@ class FakeSupervisor:
             await self.serve(ws)
         finally:
             self.open -= 1
+            self.subscribers.pop(ws, None)
         return ws
 
     async def serve(self, ws):
@@ -85,7 +105,14 @@ class FakeSupervisor:
             kind = call["type"]
             for message in self.before:
                 await ws.send_json(message)
-            if kind in self.reply:
+            if kind == "subscribe_events" and call["event_type"] == self.silent_event:
+                continue
+            if kind == "subscribe_events":
+                success = call["event_type"] != self.refuse_event
+                if success:
+                    self.subscribers.setdefault(ws, {})[call["id"]] = call["event_type"]
+                await ws.send_json({"id": call["id"], "type": "result", "success": success, "result": None})
+            elif kind in self.reply:
                 raw = self.reply[kind]
                 await (ws.send_bytes(raw) if isinstance(raw, bytes) else ws.send_str(raw))
             elif kind in self.failures:
@@ -96,6 +123,8 @@ class FakeSupervisor:
     async def post(self, request):
         body = await request.json() if request.can_read_body else None
         self.posts.append((request.path, request.headers.get("Authorization"), body))
+        if self.post_delay:
+            await asyncio.sleep(self.post_delay)
         return web.json_response(self.post_answer, status=self.post_status)
 
     async def __aenter__(self):
@@ -103,6 +132,7 @@ class FakeSupervisor:
         app.router.add_get("/core/websocket", self.websocket)
         app.router.add_get("/addons/self/info", self.app_info)
         app.router.add_post("/{tail:.*}", self.post)
+        app.router.add_delete("/core/api/states/{entity}", self.delete)
         self.server = TestServer(app, host="127.0.0.1")
         await self.server.start_server()
         self.url = f"http://127.0.0.1:{self.server.port}"
@@ -561,3 +591,226 @@ async def test_host_port_is_read_and_set_through_the_supervisor(ha, monkeypatch)
     assert m.host_port_known is False
     with pytest.raises(ValueError, match="Configuration tab"):
         await m.save_options({"host_port": 8098})
+
+
+async def stopped(task):
+    """Cancel a loop task and wait for its end."""
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.fixture
+def quick_loops(monkeypatch):
+    """The sensor and event loops of main without their waits."""
+    monkeypatch.setattr(main, "SENSOR_SETTLE_S", 0)
+    monkeypatch.setattr(main, "OPTION_POLL_S", 0.02)
+    monkeypatch.setattr(main, "RECONNECT_MIN_S", 0.02)
+    monkeypatch.setattr(main, "RECONNECT_MAX_S", 0.08)
+
+
+def event_connections(sup):
+    """The connections that subscribed to events (not those of the registry requests of a check)."""
+    return [c for c in sup.connections if c and c[0]["type"] == "subscribe_events"]
+
+
+def state_posts(sup):
+    return [p for p in sup.posts if p[0].startswith("/core/api/states/")]
+
+
+async def test_sensors_are_written_while_on_and_removed_when_turned_off(ha, quick_loops, caplog):
+    """While the option is on, all three states are written through the Core API of the
+    Supervisor with the token; a change wakes the loop at once. A failed write is logged
+    once until a write succeeds again. Turning the option off removes the three entities
+    once; nothing is written afterwards."""
+    m, sup = ha
+    caplog.set_level(logging.INFO, logger="sfm")
+    task = asyncio.create_task(main.run_ha_sensors(m))
+    await asyncio.sleep(0.05)
+    assert not sup.posts and not sup.deletes  # option off: nothing written, nothing removed
+    await m.save_options({"ha_sensors": True}, "alice")  # no restart: applies at once
+    await until(lambda: len(state_posts(sup)) == 3)
+    paths = [p[0].removeprefix("/core/api/states/") for p in state_posts(sup)]
+    assert sorted(paths) == sorted(ha_sensors.ENTITIES)
+    assert {p[1] for p in state_posts(sup)} == {f"Bearer {TOKEN}"}
+    assert all(set(p[2]) == {"state", "attributes"} for p in state_posts(sup))
+    sup.post_status = 500
+    m.sensors_changed.set()
+    await until(lambda: len(state_posts(sup)) == 6)
+    m.sensors_changed.set()
+    await until(lambda: len(state_posts(sup)) == 9)
+    sup.post_status = 200
+    m.sensors_changed.set()
+    await until(lambda: len(state_posts(sup)) == 12)
+    await asyncio.sleep(0.05)
+    messages = [r.getMessage() for r in caplog.records]
+    assert sum("Sensors not written to Home Assistant" in t for t in messages) == 1
+    assert sum("Sensors written to Home Assistant again" in t for t in messages) == 1
+    await m.save_options({"ha_sensors": False}, "alice")
+    await until(lambda: len(sup.deletes) == 3)
+    assert sorted(d[0].removeprefix("/core/api/states/") for d in sup.deletes) == sorted(ha_sensors.ENTITIES)
+    assert {d[1] for d in sup.deletes} == {f"Bearer {TOKEN}"}
+    m.sensors_changed.set()
+    await asyncio.sleep(0.05)
+    assert len(sup.deletes) == 3 and len(state_posts(sup)) == 12  # removed once, not written again
+    await stopped(task)
+
+
+async def test_sensors_are_refreshed_and_a_lost_home_assistant_is_no_error(ha, quick_loops, monkeypatch):
+    """The states are written again after REFRESH_S without a change; an unreachable
+    Supervisor neither stops the loop nor the removal."""
+    m, sup = ha
+    monkeypatch.setattr(ha_sensors, "REFRESH_S", 0.05)
+    m.options = {**m.options, "ha_sensors": True}
+    task = asyncio.create_task(main.run_ha_sensors(m))
+    await until(lambda: len(state_posts(sup)) >= 6)
+    await sup.server.close()
+    await asyncio.sleep(0.1)
+    m.options = {**m.options, "ha_sensors": False}
+    m.sensors_changed.set()
+    await asyncio.sleep(0.1)
+    assert not task.done()
+    await stopped(task)
+
+
+async def test_stop_turns_the_busy_sensor_off(ha, quick_loops, caplog):
+    """Cancelled at the app stop while the states are shown, the loop writes the busy sensor
+    "off" (no activity) before it ends; a Home Assistant that does not answer delays the stop by
+    at most SENSOR_STOP_S (3 s), a warning in the app log only. Option off: nothing at the stop."""
+    m, sup = ha
+    assert main.SENSOR_STOP_S <= 3
+    m.options = {**m.options, "ha_sensors": True}
+    m.reserve_check()  # a check runs: busy "on"
+    task = asyncio.create_task(main.run_ha_sensors(m))
+    await until(lambda: len(state_posts(sup)) == 3)
+    busy = [p for p in state_posts(sup) if p[0].endswith(ha_sensors.SENSOR_BUSY)]
+    assert busy[-1][2]["state"] == "on"
+    await stopped(task)
+    last = state_posts(sup)[-1]
+    assert len(state_posts(sup)) == 4 and last[0] == f"/core/api/states/{ha_sensors.SENSOR_BUSY}"
+    assert last[1] == f"Bearer {TOKEN}" and last[2]["state"] == "off" and last[2]["attributes"]["activity"] is None
+    assert last[2]["attributes"]["friendly_name"] == "Shelly Firmware Manager busy"
+    task = asyncio.create_task(main.run_ha_sensors(m))
+    await until(lambda: len(state_posts(sup)) == 7)
+    sup.post_delay = 5.0
+    main_stop = 0.1
+    m.sensors_changed.set()  # keeps one write waiting on the silent Home Assistant
+    await until(lambda: len(state_posts(sup)) == 8)
+    caplog.set_level(logging.WARNING, logger="sfm")
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(main, "SENSOR_STOP_S", main_stop)
+        await stopped(task)
+    assert loop.time() - started < 1.0 and task.cancelled()
+    assert "Busy sensor not turned off in Home Assistant" in caplog.text
+    m.options = {**m.options, "ha_sensors": False}
+    sup.post_delay = 0.0
+    count = len(state_posts(sup))
+    task = asyncio.create_task(main.run_ha_sensors(m))
+    await asyncio.sleep(0.05)
+    await stopped(task)
+    assert len(state_posts(sup)) == count
+
+
+async def test_events_start_a_check_and_rewrite_the_states(ha, quick_loops):
+    """While the option is on, one Core WebSocket subscribes to the check event and the start
+    of Home Assistant only (sign-in like the registry requests). The check event starts a full
+    check by "Home Assistant"; the start of Home Assistant and every new connection wake the
+    sensor loop. Turning the option off closes the connection."""
+    m, sup = ha
+    task = asyncio.create_task(main.run_ha_events(m))
+    await asyncio.sleep(0.05)
+    assert not sup.connections  # option off: no connection
+    m.options = {**m.options, "ha_sensors": True}
+    await until(lambda: m.sensors_changed.is_set())
+    assert sup.tokens == [TOKEN]
+    assert [(c["type"], c["event_type"]) for c in sup.connections[0]] == [
+        ("subscribe_events", ha_sensors.CHECK_EVENT), ("subscribe_events", ha_sensors.STARTED_EVENT)]
+    m.sensors_changed.clear()
+    await sup.fire(ha_sensors.STARTED_EVENT)
+    await until(lambda: m.sensors_changed.is_set())
+    await sup.fire(ha_sensors.CHECK_EVENT)
+    await until(lambda: m.ha_check is not None)
+    assert await m.ha_check is True
+    entry = last_check(m)
+    assert entry["trigger"] == "ha_event" and entry["user"] == "Home Assistant" and entry["severity"] != "error"
+    await sup.fire(ha_sensors.CHECK_EVENT)  # within the cooldown: ignored
+    await until(lambda: last_check(m)["result"].startswith("Ignored: Cooldown"))
+    m.options = {**m.options, "ha_sensors": False}
+    await until(lambda: sup.open == 0)
+    assert len(event_connections(sup)) == 1
+    await stopped(task)
+
+
+async def test_lost_event_connection_is_opened_again(ha, quick_loops, caplog):
+    """A connection closed by Home Assistant, a refused subscription or a failed sign-in is
+    opened again after a growing wait; the loss is logged once until a connection is open."""
+    m, sup = ha
+    caplog.set_level(logging.INFO, logger="sfm")
+    m.options = {**m.options, "ha_sensors": True}
+    sup.refuse_event = ha_sensors.STARTED_EVENT
+    task = asyncio.create_task(main.run_ha_events(m))
+    await until(lambda: len(sup.connections) >= 3)
+    assert not m.sensors_changed.is_set()  # never connected
+    sup.refuse_event = None
+    await until(lambda: m.sensors_changed.is_set())
+    connections = len(sup.connections)
+    for ws in list(sup.subscribers):
+        await ws.close()
+    await until(lambda: len(sup.connections) > connections and len(sup.subscribers) == 1)
+    messages = [r.getMessage() for r in caplog.records]
+    assert sum("Event connection to Home Assistant lost" in t for t in messages) == 2  # refused, then closed
+    assert sum("Listening for the check event" in t for t in messages) == 2
+    await stopped(task)
+
+
+async def test_stop_cancels_a_check_started_by_an_event(ha, quick_loops):
+    """The end of the event loop (app stop) cancels a check the event started; the check
+    saves its state like any cancelled check."""
+    m, sup = ha
+    m.options = {**m.options, "ha_sensors": True}
+    started = asyncio.Event()
+
+    async def slow_registry():
+        started.set()
+        await asyncio.sleep(30)
+
+    m._registry = slow_registry
+    task = asyncio.create_task(main.run_ha_events(m))
+    await until(lambda: m.sensors_changed.is_set())
+    await sup.fire(ha_sensors.CHECK_EVENT)
+    await asyncio.wait_for(started.wait(), 5)
+    await stopped(task)
+    assert m.ha_check.done() and not m.checking
+
+
+async def test_unconfirmed_subscription_is_opened_again_in_time(ha, quick_loops, monkeypatch, caplog):
+    """Home Assistant confirms only one subscription: after HA_WS_ANSWER_S the connection counts
+    as lost and is opened again; a confirmed connection is not cut by that limit."""
+    m, sup = ha
+    monkeypatch.setattr(main, "HA_WS_ANSWER_S", 0.2)
+    caplog.set_level(logging.INFO, logger="sfm")
+    m.options = {**m.options, "ha_sensors": True}
+    sup.silent_event = ha_sensors.STARTED_EVENT
+    task = asyncio.create_task(main.run_ha_events(m))
+    await until(lambda: len(event_connections(sup)) >= 2)
+    assert not m.sensors_changed.is_set() and "not confirmed by Home Assistant in time" in caplog.text
+    sup.silent_event = None
+    await until(lambda: m.sensors_changed.is_set())
+    connections = len(sup.connections)
+    await asyncio.sleep(0.4)
+    assert len(sup.connections) == connections and sup.open == 1
+    await stopped(task)
+
+
+@pytest.mark.parametrize(("status", "removed"), [(200, True), (404, True), (500, False)])
+async def test_removed_sensors_are_logged_only_without_an_error(ha, caplog, status, removed):
+    """The app log says that the sensors are removed only if Home Assistant took every removal
+    (an unknown entity counts as removed); otherwise only the warnings are there."""
+    m, sup = ha
+    caplog.set_level(logging.INFO, logger="sfm")
+    sup.delete_status = status
+    await main.remove_states(m)
+    messages = [r.getMessage() for r in caplog.records]
+    assert len(sup.deletes) == 3 and ("Sensors removed from Home Assistant" in messages) is removed
+    assert sum("not removed from Home Assistant" in t for t in messages) == (0 if removed else 3)

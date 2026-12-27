@@ -91,7 +91,7 @@ class Manager(Schedules):
             "step_target",
             "info_refreshed",
             "settings_error",
-            "settings_at",  # time the settings were last read from the device (tooltips of the action icons)
+            "settings_at",  # time the settings were last read completely (tooltips of the action icons)
             "error_level",
             "ota_progress",
             "ota_phase",
@@ -154,6 +154,12 @@ class Manager(Schedules):
                     "probe_blocker": self.device_busy(key),
                     # password action for several devices: {mode: {"action", "blocker"}}
                     "bulk_step": self.bulk_steps(key),
+                    # one setting for multiple devices: why each setting cannot be changed now
+                    # ({setting: code or None}; the current values are the device fields themselves)
+                    "setting_blocker": self.setting_steps(key),
+                    # why a run for multiple devices (one setting, HTTPS certificates) sends no request
+                    # to the device after its last check (asleep, unreachable, device_error; None: none)
+                    "health_blocker": self.health_blocker(key),
                     # Running downgrade: its target version (the offer of the last check stays offer_version)
                     "target": dev.get("pending_version") if dev.get("downgrade") else None,
                     "password_set": self.credentials.has_device_password(key),  # flag only

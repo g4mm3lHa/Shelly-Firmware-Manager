@@ -1614,3 +1614,263 @@ async def test_access_point_open_refused_after_a_password(client, mgr, net, monk
     refusal[0] = shelly.DeviceError("Device reports: Invalid argument (code -103)", -103, "Invalid argument")
     r = await client.post(f"/api/devices/{A}/settings", json=open_form, headers={"X-CSRF-Token": client.csrf})
     assert r.status == 409 and AP_OPEN_REFUSED.format("Invalid argument (code -103)") in await r.text()
+
+
+# ---------------------------------------------------------------------------------- One setting, several devices
+
+
+@pytest.fixture
+async def boxes(mgr, net, monkeypatch):
+    """Checked devices A, B, C whose settings live in a fake box per address: a write
+    stores the value (unless keep), may ask for a restart or fail; the read-back returns
+    the box (or fails with read_error). Counts the writes running at the same time."""
+    await mgr.scan()
+    by_origin = {f"http://{d[1]}": i for i, d in net.devices.items()}
+    box = {
+        i: {"values": {"shelly_name": "plus1", "ntp": "time.local", "eco": False, "ap": False, "ble": False,
+                       "cloud": True, "debug_ws": False, "outputs": []},
+            "restart": False, "keep": False, "fail": None, "read_error": None, "written": []}
+        for i in net.devices
+    }
+    running = {"now": 0, "max": 0}
+
+    async def write(_session, _gen, origin, changes, _auth=None):
+        item = box[by_origin[origin]]
+        running["now"] += 1
+        running["max"] = max(running["max"], running["now"])
+        await asyncio.sleep(0.02)
+        running["now"] -= 1
+        if item["fail"] is not None:
+            raise item["fail"]
+        item["written"].append(changes)
+        if not item["keep"]:
+            item["values"].update(changes)
+        return item["restart"]
+
+    async def read(_session, _gen, origin, *_args, **_kwargs):
+        item = box[by_origin[origin]]
+        if item["read_error"] is not None:
+            raise item["read_error"]
+        return dict(item["values"])
+
+    monkeypatch.setattr(shelly, "write_settings", write)
+    monkeypatch.setattr(shelly, "read_settings", read)
+    for dev_id in (A, B, C):
+        mgr.devices[dev_id].update(box[dev_id]["values"])
+    return {"box": box, "running": running}
+
+
+@pytest.mark.parametrize(
+    ("setting", "value", "devices", "confirm", "text"),
+    [
+        ("name", "x", [A], True, "Unknown setting"),
+        (["eco"], True, [A], True, "Unknown setting"),
+        ("eco", True, [A], "true", "Confirmation required"),
+        ("ap", True, [A], True, "The access point can only be turned off on multiple devices"),
+        ("ap", None, [A], True, "The access point can only be turned off on multiple devices"),
+        ("eco", "on", [A], True, "Invalid eco mode (true or false)"),
+        ("ntp", "not a host!", [A], True, "Invalid NTP server"),
+        ("eco", True, [], True, "Choose at least one device"),
+        ("eco", True, A, True, "Choose at least one device"),
+        ("eco", True, [A] * 501, True, "Choose at least one device"),
+        ("eco", True, [A, "f" * 32], True, "Unknown device in the selection"),
+        ("eco", True, [A, 5], True, "Unknown device in the selection"),
+    ],
+)
+async def test_set_settings_refuses_an_invalid_request_as_a_whole(mgr, boxes, setting, value, devices, confirm, text):
+    """Checked in the contract order before any device is contacted: nothing written, nothing logged."""
+    before = len(mgr.events.entries)
+    with pytest.raises(ValueError, match=re.escape(text)):
+        await mgr.set_settings(setting, value, devices, confirm=confirm, user="u")
+    assert all(not b["written"] for b in boxes["box"].values()) and len(mgr.events.entries) == before
+
+
+async def test_set_settings_sets_each_device_and_writes_one_log_entry(mgr, boxes):
+    """eco on A (asks for a restart), B (accepts but keeps the old value) and C (refuses):
+    each device on its own, in parallel up to max_parallel_installs, duplicates once; one
+    log entry for the run (findings sorted by name, detail without "– nothing changed"),
+    no entry per device, no restart sent."""
+    box = boxes["box"]
+    box[A]["restart"] = True
+    box[B]["keep"] = True
+    box[C]["fail"] = ShellyError("Device refused it")
+    before = len(mgr.events.entries)
+    results = await mgr.set_settings("eco", True, [A, B, C, A], confirm=True, user="admin")
+    assert results == [
+        {"id": A, "name": "Kitchen", "result": "ok", "message": "", "restart_required": True},
+        {"id": B, "name": "Hall", "result": "error", "restart_required": False,
+         "message": "The Shelly accepted the request but did not apply it (read back: off) – nothing changed"},
+        {"id": C, "name": "Garage", "result": "error", "restart_required": False,
+         "message": "Device refused it – nothing changed"},
+    ]
+    assert box[A]["written"] == [{"eco": True}] and box[B]["written"] == [{"eco": True}]
+    assert boxes["running"]["max"] == OPTIONS["max_parallel_installs"]
+    assert len(mgr.events.entries) == before + 1 and not mgr.restarting
+    entry = mgr.events.entries[-1]
+    assert {k: entry[k] for k in ("kind", "severity", "event", "setting", "value", "devices", "changed", "failed",
+                                  "skipped", "result", "user")} == {
+        "kind": "setting", "severity": "warning", "event": "run", "setting": "Eco mode", "value": "on", "devices": 3,
+        "changed": 1, "failed": 2, "skipped": 0, "result": "1 changed · 2 failed", "user": "admin"}
+    assert entry["findings"] == [
+        {"device": "Garage", "result": "error", "old": "off", "new": "on", "restart_required": None,
+         "detail": "Device refused it"},
+        {"device": "Hall", "result": "error", "old": "off", "new": "on", "restart_required": None,
+         "detail": "The Shelly accepted the request but did not apply it (read back: off)"},
+        {"device": "Kitchen", "result": "ok", "old": "off", "new": "on", "restart_required": True, "detail": None},
+    ]
+    assert mgr.devices[A]["eco"] is True and mgr.devices[B]["eco"] is False
+
+
+async def test_set_settings_writes_a_device_that_has_the_value_already(mgr, boxes):
+    """A ticked device with the target value is written again (no skip); all changed is a success."""
+    results = await mgr.set_settings("cloud", True, [A, B], confirm=True, user="u")
+    assert [r["result"] for r in results] == ["ok", "ok"]
+    assert boxes["box"][A]["written"] == [{"cloud": True}]
+    entry = mgr.events.entries[-1]
+    assert (entry["severity"], entry["result"], entry["setting"], entry["value"]) == ("success", "2 changed", "Cloud", "on")
+    assert entry["findings"][0]["old"] == "on" and entry["findings"][0]["restart_required"] is None
+
+
+async def test_set_settings_skips_devices_that_do_not_fit(mgr, boxes):
+    """Bluetooth off: a busy device, one with Bluetooth automatic and one without Bluetooth
+    are skipped with their reason – nothing is written; only skipped is a warning."""
+    mgr.restarting[A] = asyncio.Event()
+    mgr.devices[B]["ble"] = shelly.AUTO
+    mgr.devices[C]["ble"] = shelly.UNSUPPORTED
+    results = await mgr.set_settings("ble", False, [A, B, C], confirm=True, user="u")
+    assert [(r["result"], r["message"]) for r in results] == [
+        ("skipped", manager_core.BLOCKER_TEXTS["restarting"]),
+        ("skipped", "Bluetooth runs automatically – no switch"),
+        ("skipped", "not supported by this device"),
+    ]
+    assert all(not b["written"] for b in boxes["box"].values())
+    entry = mgr.events.entries[-1]
+    assert (entry["severity"], entry["result"], entry["skipped"]) == ("warning", "0 changed · 3 skipped", 3)
+    hall = next(f for f in entry["findings"] if f["device"] == "Hall")
+    assert hall == {"device": "Hall", "result": "skipped", "old": "auto", "new": "off", "restart_required": None,
+                    "detail": "Bluetooth runs automatically – no switch"}
+
+
+async def test_set_settings_unconfirmed_and_unexpected_errors_stay_per_device(mgr, boxes, caplog):
+    """NTP server (trimmed): a change that cannot be read back and an unexpected error are
+    errors of their device; nothing changed and something failed is an error entry."""
+    box = boxes["box"]
+    box[A]["read_error"] = ShellyError("Device not reachable")
+    box[B]["fail"] = RuntimeError("odd answer")
+    results = await mgr.set_settings("ntp", " pool.ntp.org ", [A, B], confirm=True, user="u")
+    assert results[0]["message"] == "Sent, but the Shelly could not be read back – check it again"
+    assert results[1]["result"] == "error" and results[1]["message"].startswith("Unexpected error (RuntimeError")
+    assert box[A]["written"] == [{"ntp": "pool.ntp.org"}]
+    entry = mgr.events.entries[-1]
+    assert (entry["severity"], entry["result"], entry["value"], entry["setting"]) == (
+        "error", "0 changed · 2 failed", "pool.ntp.org", "NTP server")
+    assert entry["findings"][1]["old"] == "time.local" and "Traceback" in caplog.text
+
+
+async def test_set_settings_turns_the_access_point_off(mgr, boxes):
+    """The access point can be turned off on several devices; a Gen1 device is skipped."""
+    mgr.devices[B]["gen"] = 1
+    boxes["box"][A]["values"]["ap"] = mgr.devices[A]["ap"] = True
+    results = await mgr.set_settings("ap", False, [A, B], confirm=True, user="u")
+    assert [r["result"] for r in results] == ["ok", "skipped"]
+    assert results[1]["message"] == "not on Gen 1"
+    assert boxes["box"][A]["written"] == [{"ap": False}] and mgr.devices[A]["ap"] is False
+
+
+async def test_set_settings_sends_nothing_to_devices_asleep_unreachable_or_with_an_error(mgr, boxes):
+    """A battery device asleep, a device not reachable and one with an error at the last check
+    are skipped with their reason (health_blocker, also in the state of every device) – no
+    request reaches them; the reasons come after the fit of the setting itself."""
+    mgr.devices[A]["status"] = manager_core.STATUS_ASLEEP
+    mgr.devices[B]["unreachable"] = True
+    mgr.devices[C].update(status=manager_core.STATUS_ERROR, device_failed=True)
+    state = {d["id"]: d for d in mgr.public_state()["devices"]}
+    assert [state[i]["health_blocker"] for i in (A, B, C)] == ["asleep", "unreachable", "device_error"]
+    assert state[A]["setting_blocker"]["eco"] == "asleep" and state[C]["setting_blocker"]["cloud"] == "device_error"
+    results = await mgr.set_settings("eco", True, [A, B, C], confirm=True, user="u")
+    assert [(r["result"], r["message"]) for r in results] == [
+        ("skipped", "battery device asleep – wake it up and check it first"),
+        ("skipped", "not reachable at the last check – check it first"),
+        ("skipped", "error at the last check – check it first"),
+    ]
+    assert all(not b["written"] for b in boxes["box"].values())
+    mgr.devices[A]["ble"] = shelly.AUTO
+    assert mgr.setting_step(A, "ble") == "ble_auto"
+    mgr.devices[A]["status"] = manager_core.STATUS_CURRENT
+    assert view_health(mgr, A) is None
+
+
+async def test_only_an_error_of_the_device_itself_at_the_last_check_blocks_a_run(mgr, net):
+    """An error of the Shelly update server at the last check (no answer, a full disk) leaves the
+    device selectable for a run (no health_blocker); an error of the device itself (a refused
+    password) makes it "not possible" (device_error) until a check succeeds; a failed installation
+    is no error of the device at its last check."""
+    net.offer_error = TimeoutError()
+    await mgr.scan()
+    dev = mgr.devices[A]
+    assert dev["status"] == manager_core.STATUS_ERROR and dev["message"].startswith("Shelly update server: ")
+    assert view_health(mgr, A) is None and dev["device_failed"] is False
+    net.offer_error = OSError(28, "No space left on device")
+    await mgr.check_device(A)
+    assert dev["status"] == manager_core.STATUS_ERROR and view_health(mgr, A) is None
+    net.offer_error = None
+    net.settings_error = shelly.AuthError("The Shelly rejected the password")
+    await mgr.check_device(A)
+    assert dev["status"] == manager_core.STATUS_ERROR and view_health(mgr, A) == "device_error"
+    assert mgr.setting_steps(A)["cloud"] == "device_error"
+    net.settings_error = None
+    await mgr.check_device(A)
+    assert view_health(mgr, A) is None and "device_failed" not in dev
+    dev["device_failed"] = True  # as if left by an earlier check
+    mgr._install_failed(dev, None, False, "Installation failed")
+    assert dev["status"] == manager_core.STATUS_ERROR and view_health(mgr, A) is None
+
+
+def view_health(mgr, device_id):
+    """health_blocker of the device as api/state delivers it."""
+    return next(d for d in mgr.public_state()["devices"] if d["id"] == device_id)["health_blocker"]
+
+
+async def test_set_settings_takes_an_empty_ntp_server_that_was_read(mgr, boxes):
+    """An NTP server without a value after a successful read of the settings is empty and fits
+    (it can be set); never read, it stays unknown – like any other setting without a value."""
+    dev = mgr.devices[A]
+    dev["ntp"] = boxes["box"][A]["values"]["ntp"] = None
+    dev["settings_at"] = 1
+    assert mgr.setting_step(A, "ntp") is None
+    results = await mgr.set_settings("ntp", "pool.ntp.org", [A], confirm=True, user="u")
+    assert results[0]["result"] == "ok" and mgr.events.entries[-1]["findings"][0]["old"] is None
+    dev.pop("settings_at")
+    dev["ntp"] = None
+    assert mgr.setting_step(A, "ntp") == "unknown_value"
+    dev["settings_at"], dev["eco"] = 1, None
+    assert mgr.setting_step(A, "eco") == "unknown_value"
+
+
+async def test_a_running_settings_write_holds_the_device(mgr, boxes, monkeypatch):
+    """While settings are written to a device it is busy ("setting"): installation, restart
+    and another change are refused, another device stays free; the hold ends with the write,
+    also after an error."""
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def hanging(_session, _gen, _origin, _changes, _auth=None):
+        started.set()
+        await release.wait()
+        raise ShellyError("Device refused it")
+
+    monkeypatch.setattr(shelly, "write_settings", hanging)
+    task = asyncio.create_task(mgr.change_settings(A, {"eco": True}, user="u"))
+    await started.wait()
+    text = manager_core.BLOCKER_TEXTS[manager_core.BLOCK_SETTING]
+    assert mgr.device_busy(A) == "setting" and mgr.install_blocker(A) == "setting" and mgr.device_busy(B) is None
+    assert view_health(mgr, A) is None
+    with pytest.raises(ShellyError, match=text):
+        await mgr.restart_device(A)
+    with pytest.raises(ShellyError, match=text):
+        await mgr.change_settings(A, {"eco": False}, user="u")
+    results = await mgr.set_settings("cloud", False, [A], confirm=True, user="u")
+    assert (results[0]["result"], results[0]["message"]) == ("skipped", text)
+    release.set()
+    with pytest.raises(ShellyError, match="Device refused it"):
+        await task
+    assert mgr.device_busy(A) is None and not mgr.setting_actions

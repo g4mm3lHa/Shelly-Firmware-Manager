@@ -1,10 +1,12 @@
 // Default configuration of a device: the "Default config" marker next to the status, its
 // line in the device details, and the dialogs to set, replace and remove it (while the
-// option "Manage default configurations" is on). The password goes to the server only in
-// the request of a dialog; no answer and no state carries it.
+// option "Manage default configurations" is on). Also the dialog "Set default config" of the
+// tab "Backups & Config" (several devices): the tick list of the devices, its password,
+// warning and required tick, then the progress and the result of that run. The password
+// goes to the server only in the request of a dialog; no answer and no state carries it.
 import {
-  $, api, attachTip, box, checkLine, checkbox, closeModal, confirmDialog, devUrl, el, field, fmt, fmtSize, formError, gateButton, input,
-  loadLocal, message, messageBody, modal, modalOpen, saveLocal, section, t, ui, valueList, warnBox,
+  $, api, attachTip, box, checkLine, checkbox, closeModal, collator, confirmDialog, devUrl, el, field, fmt, fmtSize, formError, gateButton, input,
+  loadLocal, message, messageBody, modal, modalOpen, saveLocal, section, t, tn, ui, valueList, warnBox,
 } from "./core.js";
 import {PASSWORD_MAX, featureStrip, newPasswordError} from "./device-settings.js";
 import {follow} from "./backups.js";
@@ -16,6 +18,9 @@ const TITLE = () => t("Default configuration");
 const configOf = d => d.default_config || {};
 /** True while the option is on and the device can keep one (and is listed in Home Assistant). */
 export const manageable = d => !!(ui.state && ui.state.default_config_manage) && configOf(d).supported === true && !d.removed;
+/** True while the option is on and this app keeps the password of a default configuration for a device that can no
+ *  longer keep one (its firmware dropped it): its menu entry stays, greyed out with the reason. */
+export const configLost = d => !!(ui.state && ui.state.default_config_manage) && configOf(d).supported === false && !!configOf(d).password_stored && !d.removed;
 /** "Set on <time>" (or "Set" without a time) of a set default configuration, "Not set", or null while unknown. */
 function setText(dc) {
   if (dc.exists === true) return dc.created ? t("Set on {time}", {time: fmt(dc.created)}) : t("Set");
@@ -79,11 +84,13 @@ function storedRow(typeInstead) {
  *  then "Set the current setup as default" (new password twice) or "Replace with the current
  *  setup" (its password, or the stored one), the yellow warning, the required tick and "Remove …"
  *  on the left while one is set. why: the reason it is not possible now (a message instead).
- *  While the status is not known (not read yet) only a message: setting and replacing differ.
+ *  A device that cannot keep one, or whose status is not known (not read yet: setting and
+ *  replacing differ), gets only a message.
  *  typed: the password field is shown although one is stored. */
 export function openDefaultConfig(d, why, typed = false) {
   if (why) { message(TITLE(), why, "warning", "fileCog"); return; }
   const dc = configOf(d), set = dc.exists === true, stored = set && !!dc.password_stored && !typed;
+  if (dc.supported === false) { message(TITLE(), serverText("This Shelly cannot keep a default configuration"), "warning", "fileCog"); return; }
   if (!set && dc.exists !== false) {
     message(TITLE(), t("The status of the default configuration is not known yet – check first"), "info", "fileCog"); return;
   }
@@ -189,4 +196,198 @@ function openRemove(d, typed = false) {
         "success", "fileCog");
     }});
   if (!stored) gateButton(() => pw.value.length > 0, pw);
+}
+
+// ---------------------------------------------------------------- "Set default config": several devices
+// Kind of a run that sets default configurations (backup_job.kind, type of api/backups/run)
+export const RUN_KIND = "default_config";
+// Title of the dialog of several devices, its progress and its result (also the button of the tab)
+const RUN_TITLE = () => t("Set default config");
+// What the dialog of several devices does (its intro)
+const RUN_INTRO = () => t(
+  "Each Shelly keeps a copy of its whole setup on itself; a factory reset then restores that setup instead of emptying the device. Nothing is stored in this app. Every device restarts once. Needs firmware 2.2.0 or later.",
+);
+/** True for a version from firmware 2.2.0 on, the first one with default configurations. */
+const hasFirmware = version => { const [major, minor] = String(version || "").split(".").map(Number); return major > 2 || (major === 2 && minor >= 2); };
+/** Why a device cannot get a default configuration in a run of "Set default config" now, or null
+ *  when it can (the order of the server's checks): Gen 1, no such function (firmware too old, or
+ *  not offered by the device: battery devices and models without it), status not read,
+ *  work on the device, or one is set whose password this app does not keep. */
+function runOff(d) {
+  const dc = configOf(d);
+  if (d.gen === 1) return t("not on Gen 1");
+  if (dc.supported === false) return d.battery === true || hasFirmware(d.version) ? t("not supported by this device") : t("needs firmware 2.2.0 or later");
+  if (dc.supported !== true || typeof dc.exists !== "boolean") return t("status unknown – check first");
+  if (d.default_config_blocker) return t("busy or not reachable – try again later");
+  if (dc.exists && !dc.password_stored) return t("set – its password is not stored in this app; replace it in the dialog of the device");
+  return null;
+}
+/** Second line of a device in the tick list: its generation and, while known, whether it keeps a default configuration. */
+function runSub(d) {
+  const dc = configOf(d), gen = d.gen || "?";
+  if (dc.supported !== true || typeof dc.exists !== "boolean") return `Gen ${gen}`;
+  return dc.exists ? t("Gen {gen} · default configuration set", {gen}) : t("Gen {gen} · no default configuration", {gen});
+}
+/** Devices of the dialog "Set default config" (devs: the
+ *  listed devices, sorted): a tick list like the device passwords – "All devices without a
+ *  default configuration (n of total)", the devices that fit (without one: ticked, "→ set
+ *  default configuration"; with one and its stored password: not ticked, "set on <time> –
+ *  tick to replace it", ticked "→ replace with the current setup"), then "n not possible"
+ *  collapsed with the reason per device. Below it (extra) the section "Password" (new
+ *  password twice, only while a device without a default configuration is ticked), the
+ *  yellow box, the required tick and the error line. Returns {list, extra, inputs (to watch
+ *  for the action button), count() (ticked devices),
+ *  ready() (tick given, passwords typed where needed), start() (checks the entries and
+ *  starts the run; false: refused, the error stays in the dialog)}. */
+function defaultConfigChoice(devs) {
+  const fit = devs.filter(d => !runOff(d)), unfit = devs.filter(d => runOff(d));
+  const fresh = fit.filter(d => configOf(d).exists === false);
+  const rows = fit.map(d => {
+    const set = configOf(d).exists === true, cb = input("checkbox", {checked: !set}), step = el("span");
+    // Right of the name: what happens to a ticked device; an unticked one with a default configuration says how to replace it
+    const sync = () => {
+      step.className = cb.checked ? "bulk-step" : "sub";
+      step.textContent = cb.checked ? (set ? t("→ replace with the current setup") : t("→ set default configuration"))
+        : set ? t("set on {time} – tick to replace it", {time: configOf(d).created ? fmt(configOf(d).created) : "–"}) : "";
+    };
+    sync();
+    const node = box("div", "bulk-row", box("label", "check", cb, box("span", "bulk-dev", el("span", d.name || "?", "name"),
+      el("span", runSub(d), "sub"))), step);
+    return {d, cb, set, sync, node};
+  });
+  const offRow = d => box("div", "bulk-row off", box("label", "check", input("checkbox", {disabled: true}),
+    box("span", "bulk-dev", el("span", d.name || "?", "name"), el("span", runSub(d), "sub"))), el("span", runOff(d), "sub"));
+  const freshRows = rows.filter(r => !r.set);
+  const all = input("checkbox", {checked: freshRows.length > 0, disabled: !freshRows.length});
+  all.onchange = () => { for (const r of freshRows) { r.cb.checked = all.checked; r.sync(); } };
+  for (const r of rows) r.cb.addEventListener("change", () => { r.sync(); all.checked = freshRows.length > 0 && freshRows.every(x => x.cb.checked); });
+  const rest = el("details", null, "bulk-off");
+  rest.append(el("summary", tn(unfit.length, "1 not possible", "{n} not possible")), ...unfit.map(offRow));
+  const list = box("div", "bulk-list", box("label", "check bulk-all", all, " " + t("All devices without a default configuration ({n} of {total})",
+    {n: fresh.length, total: devs.length})), ...rows.map(r => r.node), unfit.length ? rest : null);
+  if (!devs.length) list.replaceChildren(el("p", t("No devices yet – they are found by the check."), "hint"));
+  const ticked = () => rows.filter(r => r.cb.checked);
+  const typed = () => ticked().some(r => !r.set);
+  // The password: once for every ticked device without a default configuration (twice to rule out a typing error)
+  const pw = passwordInput(), again = passwordInput(), {line, show: showError} = formError();
+  const kept = !!(ui.state && ui.state.default_config_passwords_store);
+  const password = section(t("Password"), field(t("New password for the default configurations"), pw), field(t("Repeat the password"), again),
+    el("p", [t("Every ticked device without a default configuration gets this password; it is needed later to replace or remove it."),
+      kept ? t("It is stored encrypted in this app (setting “Store passwords of default configurations”). Devices that are replaced use their stored password.")
+        : t("This app does not store it; storing can be turned on in Settings (“Store passwords of default configurations”)."), LOST()].join(" "), "hint"));
+  const note = warnBox([t("The devices restart one after the other; their outputs follow the power-on action."),
+    t(
+      "After a factory reset a device comes back with this setup, including the Wi-Fi access data. Remove the default configuration before you pass a device on.",
+    )]);
+  const [ack, ackLabel] = checkbox(t("I understand that the devices restart now and that a factory reset no longer empties them"));
+  const extra = [password, note, ackLabel, line];
+  const syncPassword = () => { password.hidden = !typed(); };
+  list.addEventListener("change", syncPassword); syncPassword();
+  const start = async () => {
+    const ids = ticked().map(r => r.d.id), needed = typed();
+    const wrong = needed && newPasswordError(pw.value, again.value);
+    if (wrong) { showError(wrong); return false; }
+    try {
+      await api("api/backups/run", {devices: ids, type: RUN_KIND, acknowledged: true, ...(needed ? {password: pw.value} : {})});
+    } catch (e) { showError(e.message); return false; }
+    return true;
+  };
+  return {list, extra, inputs: [list, pw, again, ack], count: () => ticked().length,
+    ready: () => ack.checked && (!typed() || (pw.value.length > 0 && again.value.length > 0)), start};
+}
+/** Dialog "Set default config" of the tab "Backups & Config" (title icon file-cog): what a default
+ *  configuration is, the tick list of defaultConfigChoice with its password, yellow box and required
+ *  tick, Cancel and the blue "Set on n devices" (enabled once a device is ticked and the entries are
+ *  complete); it starts the run and shows its progress (openDefaultRun). back: where the result returns to. */
+export function openSetDefaultConfig(back) {
+  const devs = ((ui.state && ui.state.devices) || []).filter(d => !d.removed).sort((a, b) => collator.compare(String(a.name), String(b.name)));
+  const config = defaultConfigChoice(devs);
+  modal(RUN_TITLE(), [
+    el("p", RUN_INTRO(), "hint"), section(t("Devices"), config.list), ...config.extra],
+  [{text: t("Cancel")}, {text: "", kind: "primary", action: async () => { if (await config.start()) openDefaultRun(back); }}], "fileCog");
+  const go = gateButton(() => config.count() > 0 && config.ready(), ...config.inputs);
+  const sync = () => { go.textContent = tn(config.count(), "Set on {n} device", "Set on {n} devices"); };
+  config.list.addEventListener("change", sync); sync();
+}
+/** Text of a device whose default configuration was not set: the device's numbers when the
+ *  setup does not fit, else the server's reason. */
+function notSet(r) {
+  const big = r.too_big && r.too_big.needed && r.too_big.limit
+    ? `${t("Not enough space on the device: the setup needs {needed}, the default configuration may take up to {limit}.",
+      {needed: fmtSize(r.too_big.needed), limit: fmtSize(r.too_big.limit)})} ${t("Nothing was changed and the device was not restarted.")}` : null;
+  return t("Not set – {error}", {error: big || serverText(r.detail || "–")});
+}
+/** True for a device that got a default configuration in the run while its new password could not be stored (detail: the error). */
+const notStored = r => (r.result === "set" || r.result === "replaced") && !!r.detail;
+/** One device of the run as a line of the list: set, replaced (green; yellow with the error when its
+ *  password could not be stored), skipped (yellow, its reason) or not set (red). */
+function runLine(r) {
+  if (notStored(r)) {
+    return checkLine("warn", r.device, `${t("The password could not be stored in this app – keep it in a safe place.")} ${serverText(r.detail)}`);
+  }
+  if (r.result === "set") return checkLine("ok", r.device, t("Default configuration set · confirmed by the device"));
+  if (r.result === "replaced") return checkLine("ok", r.device, t("Replaced with the current setup · confirmed by the device"));
+  if (r.result === "skipped") return checkLine("warn", r.device, t("Skipped: {reason}", {reason: serverText(r.detail || "–")}));
+  return checkLine("err", r.device, notSet(r));
+}
+/** Lines of the run in the chosen order: the devices done so far, then (while it runs) the
+ *  device at work with its step (spinner); devices still waiting are not listed. */
+function runLines(job) {
+  const done = new Map((job.results || []).map(r => [r.id, r])), lines = [];
+  for (const d of job.devices || []) {
+    const r = done.get(d.id), step = job.steps && job.steps[d.id];
+    if (r) { lines.push(runLine(r)); done.delete(d.id); }
+    else if (step && !job.finished) {
+      lines.push(checkLine("run", d.name, step === "restart" ? t("Restart – waiting for the device …") : t("Requested from the device")));
+    }
+  }
+  return [...lines, ...[...done.values()].map(runLine)];
+}
+/** Devices of a finished run that now keep a default configuration, and how many of them were replaced. */
+function runCounts(job) {
+  const results = job.results || [];
+  return {done: results.filter(r => r.result === "set" || r.result === "replaced").length, k: results.filter(r => r.result === "replaced").length};
+}
+/** "n of m devices now have a default configuration of today's setup (k replaced)." of a finished run (also the bar of the tab). */
+export function runSummary(job) {
+  const {done, k} = runCounts(job);
+  return tn(job.total, "{done} of {n} device now has a default configuration of today's setup ({k} replaced).",
+    "{done} of {n} devices now have a default configuration of today's setup ({k} replaced).", {done, k});
+}
+/** Running text of the run ("Setting default configurations … x of n devices"; also the bar of the tab). */
+export const runProgress = job => t("Setting default configurations … {x} of {n} devices", {x: job.done, n: job.total});
+/** Progress of a run of default configurations (dialog "Set default config"): bar with "x of n
+ *  devices", the devices done so far and the one at work with its step; it can be closed, the
+ *  run goes on. Then the result: the count, one line per device, where the new password is
+ *  and what a factory reset now does. Closing the result forgets the run on the server; back:
+ *  where the dialog returns to then. */
+export function openDefaultRun(back) {
+  const title = RUN_TITLE(), status = el("span"), bar = el("progress"), list = el("ul", null, "prechk");
+  const head = box("div", "progress bk-progress", el("span", null, "spinner"), status, bar);
+  head.setAttribute("role", "status");
+  modal(title, [head, section(t("Result"), list),
+    el("p", t("One device after the other; each restarts once. You can close this dialog, the work goes on."), "hint")],
+  [{text: t("Close"), cancel: true}], "fileCog");
+  follow(head, s => {
+    const job = s.backup_job;
+    if (!job || job.kind !== RUN_KIND) { closeModal(); return true; }
+    const lines = runLines(job);
+    if (!job.finished) {
+      list.replaceChildren(...lines); list.parentNode.hidden = !lines.length;
+      status.textContent = runProgress(job); bar.max = job.total; bar.value = job.done;
+      return false;
+    }
+    const results = job.results || [], {done} = runCounts(job);
+    // Where the new password is; none when it could not be stored for a device (its line says so)
+    const typed = results.some(r => r.result === "set") && !results.some(notStored);
+    const close = async () => { await api("api/backups/run/clear", {}).catch(() => {}); await back(); };
+    modal(title, [messageBody(runSummary(job), done === job.total ? "success" : done ? "warning" : "error"),
+      section(t("Result"), box("ul", "prechk", ...lines)),
+      typed ? el("p", job.password_stored ? t("The new password is stored encrypted in this app and used automatically.")
+        : t("Keep the password in a safe place: this app does not store it."), "hint") : null,
+      done ? el("p", t("A factory reset restores today's setup on these devices. Remove the default configuration before you pass a device on."),
+        "hint") : null]
+      .filter(Boolean), [{text: t("Close"), kind: "primary", cancel: true, action: close}], "fileCog");
+    return true;
+  });
 }

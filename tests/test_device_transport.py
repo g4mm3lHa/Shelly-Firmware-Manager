@@ -10,7 +10,11 @@ its pin, another certificate is "changed", no pin is "not trusted" before any
 connection, redirects stay refused. Last part: the Gen1 write-back of a backup restore
 over the same requests, the upload of a device backup to a device with a request body
 limit (HTTP 413: smaller blocks), and the command of a device backup restore that never
-reaches the device or gets no answer."""
+reaches the device or gets no answer. No request and no WebSocket handshake names an origin
+(firmware 2.2.2: refused as cross-origin), and a device without the methods of device
+backups and default configurations is named as such. The dialog of one setting
+(Manager.refresh_settings) sends only the requests whose values it shows. A Device settings
+run whose write loses its answer reads the setting back (Manager.set_settings)."""
 
 import asyncio
 import base64
@@ -21,12 +25,18 @@ import re
 
 import aiohttp
 import device_tls
+import manager_devices
 import pytest
 import shelly
 import shelly_backup
 from aiohttp import web
 from aiohttp.test_utils import TestServer
-from fake_shelly import FakeGen1
+from conftest import A
+from fake_shelly import NATIVE_KEY, FakeGen1, native_zip
+from main import USER_AGENT
+
+# The real functions: the net fixture (Manager tests) replaces them in every test that uses it
+REAL_DEVICE_INFO, REAL_READ_SETTINGS = shelly.device_info, shelly.read_settings
 
 REALM = "shellyplus1-a8032ab12345"  # Gen2+ device ID, also the Digest realm
 PASSWORD = "pw-1"
@@ -47,7 +57,8 @@ class FakeDevice:
     routes: path -> answer (a dict becomes JSON, a web.Response is sent as it is, a
     callable gets the request and its JSON body and may be a coroutine; "*" answers
     every other path). Every request is recorded as
-    (method, path with query, Authorization header, JSON body). With a password
+    (method, path with query, Authorization header, JSON body), its headers in headers.
+    With a password
     every path but /shelly asks for it like the real devices: Gen2+ with a Digest
     challenge (a new nonce each time, SHA-256), Gen1 with Basic; the server checks
     the answer itself. realm is the Digest realm the device challenges with and binds
@@ -65,6 +76,7 @@ class FakeDevice:
         self.realm = realm
         self.routes = dict(routes or {})
         self.requests = []
+        self.headers = []
         self.nonces = []
 
     def authorized(self, request, header):
@@ -100,6 +112,7 @@ class FakeDevice:
         body = await request.json() if request.can_read_body else None
         header = request.headers.get("Authorization")
         self.requests.append((request.method, request.path_qs, header, body))
+        self.headers.append(request.headers)
         if self.blocked is not None and self.blocked(header is not None, body):
             return web.Response(status=429, text="Too Many Requests")
         if self.password is not None and request.path != "/shelly" and not self.authorized(request, header):
@@ -242,6 +255,121 @@ async def test_every_request_of_a_settings_read_answers_its_own_challenge(sessio
     assert [o["key"] for o in settings["outputs"]] == ["switch:0"]
     methods = [b["method"] for _m, _p, h, b in dev.requests if h]
     assert methods == list(results) and len(dev.requests) == 2 * len(results) and len(dev.nonces) == len(results)
+
+
+# Status and script list of the device of the dialog tests: connected to the cloud, proxy script running
+DIALOG_RESULTS = {
+    "Cloud.GetStatus": {"connected": True},
+    "Shelly.GetStatus": {"cloud": {"connected": True}, "ble": {"flags": ["scanning"]}},
+    "Script.List": {"scripts": [{"name": "aioshelly_ble_integration", "running": True}]},
+}
+BLE_ON, BLE_AUTO = {"enable": True}, {"rpc": {"enable": False}}  # a switch; firmware 2.0+: automatic
+READ_AT = 1000  # settings_at of the known device before a dialog opens
+
+
+@pytest.fixture
+async def dialog(mgr, session, monkeypatch):
+    """dialog(setting, password, cloud, ble, stored) opens the dialog of a setting for device A
+    over the real transport: a Gen2+ Shelly with that configuration (NTP server "new.local"),
+    known with the stored values. Returns (answer, entry of the device, names of all requests)."""
+    await mgr.scan()
+    monkeypatch.setattr(shelly, "device_info", REAL_DEVICE_INFO)
+    monkeypatch.setattr(shelly, "read_settings", REAL_READ_SETTINGS)
+    mgr.session = session
+
+    async def open_dialog(setting=None, password=None, cloud=True, ble=BLE_ON, stored=None):
+        dev = mgr.devices[A]
+        dev.pop("settings_error", None)
+        dev.update(gen=2, shelly_id=REALM, ntp="old.local", cloud=True, cloud_connected=False, ble=True,
+                   ble_proxy=False, ble_active=None, settings_at=READ_AT)
+        dev.update(stored or {})
+        if password:
+            mgr.credentials.store(A, mgr.credentials.candidate(2, REALM, password))
+        config = {"sys": {"device": {"eco_mode": True}, "sntp": {"server": "new.local"}}, "cloud": {"enable": cloud},
+                  "ble": ble}
+        routes = {"/shelly": {**GEN2_INFO, "mac": dev["mac"], "auth_en": password is not None},
+                  "/rpc": rpc_by_method({"Shelly.GetConfig": config, **DIALOG_RESULTS})}
+        async with FakeDevice(password=password, routes=routes) as device:
+            dev["origin"] = device.origin
+            answer = await mgr.refresh_settings(A, *([] if setting is None else [setting]))
+        return answer, dev, [b["method"] if b else path for _m, path, _h, b in device.requests]
+
+    return open_dialog
+
+
+@pytest.mark.parametrize("password", [None, PASSWORD], ids=["open", "password"])
+@pytest.mark.parametrize(("setting", "ble", "methods"), [
+    *((setting, BLE_ON, []) for setting in ("name", "ntp", "aop", "eco", "debug_ws", "ap")),
+    ("cloud", BLE_ON, ["Cloud.GetStatus"]),
+    ("ble", BLE_ON, ["Script.List"]),
+    (None, BLE_ON, ["Cloud.GetStatus", "Script.List"]),
+    ("eco", BLE_AUTO, []),
+    ("cloud", BLE_AUTO, ["Shelly.GetStatus"]),  # one status of all components instead of the cloud status
+    ("ble", BLE_AUTO, ["Shelly.GetStatus", "Script.List"]),
+    (None, BLE_AUTO, ["Shelly.GetStatus", "Script.List"]),
+])
+async def test_dialog_of_a_setting_reads_only_what_it_shows(dialog, password, setting, ble, methods):
+    """Cloud and Bluetooth on: /shelly and Shelly.GetConfig always, the cloud status and the
+    script list only for the dialog that shows them – 2 or 3 requests instead of 4, with a
+    device password 3 or 5 instead of 7 (every RPC once more with the signature). Values not
+    read are missing in the answer, stay as stored and do not count as read now."""
+    answer, dev, asked = await dialog(setting, password, ble=ble, stored={"ble": shelly.AUTO if ble is BLE_AUTO else True})
+    times = 2 if password else 1
+    assert asked == ["/shelly"] + [m for m in ["Shelly.GetConfig", *methods] for _ in range(times)]
+    assert answer["ntp"] == dev["ntp"] == "new.local" and answer["eco"] is True
+    cloud_read = "Cloud.GetStatus" in methods or "Shelly.GetStatus" in methods
+    ble_read = "Script.List" in methods
+    assert ("cloud_connected" in answer, "ble_proxy" in answer) == (cloud_read, ble_read)
+    assert (dev["cloud_connected"], dev["ble_proxy"]) == (cloud_read, ble_read)  # stored False, read True
+    assert (dev["settings_at"] > READ_AT) is (cloud_read and ble_read)
+
+
+async def test_dialog_takes_what_the_configuration_decides(dialog):
+    """Cloud and Bluetooth off by Shelly.GetConfig: the values that depend on them end like
+    after a full read, without a further request, so the read counts as complete."""
+    answer, dev, asked = await dialog("eco", cloud=False, ble={"enable": False},
+                                      stored={"cloud_connected": True, "ble_proxy": True, "ble_active": True})
+    assert asked == ["/shelly", "Shelly.GetConfig"]
+    for values in (answer, dev):
+        assert (values["cloud"], values["cloud_connected"]) == (False, None)
+        assert (values["ble"], values["ble_proxy"], values["ble_active"]) == (False, False, None)
+    assert dev["settings_at"] > READ_AT
+
+
+@pytest.mark.parametrize(("setting", "stored", "ble"), [
+    ("eco", {"cloud": False, "cloud_connected": None}, BLE_ON),
+    ("ntp", {"ble": False}, BLE_ON),
+    ("cloud", {"ble": True}, BLE_AUTO),
+], ids=["cloud", "bluetooth", "bluetooth automatic"])
+async def test_dialog_reads_everything_after_a_switch_was_turned_on_meanwhile(dialog, setting, stored, ble):
+    """Cloud or Bluetooth is on in another way than stored: the value that would be left out
+    belongs to the old state, so everything is read instead of showing it."""
+    answer, dev, asked = await dialog(setting, ble=ble, stored=stored)
+    status = "Shelly.GetStatus" if ble is BLE_AUTO else "Cloud.GetStatus"
+    assert asked[-3:] == ["Shelly.GetConfig", status, "Script.List"]
+    for values in (answer, dev):
+        assert values["cloud_connected"] is True and values["ble_proxy"] is True
+        assert values["ble_active"] is (True if ble is BLE_AUTO else None)
+    assert dev["settings_at"] > READ_AT
+
+
+async def test_dialog_of_a_switch_turned_on_meanwhile_reads_only_its_own_value(dialog):
+    """The cloud dialog finds the cloud on: its connection is read anyway, nothing more."""
+    _answer, dev, asked = await dialog("cloud", stored={"cloud": False, "cloud_connected": None})
+    assert asked == ["/shelly", "Shelly.GetConfig", "Cloud.GetStatus"] and dev["cloud_connected"] is True
+
+
+@pytest.mark.parametrize("stored", [
+    {"settings_error": {"message": "Device not reachable", "severity": "warning"}}, {"settings_at": None},
+], ids=["last read failed", "never read"])
+async def test_dialog_reads_everything_while_the_values_are_not_confirmed(dialog, stored):
+    """After a failed read (or before the first one) any dialog reads everything: only then
+    the error mark ends, otherwise values that were not read would count as confirmed."""
+    answer, dev, asked = await dialog("eco", stored=stored)
+    assert asked == ["/shelly", "Shelly.GetConfig", "Cloud.GetStatus", "Script.List"]
+    assert answer["cloud_connected"] is dev["cloud_connected"] is True
+    assert answer["ble_proxy"] is dev["ble_proxy"] is True
+    assert "settings_error" not in dev and dev["settings_at"] > READ_AT
 
 
 async def test_password_missing(session):
@@ -1037,3 +1165,433 @@ async def test_answers_with_a_given_pin(session, device_certificate, other_certi
         with pytest.raises(shelly.CertificateChangedError):
             await shelly.answers(session, dev.origin, other_certificate.sha256)
         assert device_tls.pin_for(dev.origin) is None
+
+
+# ---------------------------------------------------------------- Expired nonces and the wait for a restart
+
+
+class StaleDevice(FakeDevice):
+    """A Gen2+ device with a password whose signed requests may be refused although the
+    password is right. refuse(number, body) -> challenge parameters or None, asked for every
+    signed request with the right password (number counts them from 0): a dict refuses it
+    with a new challenge carrying these extra parameters (e.g. {"stale": "true"}, or {} for
+    a challenge like any other – the nonce of the process before a restart); None lets it
+    pass. refused: the numbers of the refused signed requests."""
+
+    def __init__(self, refuse, **kwargs):
+        super().__init__(password=PASSWORD, **kwargs)
+        self.refuse, self.signed, self.refused, self.extra = refuse, 0, [], None
+
+    def authorized(self, request, header):
+        if not super().authorized(request, header):
+            return False
+        number, self.signed = self.signed, self.signed + 1
+        self.extra = self.refuse(number, self.requests[-1][3])
+        if self.extra is None:
+            return True
+        self.refused.append(number)
+        return False
+
+    def ask_password(self):
+        answer = super().ask_password()
+        if self.extra:
+            challenge = answer.headers["WWW-Authenticate"]
+            answer.headers["WWW-Authenticate"] = challenge + "".join(f", {k}={v}" for k, v in self.extra.items())
+            self.extra = None
+        return answer
+
+
+@pytest.mark.parametrize(("refusals", "stale", "ok", "requests"), [
+    (1, "true", True, 3),     # expired nonce: one repeat with the new one
+    (1, "TRUE", True, 3),     # the value in any case
+    (2, "true", False, 3),    # expired twice: the second is the rejected password
+    (1, "false", False, 2),   # stale=false: a rejected password as before
+    (1, None, False, 2),      # no stale parameter: a rejected password as before
+])
+async def test_signed_request_refused_for_an_expired_nonce_is_repeated_once(session, refusals, stale, ok, requests):
+    """A 401 with stale=true to the signed request (the password was right, the nonce had
+    expired, e.g. the device restarted in between): exactly one repeat, signed for the new
+    nonce with SHA-256; a second refusal, or one without stale=true, is the rejected
+    password and nothing more is sent."""
+    extra = {} if stale is None else {"stale": stale}
+    async with StaleDevice(lambda number, _body: extra if number < refusals else None,
+                           routes={"/rpc": rpc({"uptime": 5})}) as dev:
+        if ok:
+            assert await shelly.device_rpc(session, dev.origin, "Sys.GetStatus", None, gen2_auth()) == {"uptime": 5}
+        else:
+            with pytest.raises(shelly.AuthError, match="rejected the password"):
+                await shelly.device_rpc(session, dev.origin, "Sys.GetStatus", None, gen2_auth())
+    headers = [h for _m, _p, h, _b in dev.requests]
+    assert len(headers) == requests and headers[0] is None and all(h.startswith("Digest ") for h in headers[1:])
+    assert all("algorithm=SHA-256" in h for h in headers[1:])
+    nonces = [dict((m[0], m[1] or m[2]) for m in DIGEST_RE.findall(h))["nonce"] for h in headers[1:]]
+    assert nonces == dev.nonces[: len(nonces)] and len(set(nonces)) == len(nonces)  # each one its own new nonce
+
+
+async def test_request_sent_only_once_is_never_repeated_for_an_expired_nonce(session):
+    """A request that may travel only once (signed from the start for the challenge of the
+    request before it): a 401 with stale=true is the rejected password, nothing is repeated."""
+    async with StaleDevice(lambda _number, _body: {"stale": "true"}, routes={"/rpc": rpc({})}) as dev:
+        presigned = await shelly._challenge(session, dev.origin)
+        with pytest.raises(shelly.AuthError, match="rejected the password"):
+            await shelly._call(session, dev.origin, "/rpc", gen2_auth(), body={"id": 1, "method": "Sys.GetStatus"},
+                               once=True, presigned=presigned)
+    assert [h is not None for _m, _p, h, _b in dev.requests] == [False, True]
+
+
+async def test_websocket_update_refused_for_an_expired_nonce_is_signed_once_more():
+    """Shelly.Update over the RPC WebSocket: code 401 to the signed frame whose challenge
+    carries stale true is answered with one more frame signed for the new nonce; a second
+    such refusal is the rejected password, and so is code 401 without stale."""
+    async def run(refusals, stale):
+        frames = []
+
+        async def handler(request):
+            ws = web.WebSocketResponse()
+            await ws.prepare(request)
+            async for msg in ws:
+                frame = json.loads(msg.data)
+                frames.append(frame)
+                auth = frame.get("auth")
+                nonce = str(len(frames))
+                challenge = {"auth_type": "digest", "nonce": nonce, "realm": REALM, "algorithm": "SHA-256"}
+                signed = sum(1 for f in frames if "auth" in f)
+                if auth is None or signed <= refusals:
+                    if auth is not None and stale is not None:
+                        challenge["stale"] = stale
+                    await ws.send_json({"id": frame["id"], "src": REALM, "error": {
+                        "code": 401, "message": json.dumps(challenge)}})
+                    continue
+                ha1 = sha256(f"admin:{REALM}:{PASSWORD}")
+                expected = sha256(f"{ha1}:{auth['nonce']}:{auth['nc']}:{auth['cnonce']}:auth:"
+                                  f"{sha256('dummy_method:dummy_uri')}")
+                assert auth["response"] == expected and auth["nonce"] == str(len(frames) - 1)
+                await ws.send_json({"id": frame["id"], "src": REALM, "result": None})
+            return ws
+
+        app = web.Application()
+        app.router.add_get("/rpc", handler)
+        async with TestServer(app, host="127.0.0.1") as server:
+            origin = str(server.make_url("")).rstrip("/")
+            async with shelly.OtaChannel(origin, gen2_auth()) as channel:
+                try:
+                    return await channel.update("http://h/x.zip"), frames
+                except shelly.AuthError as err:
+                    return str(err), frames
+
+    answer, frames = await run(1, True)
+    assert answer is True and [f["id"] for f in frames] == [1, 2, 3] and [f["auth"]["algorithm"] for f in frames[1:]] == [
+        "SHA-256", "SHA-256"]
+    answer, frames = await run(1, "true")
+    assert answer is True and len(frames) == 3
+    for refusals, stale in ((2, True), (1, None), (1, False)):
+        answer, frames = await run(refusals, stale)
+        assert "rejected the password" in answer and len(frames) == (3 if stale else 2)
+
+
+def restarting_device(refuse=(), ready=0, blocked=False, stale=False):
+    """Routes and a StaleDevice for native_create (kind "native") or default_config_create
+    ("default") over HTTP. The reboot command restarts the device: its uptime counts from
+    then (before: 100000 s). Sys.GetStatus after the restart reports the new backup or
+    default configuration from its ready-th answer on (counted from 0). refuse: the
+    numbers of the signed Sys.GetStatus requests after the restart that are refused with a
+    challenge like any other (the nonce of the process before the restart); blocked: those
+    get HTTP 429 instead (the sign-in block); stale: the refusals carry stale=true (the
+    transport repeats the request once, signed for the new nonce)."""
+    loop = asyncio.get_running_loop()
+    state = {"since": None, "status": 0, "signed": 0}
+    archive = native_zip()
+
+    def after_restart(body):
+        return state["since"] is not None and body is not None and body.get("method") == "Sys.GetStatus"
+
+    def counted(_number, body):
+        if not after_restart(body):
+            return None
+        number, state["signed"] = state["signed"], state["signed"] + 1
+        if number not in refuse:
+            return None
+        return {"stale": "true"} if stale else {}
+
+    def answer(_request, body):
+        method = body["method"]
+        if method == "Shelly.Reboot":
+            state["since"] = loop.time()
+            result = None
+        elif method == "Sys.CreateBackup":
+            result = {"key": NATIVE_KEY}
+        elif method == "Sys.CreateDefaultConfig":
+            result = None
+        elif method == "Sys.DownloadBackup":
+            result = {"data": base64.b64encode(archive).decode(), "left": 0}
+        else:
+            assert method == "Sys.GetStatus"
+            done = state["since"] is not None and state["status"] >= ready
+            if state["since"] is not None:
+                state["status"] += 1
+            uptime = 100000 if state["since"] is None else loop.time() - state["since"]
+            created = 1_800_000_100 if done else 1_800_000_000
+            result = {"uptime": uptime, "backup": {"created": created},
+                      "default_config": {"exists": done, "created": created if done else None}}
+        return {"id": body["id"], "src": REALM, "result": result}
+
+    block = (lambda signed, body: signed and after_restart(body)) if blocked else None
+    return StaleDevice(counted, routes={"/rpc": answer}, blocked=block), archive
+
+
+async def create(session, kind, device):
+    """native_create or default_config_create on the device over the real transport."""
+    target = shelly_backup.Target(session, 2, device.origin, gen2_auth())
+    if kind == "native":
+        return await shelly_backup.native_create(target, lambda _step: None)
+    return await shelly_backup.default_config_create(target, "Def-Config pass 42", lambda _step: None)
+
+
+@pytest.mark.parametrize("kind", ["native", "default"])
+@pytest.mark.parametrize(("refuse", "ready", "blocked", "stale", "error", "refused"), [
+    ((0,), 0, False, False, None, 1),                         # the first one after the restart: not ready yet
+    ((0,), 2, False, False, None, 1),                         # once, confirmed two rounds later
+    ((0,), 0, False, True, None, 1),                          # expired nonce: repeated by the transport at once
+    ((0, 1, 2), 3, False, False, "rejected the password", 2),  # refused twice in a row: the password
+    ((1,), 2, False, False, "rejected the password", 1),      # after the restart was seen: the password at once
+    ((), 0, True, False, "temporarily blocks sign-ins", 0),    # the sign-in block (429): at once
+], ids=["once", "once-then-later", "stale", "twice", "after-restart-seen", "blocked"])
+async def test_refused_sign_in_while_waiting_for_the_restart(session, monkeypatch, kind, refuse, ready, blocked, stale,
+                                                             error, refused):
+    """Device backup and default configuration over the real transport: a signed status
+    request refused right after the restart (its nonce came from the process before the
+    restart) only means "not ready yet" – the wait goes on and the device confirms it. A
+    refusal after the restart was seen (its uptime was read with the password), a second
+    refusal in a row or the sign-in block (429) ends the wait with the error; at most two
+    refused attempts reach the device."""
+    monkeypatch.setattr(shelly_backup, "RESTART_FIRST_S", 0)
+    monkeypatch.setattr(shelly_backup, "RESTART_POLL_S", 0.05)
+    monkeypatch.setattr(shelly_backup, "NATIVE_WAIT_S", 2)
+    device, archive = restarting_device(refuse, ready, blocked, stale)
+    async with device as dev:
+        if error is None:
+            result = await create(session, kind, dev)
+            if kind == "native":
+                assert result == (archive, NATIVE_KEY)
+            else:
+                assert result[0]["exists"] is True and result[0]["created"] == 1_800_000_100
+        else:
+            with pytest.raises(shelly.AuthError, match=error):
+                await create(session, kind, dev)
+    assert len(dev.refused) == refused
+    statuses = [h for _m, _p, h, b in dev.requests if b and b["method"] == "Sys.GetStatus" and h]
+    if blocked:
+        assert len(statuses) == 2  # the one before the restart and the blocked one, nothing after it
+
+
+# ---------------------------------------------------------------- Firmware 2.2.2
+
+
+def cross_origin(headers):
+    """The headers of a request that name an origin (firmware 2.2.2 refuses another one than its own on /rpc)."""
+    return [name for name in ("Origin", "Referer") if name in headers]
+
+
+async def test_no_http_request_names_an_origin():
+    """Requests as the app sends them (session of main): no Origin and no Referer reach the
+    device – /shelly, an RPC call unsigned and signed, the signed repeat after a stale
+    nonce, the challenge request, a GET of the RPC endpoint."""
+    async with (
+        aiohttp.ClientSession(headers={"User-Agent": USER_AGENT}, trust_env=False) as session,
+        StaleDevice(lambda number, _body: {"stale": "true"} if number == 0 else None,
+                    routes={"/shelly": GEN2_INFO, "/rpc": rpc({}), "*": GEN2_INFO}) as dev,
+    ):
+        await shelly.answers(session, dev.origin)
+        await shelly.device_rpc(session, dev.origin, "Sys.GetStatus", auth=gen2_auth())
+        assert await shelly._challenge(session, dev.origin)
+        await shelly.device_get(session, dev.origin, "/rpc/Shelly.GetDeviceInfo", gen2_auth())
+    assert [(m, p, h is not None) for m, p, h, _b in dev.requests] == [
+        ("GET", "/shelly", False), ("POST", "/rpc", False), ("POST", "/rpc", True), ("POST", "/rpc", True),
+        ("POST", "/rpc", False), ("GET", "/rpc/Shelly.GetDeviceInfo", False), ("GET", "/rpc/Shelly.GetDeviceInfo", True)]
+    assert len(dev.headers) == 7 and all(h["User-Agent"] == USER_AGENT for h in dev.headers)
+    assert [cross_origin(h) for h in dev.headers] == [[]] * 7
+
+
+async def test_websocket_handshake_names_no_origin():
+    """The handshake of the update channel, with the headers of the app's session as the
+    installation passes them, carries no Origin and no Referer."""
+    async def handler(request, _body):
+        ws = web.WebSocketResponse()
+        await ws.prepare(request)
+        async for msg in ws:
+            await ws.send_json({"id": json.loads(msg.data)["id"], "src": REALM, "result": None})
+        return ws
+
+    async with (
+        aiohttp.ClientSession(headers={"User-Agent": USER_AGENT}, trust_env=False) as session,
+        FakeDevice(routes={"/rpc": handler}) as dev,
+    ):
+        async with shelly.OtaChannel(dev.origin, None, session.headers) as channel:
+            assert await channel.update("http://h/x.zip") is True
+    assert len(dev.headers) == 1 and dev.headers[0]["Upgrade"].lower() == "websocket"
+    assert dev.headers[0]["User-Agent"] == USER_AGENT and cross_origin(dev.headers[0]) == []
+
+
+@pytest.mark.parametrize(("method", "text"), [
+    ("Sys.CreateBackup", shelly_backup.NATIVE_UNSUPPORTED),
+    ("Sys.CreateDefaultConfig", shelly_backup.DEFAULT_CONFIG_UNSUPPORTED),
+    ("Sys.ClearDefaultConfig", shelly_backup.DEFAULT_CONFIG_UNSUPPORTED),
+])
+@pytest.mark.parametrize("known", [False, True], ids=["no-handler", "unavailable"])
+async def test_lost_method_is_named_without_a_restart(session, method, text, known):
+    """A protected device whose firmware no longer knows the method ("No handler", code
+    404): a text the user understands, no password error, the request signed once and not
+    repeated, no restart. Code -114 (unavailable for the moment) stays the device's error."""
+    answers = rpc_by_method({"Sys.GetStatus": {"uptime": 5}})
+
+    def answer(request, body):
+        if known and body["method"] == method:
+            return {"id": body["id"], "src": REALM, "error": {"code": -114, "message": "Resource unavailable"}}
+        return answers(request, body)
+
+    async with FakeDevice(password=PASSWORD, routes={"/rpc": answer}) as dev:
+        target = shelly_backup.Target(session, 2, dev.origin, gen2_auth())
+        with pytest.raises(shelly.ShellyError) as err:
+            if method == "Sys.CreateBackup":
+                await shelly_backup.native_create(target, lambda _step: None)
+            elif method == "Sys.CreateDefaultConfig":
+                await shelly_backup.default_config_create(target, "Def-Config pass 42", lambda _step: None)
+            else:
+                await shelly_backup.default_config_clear(target, "Def-Config pass 42")
+    assert str(err.value) == ("Device reports: Resource unavailable (code -114)" if known else text)
+    assert not isinstance(err.value, shelly.AuthError)
+    assert isinstance(err.value, shelly_backup.MethodGoneError) is not known  # only it notes "not supported"
+    asked = [(b["method"], h is not None) for _m, _p, h, b in dev.requests if b["method"] != "Sys.GetStatus"]
+    assert asked == [(method, False), (method, True)]
+
+
+# ---------------------------------------------------------------- Device settings run: the answer to the write is lost
+
+
+class LostAnswer(FakeDevice):
+    """A Shelly holding eco mode (off) whose answer to the settings write gets lost.
+
+    applies: it takes the value first. loss: "drop" closes the connection, "silent" does not
+    answer within the time limit, "garbled" answers no JSON. dead: it answers nothing after the write."""
+
+    def __init__(self, gen, loss, applies, dead, password, mac):
+        super().__init__(gen=gen, password=password)
+        self.loss, self.applies, self.dead = loss, applies, dead
+        self.eco, self.writes = False, 0
+        info = {**GEN2_INFO, "mac": mac, "auth_en": password is not None}
+        if gen == 1:
+            info = {"type": "SHSW-1", "mac": mac.upper(), "auth": password is not None, "fw": "20230913-112003/v1.14.0-gcb84623"}
+        self.routes = {"/shelly": info, "/rpc": self.rpc, "/settings": self.settings}
+
+    async def write(self, request, value):
+        self.writes += 1
+        if self.applies:
+            self.eco = value
+        if self.loss == "garbled":
+            return web.Response(text="<html>")
+        if self.loss == "silent":
+            await asyncio.sleep(1)
+        request.transport.close()
+        return web.Response()
+
+    async def rpc(self, request, body):
+        if body["method"] == "Sys.SetConfig":
+            return await self.write(request, body["params"]["config"]["device"]["eco_mode"])
+        if self.dead and self.writes:
+            request.transport.close()
+        result = {"sys": {"device": {"eco_mode": self.eco}}} if body["method"] == "Shelly.GetConfig" else {}
+        return web.json_response({"id": body["id"], "result": result})
+
+    async def settings(self, request, _body):
+        if "eco_mode_enabled" in request.query:
+            return await self.write(request, request.query["eco_mode_enabled"] == "true")
+        if self.dead and self.writes:
+            request.transport.close()
+        return web.json_response({"eco_mode_enabled": self.eco, "sntp": {"server": "time.local"}})
+
+
+@pytest.fixture
+async def settings_run(mgr, session, monkeypatch):
+    """settings_run(device, gen) turns eco mode on for device A at that server by a Device
+    settings run over the real transport: (result of the device, its entry, finding)."""
+    await mgr.scan()
+    monkeypatch.setattr(shelly, "device_info", REAL_DEVICE_INFO)
+    monkeypatch.setattr(shelly, "read_settings", REAL_READ_SETTINGS)
+    monkeypatch.setattr(shelly, "DEVICE_TIMEOUT", aiohttp.ClientTimeout(total=0.3, sock_connect=0.2))
+    mgr.session = session
+
+    async def run_on(device, gen):
+        dev = mgr.devices[A]
+        dev.update(gen=gen, shelly_id=REALM, eco=False, origin=device.origin, settings_at=READ_AT)
+        if device.password:
+            mgr.credentials.store(A, mgr.credentials.candidate(gen, REALM, device.password))
+        results = await mgr.set_settings("eco", True, [A], confirm=True, user="u")
+        return results[0], dev, mgr.events.entries[-1]["findings"][0]
+
+    return run_on
+
+
+@pytest.mark.parametrize("password", [None, PASSWORD], ids=["open", "password"])
+@pytest.mark.parametrize("loss", ["drop", "silent", "garbled"])
+@pytest.mark.parametrize("gen", [1, 2])
+async def test_lost_answer_to_a_settings_write_is_read_back(mgr, settings_run, gen, loss, password):
+    """The device took the value and only its answer is missing: read back, reported as changed
+    (no restart named). It did not take it: failed, "nothing changed" is confirmed. The value
+    is not sent again by the app."""
+    async with LostAnswer(gen, loss, True, False, password, mgr.devices[A]["mac"]) as device:
+        result, dev, finding = await settings_run(device, gen)
+        assert (result["result"], result["message"], result["restart_required"]) == ("ok", "", False)
+        assert dev["eco"] is True and "settings_error" not in dev and finding["detail"] is None
+        assert gen == 1 or device.writes == 1
+        device.applies, device.eco = False, False
+        result, dev, finding = await settings_run(device, gen)
+        assert result["result"] == "error" and result["message"].endswith(" – nothing changed")
+        assert dev["eco"] is False and finding["result"] == "error" and not mgr.setting_actions
+
+
+@pytest.mark.parametrize("loss", ["drop", "silent"])
+@pytest.mark.parametrize("gen", [1, 2])
+async def test_lost_answer_and_no_read_back_is_unverified(mgr, settings_run, gen, loss):
+    """Neither the answer to the write nor the read-back arrives: never "nothing changed"; the
+    values of the device are marked as not confirmed, the old one stays."""
+    async with LostAnswer(gen, loss, True, True, None, mgr.devices[A]["mac"]) as device:
+        result, dev, finding = await settings_run(device, gen)
+    assert result["result"] == "error" and result["message"] == manager_devices.SETTING_UNVERIFIED
+    assert finding["detail"] == manager_devices.SETTING_UNVERIFIED
+    assert dev["eco"] is False and dev["settings_error"]
+
+
+@pytest.mark.parametrize("gen", [1, 2])
+async def test_settings_run_on_a_device_never_reached_changed_nothing(mgr, settings_run, gen):
+    """No connection to the device at all: failed with "nothing changed", no read-back."""
+    async with LostAnswer(gen, "drop", True, False, None, mgr.devices[A]["mac"]) as device:
+        pass
+    result, dev, _finding = await settings_run(device, gen)
+    assert result["result"] == "error" and result["message"].endswith(" – nothing changed")
+    assert device.writes == 0 and "settings_error" not in dev
+
+
+async def test_lost_answer_in_the_dialog_of_one_device_stays_an_error(mgr, settings_run):
+    """The dialog of one device raises the error of the write as before (no read-back)."""
+    async with LostAnswer(2, "drop", True, False, None, mgr.devices[A]["mac"]) as device:
+        mgr.devices[A].update(gen=2, origin=device.origin, eco=False)
+        with pytest.raises(aiohttp.ClientError):
+            await mgr.change_settings(A, {"eco": True}, "u")
+        assert device.requests[-1][3]["method"] == "Sys.SetConfig" and mgr.events.entries[-1]["error"]
+
+
+@pytest.mark.parametrize(("error", "gen1", "gen2"), [
+    (TimeoutError(), True, True),
+    (aiohttp.ServerDisconnectedError(), True, True),
+    (shelly.UnreadableAnswerError("Invalid response from the device"), True, True),
+    (aiohttp.ConnectionTimeoutError("Connection timeout"), True, False),
+    (aiohttp.ClientConnectorError(None, OSError(111, "refused")), True, False),
+    (shelly.DeviceError("Device reports: x", -103, "x"), False, False),
+    (shelly.RejectedError(500), False, False),
+    (shelly.AuthError("The Shelly rejected the password"), False, False),
+    (shelly.CertificateChangedError("changed"), False, False),
+], ids=lambda value: type(value).__name__ if isinstance(value, Exception) else str(value))
+def test_errors_that_leave_a_settings_write_open(error, gen1, gen2):
+    """Only a missing or unreadable answer leaves open whether the device took the settings; a
+    connection never made does so for Gen1 only (aiohttp may have repeated the GET)."""
+    assert (shelly.answer_missing(error, 1), shelly.answer_missing(error, 2)) == (gen1, gen2)

@@ -28,7 +28,7 @@ from backup_store import BackupError
 from conftest import A, B, C
 from fake_shelly import NATIVE_KEY, FakeShelly, native_zip
 from helpers import OtherShelly, chunks, make_manager, web_client
-from shelly import CertificateChangedError, ShellyError
+from shelly import AuthError, CertificateChangedError, DeviceError, ShellyError, UnsupportedError
 
 NEW = "2.2.0"  # first firmware with device backups the app uses
 
@@ -322,6 +322,56 @@ async def test_detection_at_the_check_and_in_the_state(net, shellys):
     state = mgr.public_state()
     assert state["backup_keys_store"] is False and state["backup_native_parallel"] == 1
     assert {d["id"]: d["native_backup"] for d in state["devices"]}[A] is True
+
+
+async def test_method_lost_during_a_run_is_noted_until_the_device_is_asked_again(net, shellys, monkeypatch):
+    """The device loses Sys.CreateBackup between the question of the run and its turn: no
+    restart, "not supported by this device", and the saved record says so (the default
+    configuration keeps its own). The next check asks for the methods again, also with an
+    unchanged version, and from then on once per firmware."""
+    mgr = await native_manager(net, shellys)
+    kitchen = fake(shellys, net, A)
+    default_config = dict(mgr.devices[A]["default_config"])
+    ask = shelly_backup.native_supported
+
+    async def lost_after_the_question(at):
+        supported = await ask(at)
+        kitchen.native = False
+        return supported
+
+    monkeypatch.setattr(shelly_backup, "native_supported", lost_after_the_question)
+    await mgr.run_backups(mgr.reserve_backup_run([A], "native"), "alice")
+    result = mgr.backup_job["results"][0]
+    assert result["result"] == manager_backups.RESULT_REFUSED and result["detail"] == shelly_backup.NATIVE_UNSUPPORTED
+    assert mgr.native_support(mgr.devices[A]) is False and kitchen.restarts == 0
+    assert mgr.devices[A]["default_config"] == default_config
+    assert json.loads(data_paths.STATE_FILE.read_text())["devices"][A]["native_backup"]["ok"] is False
+    lists = kitchen.calls.count("Shelly.ListMethods")
+    kitchen.native = True
+    for _ in range(2):
+        await mgr.check_device(A)
+        assert mgr.devices[A]["version"] == NEW and mgr.native_support(mgr.devices[A]) is True
+        assert kitchen.calls.count("Shelly.ListMethods") == lists + 1
+
+
+@pytest.mark.parametrize("error", [
+    DeviceError("Device reports: Resource unavailable (code -114)", -114, "Resource unavailable"),
+    AuthError("Password required or wrong"),
+    UnsupportedError("Not supported by this device"),
+    TimeoutError(),
+], ids=["unavailable", "password", "other-method-unknown", "timeout"])
+async def test_other_errors_keep_the_support_of_device_backups(net, shellys, monkeypatch, error):
+    """Any other error of a device backup leaves the record of the device alone (UnsupportedError:
+    the answer to another request than Sys.CreateBackup)."""
+    mgr = await native_manager(net, shellys)
+
+    async def fails(*_args):
+        raise error
+
+    monkeypatch.setattr(shelly_backup, "native_create", fails)
+    await mgr.run_backups(mgr.reserve_backup_run([A], "native"), "alice")
+    assert mgr.backup_job["results"][0]["result"] != manager_backups.RESULT_STORED
+    assert mgr.devices[A]["native_backup"] == {"version": NEW, "ok": True}
 
 
 async def test_run_of_device_backups_with_fallback_and_keys_kept_until_saved(net, shellys):

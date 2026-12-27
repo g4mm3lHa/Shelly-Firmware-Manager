@@ -9,6 +9,7 @@
 import {t} from "./i18n.js";
 
 // Keep in sync with the server (tests/test_i18n.py checks the fixed texts).
+// The first matching text is used: one that a more general text would match too stands before it.
 const SERVER_TEXTS = [
   // Checks and status of a device
   "Battery device asleep – wake it up (e.g. press its button) and check it again. Last attempt: {error}",
@@ -25,9 +26,9 @@ const SERVER_TEXTS = [
   "Stored Gen1 firmware is now treated as imported – check the device again",
   "Provided firmware deleted – check the device again",
   "Beta version withdrawn – beta firmware is switched off in the settings",
-  "{error}. Stored version {version} is ready and can be installed manually – at your own risk: without the answer of the Shelly update server it cannot be verified whether an intermediate version is required first.",
   "{error}. Stored version {version} (imported file, not confirmed by Shelly) is ready and can be installed manually – at your own risk: without the answer of the Shelly update server it cannot be verified whether an intermediate version is required first.",
   "{error}. Stored version {version} (imported file, not confirmed by Shelly) is ready and can be installed manually – at your own risk.",
+  "{error}. Stored version {version} is ready and can be installed manually – at your own risk: without the answer of the Shelly update server it cannot be verified whether an intermediate version is required first.",
   "Unexpected error ({error}) – see the app log",
   "Shelly update server: {error}",
   "Invalid firmware ID reported by the device",
@@ -43,7 +44,10 @@ const SERVER_TEXTS = [
   "No key is stored for this backup",
   "No keys are waiting – they were already confirmed as saved, or the app was restarted",
   "Device backups in a schedule need the setting “Store keys of device backups” (Settings → Backups)",
-  "The keys of the last device backups are not saved yet – open the result of the run (Backups tab) and save them",
+  "The keys of the last device backups are not saved yet – open the result of the run (Backups & Config tab) and save them",
+  // Types and device lists of "Back up now"
+  "devices: a list of device IDs expected",
+  "type: \"app\", \"native\" or \"default_config\" expected",
   // Target device of a restore
   "Choose the device to restore the device backup to",
   "An app backup is restored only to the device it was made on",
@@ -77,6 +81,7 @@ const SERVER_TEXTS = [
   "No default configuration is set on this Shelly",
   "Enter the password of the default configuration",
   "Restart and factory reset not acknowledged",
+  "Set – its password is not stored in this app; replace it in the dialog of the device",
   "Not enough space on the device – nothing was changed ({error})",
   "The device could not store the default configuration ({error})",
   "The device restarted but reported no new default configuration",
@@ -97,8 +102,8 @@ const SERVER_TEXTS = [
   "Firmware transferred, waiting for restart",
   "Waiting for the Shelly to download the firmware",
   "Updated",
-  "Downgraded to {version}",
   "Downgraded to {version} – a newer version is provided again at the next check",
+  "Downgraded to {version}",
   "App was restarted during the installation",
   "Target version not confirmed. {diagnosis}",
   "The Shelly reports {version} instead of the target version {target}",
@@ -130,6 +135,7 @@ const SERVER_TEXTS = [
   "Device info is being reloaded – please try again in a moment",
   "A backup is being restored – please try again afterwards",
   "The Shelly is restarting – please try again in a moment",
+  "Settings are being changed – please try again in a moment",
   "Check in progress – please try again afterwards",
   "Import in progress – please try again in a moment",
   "A backup run is in progress – please wait",
@@ -228,7 +234,21 @@ const SERVER_TEXTS = [
   "The Shelly did not accept the removal of the certificate ({error})",
   "The Shelly took the removal but did not restart ({error}) – the certificate changes at its next restart",
   "The Shelly did not answer after its restart – check it again later",
+  "The Shelly is reached over HTTPS already",
   "Unknown device",
+  // One setting on multiple devices
+  "Unknown setting",
+  "The access point can only be turned off on multiple devices",
+  "not supported by this device",
+  "Bluetooth runs automatically – no switch",
+  "not on Gen 1",
+  "value unknown – reload device info",
+  "battery device asleep – wake it up and check it first",
+  "not reachable at the last check – check it first",
+  "error at the last check – check it first",
+  "The Shelly accepted the request but did not apply it (read back: {value}) – nothing changed",
+  "{error} – nothing changed",
+  "Sent, but the Shelly could not be read back – check it again",
   "The device reported no usable Wi-Fi signal",
   // Refusals of the device health read (status dialog)
   "The battery device is asleep – wake it up and check it first",

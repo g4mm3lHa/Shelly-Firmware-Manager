@@ -290,24 +290,36 @@ async def test_waiting_plan_lapses_or_is_cancelled(mgr, net, updating, monkeypat
     assert mgr.devices[A]["version"] == "1.4.0" and mgr.events.entries[-1]["event"] == "plan_cancelled"
 
 
-@pytest.mark.parametrize("work", ["restoring", "restarting"])
+@pytest.mark.parametrize("work", ["restoring", "restarting", "setting"])
 async def test_plan_waits_for_a_restore_or_a_restart_then_installs(mgr, net, updating, monkeypatch, work):
-    """Due while a backup is restored to the device or the device restarts from the app: the
-    plan stays planned and installs once that work ended."""
+    """Due while a backup is restored to the device, the device restarts from the app or its
+    settings are being written (setting_actions): the plan stays planned, its task keeps
+    waiting (named in the wait text) and installs once that work ended."""
     monkeypatch.setattr(manager_schedules, "RUN_WAIT_POLL_S", 0.01)
     await mgr.scan()
     at = mgr.plan_install(A, mgr.devices[A]["sha256"], soon(), "alice")
     if work == "restoring":
         mgr.restoring.add(A)
-    else:
+    elif work == "restarting":
         mgr.restarting[A] = asyncio.Event()
+    else:
+        mgr.setting_actions[A] = 1
     mgr.start_due(at)
     await asyncio.sleep(0.03)
     assert mgr.devices[A].get("planned") and mgr.devices[A]["version"] == "1.4.0"
+    assert mgr._plan_waits_for(A) == manager_schedules.PLAN_WAIT_TEXTS[work]
+    assert len(mgr._timetable_tasks) == 1 and not next(iter(mgr._timetable_tasks)).done()
     mgr.restoring.discard(A)
     mgr.restarting.pop(A, None)
+    mgr.setting_actions.pop(A, None)
     await asyncio.gather(*list(mgr._timetable_tasks))
     assert mgr.devices[A]["version"] == "1.5.0" and "planned" not in mgr.devices[A]
+
+
+async def test_plan_wait_text_of_an_unknown_busy_code_is_generic(mgr, monkeypatch):
+    """A device_busy code without a text of its own reads the generic wait text instead of failing."""
+    monkeypatch.setattr(mgr, "device_busy", lambda _device_id: "something_new")
+    assert mgr._plan_waits_for(A) == manager_schedules.PLAN_WAIT_OTHER
 
 
 async def test_plan_lapses_after_waiting_for_a_restore(mgr, net, updating, monkeypatch):

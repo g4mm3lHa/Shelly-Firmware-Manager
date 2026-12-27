@@ -349,7 +349,7 @@ def refuse_other(dev: Device, gen: object, mac: object, known_mac: object = None
 
 # Fields of the shown state a check replaces with the error ANOTHER_SHELLY; the marker
 # other_shelly keeps them as they were (see note_other_shelly, own_shelly_answered)
-OTHER_SHELLY_KEPT = ("status", "message", "error_level", "unreachable")
+OTHER_SHELLY_KEPT = ("status", "message", "error_level", "unreachable", "device_failed")
 
 
 def note_other_shelly(dev: Device) -> None:
@@ -609,6 +609,7 @@ BLOCK_BACKUP_RUN = "backup_running"  # "Back up now" for several devices runs
 BLOCK_FIRST_START = "first_start"  # the first-start question (import a firmware store or backups?) is not answered
 BLOCK_CERTIFICATE = "certificate"  # certificate not trusted yet or changed, or HTTPS switched off (needs_review)
 BLOCK_OTHER_SHELLY = "other_shelly"  # a check found another Shelly at its address (other_shelly_found)
+BLOCK_SETTING = "setting"  # settings of the device are being written (setting_actions)
 BLOCKER_TEXTS = {
     BLOCK_INSTALLING: "Installation in progress – please try again afterwards",
     BLOCK_CHECKING: "Device is being checked – please try again afterwards",
@@ -622,6 +623,21 @@ BLOCKER_TEXTS = {
     BLOCK_BACKUP_RUN: "A backup run is in progress – please wait",
     BLOCK_CERTIFICATE: "The certificate of the Shelly needs your review",
     BLOCK_OTHER_SHELLY: ANOTHER_SHELLY,
+    BLOCK_SETTING: "Settings are being changed – please try again in a moment",
+}
+
+# Why a run for multiple devices (one setting, HTTPS certificates) sends no request to a device
+# after its last check (health_blocker): a battery device asleep, a device not reachable, another
+# error of the device itself (marker device_failed; an error of the Shelly update server, of the offer
+# or its file, or a failed installation is none). The UI translates the code, the run shows the text
+# as its reason.
+HEALTH_BLOCK_ASLEEP = "asleep"  # status STATUS_ASLEEP: the battery device sleeps
+HEALTH_BLOCK_UNREACHABLE = "unreachable"  # marker unreachable of the last check
+HEALTH_BLOCK_ERROR = "device_error"  # status STATUS_ERROR with the marker device_failed
+HEALTH_BLOCK_TEXTS = {
+    HEALTH_BLOCK_ASLEEP: "battery device asleep – wake it up and check it first",
+    HEALTH_BLOCK_UNREACHABLE: "not reachable at the last check – check it first",
+    HEALTH_BLOCK_ERROR: "error at the last check – check it first",
 }
 
 PART_PREFIX = ".part-"  # temporary download files (see shelly_cloud._store)
@@ -989,6 +1005,16 @@ class ManagerCore:
         # Device ID -> running step of its installation (see Installs.install_step_view; memory only)
         self.install_steps: dict[str, dict[str, Any]] = {}
         self.last_scan: int | None = None
+        # Time of the last full check that ran through (sensor last_check of Home Assistant; None:
+        # never) and whether the last full check failed; both persisted
+        self.last_full_check: int | None = None
+        self.last_check_failed = False
+        # Full check started by the event of Home Assistant (Checks.check_from_ha; memory only,
+        # cancelled by main.run_ha_events when it ends), the start of the last such check and the
+        # last time a discarded event was written to the activity log (time.monotonic)
+        self.ha_check: asyncio.Task[bool] | None = None
+        self.ha_check_at: float | None = None
+        self.ha_discard_logged_at: float | None = None
         self.devices: dict[str, Device] = {}  # HA device ID -> state
         # file name -> {"served": {ip: n}, "rejected": {ip, ...}, "attributed": {device id: n}}
         # ("attributed": GETs from an address of no known device while only that device installed the file)
@@ -1032,9 +1058,14 @@ class ManagerCore:
         # installation sends one notification of its own), memory only
         self.notify_muted: set[str] = set()
         self.reloading: set[str] = set()  # device IDs whose Reload Device Info is running
+        # Device IDs whose running check has passed its requests to the device itself (Checks._scan_device):
+        # an error after that (Shelly update server, offer, file) is no error of the device, memory only
+        self.offer_phase: set[str] = set()
         # Restarted from the app until it answers again (event set: the restart ended), memory only
         self.restarting: dict[str, asyncio.Event] = {}
         self.password_actions: dict[str, int] = {}  # device IDs: running password actions (count)
+        # device IDs: running writes of settings (count; DeviceSettings.change_settings), see device_busy
+        self.setting_actions: dict[str, int] = {}
         self._trusting: set[str] = set()  # device IDs whose certificate is being trusted (read again)
         self._duplicate_of: dict[str, str] = {}  # second registry entry of a Shelly -> kept ID (last read)
         # Device whose backup is being restored (one at a time): nothing else touches it meanwhile
@@ -1059,6 +1090,9 @@ class ManagerCore:
         # for its dialog: device, kind, step, result (memory only; the private key of a new
         # certificate lives only inside the running job, see Installs.run_certificate_job)
         self.cert_job: dict[str, Any] | None = None
+        # Set when the running certificate run (cert_job with "run") ends; None while none runs.
+        # A full check waits for it (Checks.scan)
+        self.cert_run_ended: asyncio.Event | None = None
         # Devices held by the check after a failed default configuration (reserved, waiting or
         # running): a scheduled check waits for them (Checks.scan) instead of being cancelled
         self._rechecks: set[str] = set()
@@ -1140,6 +1174,11 @@ class ManagerCore:
         # Set whenever a schedule or a scheduled installation changes: wakes the loop of
         # the Schedules tab in main.py (run_timetable)
         self.timetable_changed = asyncio.Event()
+        # Set whenever something the Home Assistant sensors show changes (check finished,
+        # check or installation started or ended, sensor options changed): wakes the
+        # sensor loop in main.py (run_ha_sensors). A separate Event because run_schedule
+        # clears schedule_changed.
+        self.sensors_changed = asyncio.Event()
         data_paths.FW_DIR.mkdir(parents=True, exist_ok=True)
         self._remove_partial_downloads()
         self.changelogs = Changelogs(data_paths.CHANGELOG_FILE)
@@ -1262,13 +1301,18 @@ class ManagerCore:
     @staticmethod
     def _check_certificates(dev: Device) -> None:
         """Drop a damaged certificate pin (tls), certificate of the last failed attempt
-        (tls_seen), marker of HTTPS switched off (https_off), of a new IP (new_ip) or of HTTPS
-        on at a Shelly reached over http (https_on) of a loaded device, with a warning (a state
+        (tls_seen), marker of HTTPS switched off (https_off), of a new IP (new_ip), of HTTPS
+        on at a Shelly reached over http (https_on) or of a removal of the certificate taken
+        without a restart (cert_removal, same shape as https_on) of a loaded device, with a warning (a state
         edited by hand); so is a damaged last complete download (served_ok). A device with a
         valid pin at an http origin (a state of an older version: a pinned device that moved
         and did not answer there) gets the https address of its IP with the marker new_ip –
-        no request with credentials goes to it over http (see Checks._kept_https)."""
-        markers = (("https_off", valid_https_off), ("new_ip", valid_https_off), ("https_on", valid_https_on))
+        no request with credentials goes to it over http (see Checks._kept_https); it loses the
+        marker https_on."""
+        markers = (
+            ("https_off", valid_https_off), ("new_ip", valid_https_off), ("https_on", valid_https_on),
+            ("cert_removal", valid_https_on),
+        )  # fmt: skip
         for key, valid in (("tls", valid_pin), ("tls_seen", valid_seen), *markers):
             if key in dev and not valid(dev[key]):
                 log.warning("%s: damaged certificate data (%s) dropped", plain(dev.get("name"), 64), key)
@@ -1277,6 +1321,7 @@ class ManagerCore:
         if valid_pin(dev.get("tls")) and isinstance(origin, str) and origin and not is_https(origin):
             dev["origin"] = https_origin(origin)
             dev["new_ip"] = {"at": int(time.time())}
+            dev.pop("https_on", None)  # marker of a Shelly reached over http only
             log.info("%s: pinned device at an http address – asked over HTTPS only", plain(dev.get("name"), 64))
         if "served_ok" in dev and not (valid_served(dev["served_ok"]) and "device" not in dev["served_ok"]):
             log.warning("%s: damaged download record dropped", plain(dev.get("name"), 64))
@@ -1376,6 +1421,9 @@ class ManagerCore:
                     dev.pop("host_name", None)
         last_scan = data.get("last_scan")
         self.last_scan = int(last_scan) if usable_time(last_scan) else None
+        last_full = data.get("last_full_check")
+        self.last_full_check = int(last_full) if usable_time(last_full) else None
+        self.last_check_failed = data.get("last_check_failed") is True
         self.firmware = data.get("firmware") or {}
         self.schedule = data["schedule"] if isinstance(data.get("schedule"), dict) else {}
         self.schedules = self._stored_schedules(data.get("schedules"))
@@ -1437,6 +1485,8 @@ class ManagerCore:
         state = {
             "devices": self.devices,
             "last_scan": self.last_scan,
+            "last_full_check": self.last_full_check,
+            "last_check_failed": self.last_check_failed,
             "firmware": self.firmware,
             "schedule": self.schedule,
             "schedules": self.schedules,
@@ -1806,11 +1856,15 @@ class ManagerCore:
             self.save()
         return changed
 
-    def options_saved(self, changed: list[str], user: str) -> None:
+    def options_saved(self, changed: list[str], user: str) -> None:  # noqa: ARG002 (user: for the layers above)
         """Saved options that need more than their new value (applied without a restart):
         the layers above extend it (switching the key storage of device backups off deletes
         the stored keys and pauses the schedules of device backups; switching the password
-        storage of default configurations off deletes the stored passwords)."""
+        storage of default configurations off deletes the stored passwords). A changed option of
+        the sensors in Home Assistant wakes their loop (sensors_changed): written, changed or
+        removed at once."""
+        if {"ha_sensors", "ha_sensor_details"} & set(changed):
+            self.sensors_changed.set()
 
     @property
     def download_base_issue(self) -> str | None:
@@ -1868,6 +1922,7 @@ class ManagerCore:
             if code:
                 raise ShellyError(self.block_text(code))
             self.progress = {"kind": kind, "total": 0, "done": 0, "errors": 0, "phase": "queued"}
+            self.sensors_changed.set()  # busy in Home Assistant from now on
             return
         if self.first_start_open:
             raise ShellyError(FIRST_START_BLOCK)
@@ -1893,6 +1948,7 @@ class ManagerCore:
         self.device_checks[device_id] = "queued"
         self.activity[device_id] = ACTIVITY_WAITING
         self.keep_section(device_id)
+        self.sensors_changed.set()  # busy in Home Assistant from now on
 
     def scan_blocker(self) -> str | None:
         """Why a full check ("Check now") cannot start now (BLOCK_* code), else None – the
@@ -1947,8 +2003,8 @@ class ManagerCore:
         """Work running on this device that leaves no room for another (BLOCK_* code),
         else None: an installation, a check of the device (queued, or its turn in the
         full check: Shelly update server, download), Reload Device Info, a restore, a
-        restart from the app (Manager.restarting). A device that only waits for its turn in
-        the full check is not busy itself."""
+        restart from the app (Manager.restarting), a write of its settings (setting_actions).
+        A device that only waits for its turn in the full check is not busy itself."""
         dev = self.devices.get(device_id, {})
         activity = self.activity.get(device_id)
         if device_id in self.installing or dev.get("status") == STATUS_INSTALLING:
@@ -1961,6 +2017,26 @@ class ManagerCore:
             return BLOCK_RESTORING
         if device_id in self.restarting:
             return BLOCK_RESTARTING
+        if device_id in self.setting_actions:
+            return BLOCK_SETTING
+        return None
+
+    def health_blocker(self, device_id: str) -> str | None:
+        """Why a run for multiple devices sends no request to the device after its last check
+        (HEALTH_BLOCK_* code), else None: a battery device asleep (status STATUS_ASLEEP), a device
+        not reachable (marker unreachable), another error of the device itself (status STATUS_ERROR
+        with the marker device_failed: set by the check when the device part failed, see
+        Checks._attempt_check; an error of the Shelly update server, of the offer or of its file,
+        or a failed installation, leaves the device selectable) – checked in this order. A device
+        unknown now has none."""
+        dev = self.devices.get(device_id, {})
+        status = dev.get("status")
+        if status == STATUS_ASLEEP:
+            return HEALTH_BLOCK_ASLEEP
+        if dev.get("unreachable") is True:
+            return HEALTH_BLOCK_UNREACHABLE
+        if status == STATUS_ERROR and dev.get("device_failed") is True:
+            return HEALTH_BLOCK_ERROR
         return None
 
     async def restart_end(self, device_id: str) -> None:

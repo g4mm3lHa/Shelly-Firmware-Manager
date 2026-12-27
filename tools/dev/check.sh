@@ -14,6 +14,8 @@
 # tree (committed and uncommitted files, as `git rev-parse HEAD^{tree}` gives it for a
 # clean tree) and its stage in SFM_GREEN_STAMPS (default: .git/sfm-green); a later run of
 # the same or a lower stage (tests < ui < full) on that tree is skipped.
+# A run in which tools/dev/run.sh used the host's cryptography instead of the pinned one
+# (pip offline) counts that as a skipped step: no green stamp.
 set -e
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 DEV="$ROOT/tools/dev"
@@ -36,6 +38,14 @@ ESLINT="eslint@10.14.0"
 PYTEST_PLUGIN=""
 python3 -c "import pytest_asyncio" 2>/dev/null || PYTEST_PLUGIN="-p asyncio_shim"
 
+# Temporary files of this run (index copy of tree_hash, fallback report of run.sh),
+# removed on every exit, also on an interrupt
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+trap 'exit 130' INT HUP TERM
+# run.sh appends a line here when it falls back to the host's cryptography
+export SFM_RUN_REPORT="$WORK/run-report"
+
 step() { printf '== %s\n' "$1"; }
 # Steps that were skipped (no green stamp then)
 SKIPPED=""
@@ -44,10 +54,12 @@ skipped() { echo "SKIPPED: $1"; SKIPPED="$SKIPPED $2"; }
 # ---- Green stamp
 # Hash of the working tree: the index copied to a temporary file, every change and every
 # untracked file that is not ignored added to the copy, then written as a tree (the real
-# index stays untouched). Empty outside a git work tree.
+# index stays untouched). Empty outside a git work tree. The copy lies in $WORK, so the
+# trap removes it also when the run is interrupted during the hash.
 tree_hash() {
   git rev-parse --is-inside-work-tree >/dev/null 2>&1 || return 0
-  idx=$(mktemp)
+  idx="$WORK/index"
+  rm -f "$idx"
   cp "$(git rev-parse --git-path index)" "$idx" 2>/dev/null || rm -f "$idx"
   GIT_INDEX_FILE=$idx git add -A >/dev/null 2>&1 && GIT_INDEX_FILE=$idx git write-tree
   rm -f "$idx"
@@ -110,6 +122,10 @@ case "$MODE" in
   ui) step "UI quick"; "$DEV/run.sh" python3 qa/run_ui.py quick "$@" ;;
   full) step "UI full"; "$DEV/run.sh" python3 qa/run_ui.py full "$@" ;;
 esac
+# The tests ran against the host's cryptography, not the pinned version (pip offline)
+if [ -s "$SFM_RUN_REPORT" ]; then
+  skipped "pinned cryptography not installed: $(tail -n 1 "$SFM_RUN_REPORT")" native
+fi
 step "all checks passed"
 if [ -z "$TREE" ] || [ -z "$STAMPS" ]; then
   :

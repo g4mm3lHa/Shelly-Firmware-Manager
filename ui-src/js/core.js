@@ -673,13 +673,15 @@ export async function readFirst(title, text, request, titleIcon) {
 }
 // Result per device of a step over several devices: icon and tone
 const RESULT_ICONS = {ok: ["check", "msg-success"], error: ["close", "msg-error"], skipped: ["alert", "msg-warning"]};
-/** Result of a step over several devices (passwords, certificates): the counts, then per device a green check, a red X
- *  or a yellow "!" (skipped) with its name and text(r). */
+/** Result of a step over several devices (passwords, settings, certificates): the counts, then per device a green
+ *  check, a red X or a yellow "!" (skipped) with its name and text(r) – a text, or a list of texts and nodes (null
+ *  left out), e.g. a fingerprint below the text. */
 export function bulkResults(results, text) {
   const count = k => results.filter(r => r.result === k).length;
+  const sub = r => { const x = text(r); return Array.isArray(x) ? box("span", "sub", ...x) : el("span", x, "sub"); };
   return [el("p", t("{done} done · {failed} failed · {skipped} skipped", {done: count("ok"), failed: count("error"), skipped: count("skipped")}), "hint"),
     box("div", "bulk-res", ...results.map(r => box("div", "bulk-res-row " + RESULT_ICONS[r.result][1],
-      box("span", "msg-icon sm", icon(RESULT_ICONS[r.result][0])), box("span", "bulk-dev", el("span", r.name, "name"), el("span", text(r), "sub")))))];
+      box("span", "msg-icon sm", icon(RESULT_ICONS[r.result][0])), box("span", "bulk-dev", el("span", r.name, "name"), sub(r)))))];
 }
 /** Cell of a grid row; on phones a labelled line of the tile (data-label). */
 export function cell(cls, label, ...nodes) { const c = box("div", cls, ...nodes); if (label) c.dataset.label = label; return c; }

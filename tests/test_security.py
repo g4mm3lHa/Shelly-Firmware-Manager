@@ -356,3 +356,28 @@ async def test_certificate_job_routes_need_csrf_ingress_and_both_flags(client, m
         assert r.status == 400 and await r.text() == "Confirmation incomplete", body
     assert (await client.post(f"/api/devices/{'f' * 32}/certificate/create", json=full, headers=headers)).status == 404
     assert mgr.cert_job is None and not mgr.restarting
+
+
+async def test_multi_device_routes_need_csrf_and_ingress_and_fit_the_body_limit(client, mgr, net):
+    """One setting / certificates on multiple devices: no CSRF token 403, a request not from
+    the Ingress proxy 403 – nothing written, nothing reserved; the largest selection (500
+    device IDs) stays below the 32 KB body limit."""
+    import web_ui
+    from conftest import A
+
+    await mgr.scan()
+    before = len(mgr.events.entries)
+    routes = {
+        "/api/devices/settings": {"setting": "eco", "value": True, "devices": [A], "confirm": True},
+        "/api/devices/certificates/create": {"devices": [A], "confirm": True, "acknowledged": True},
+    }
+    for url, body in routes.items():
+        assert (await client.post(url, json=body)).status == 403
+    async with TestClient(TestServer(web_ui.build_ui_app(mgr, ingress_ip="172.30.32.2"))) as foreign:
+        for url, body in routes.items():
+            assert (await foreign.post(url, json=body, headers={"X-CSRF-Token": client.csrf})).status == 403
+    assert len(mgr.events.entries) == before and mgr.cert_job is None
+    many = [f"{i:032x}" for i in range(1000, 1500)]
+    r = await client.post("/api/devices/settings", json={**routes["/api/devices/settings"], "devices": many},
+                          headers={"X-CSRF-Token": client.csrf})
+    assert r.status == 400 and await r.text() == "Unknown device in the selection"

@@ -8,6 +8,7 @@ Nothing is installed without your approval.
 - All Shellys of the Shelly integration in one list, sorted by what needs your attention,
   with search, filters, Home Assistant areas, a security overview and CSV export.
 - Automatic check on a schedule; Home Assistant notifies you about new updates.
+- Optional sensors in Home Assistant (updates, last check, busy) and an event that starts a check.
 - Shellys only talk to Home Assistant – no internet access needed; a connection test checks it.
 - Every installation is approved by you, bound to the exact file (SHA-256) and verified
   afterwards; required intermediate versions are offered step by step.

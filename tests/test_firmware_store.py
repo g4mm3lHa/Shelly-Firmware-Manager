@@ -65,8 +65,10 @@ async def test_total_size_and_sources_in_the_list(mgr, net):
 
 
 async def test_free_space_of_the_store_volume(mgr, net, monkeypatch):
-    """Free disk space for the Firmware tab; an unreadable volume gives None."""
-    assert mgr.free_space() == mgr._free_space() > 0
+    """Free disk space for the Firmware tab; an unreadable volume gives None. The volume
+    is stubbed: the real free space of the test host does not decide the result."""
+    monkeypatch.setattr(type(mgr), "_free_space", lambda _self: 123_456_789)
+    assert mgr.free_space() == 123_456_789
 
     def unreadable(_self):
         raise OSError("no volume")

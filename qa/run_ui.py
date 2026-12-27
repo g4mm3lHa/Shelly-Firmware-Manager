@@ -37,11 +37,13 @@ BASE_STEP = 100
 # a suite not named here counts SECONDS_DEFAULT
 SECONDS = {"ui_test": 16, "download_url_hint": 4, "setting_help": 10, "download_url_notice": 5,
            "download_url_suggestion": 3, "schedules": 5, "log_kinds": 1, "firmware_store": 68,
-           "store_transfer": 49, "backups": 44, "gate": 60}
+           "store_transfer": 49, "backups": 44, "device_settings": 22, "gate": 60}
 # Weight of a suite without a measured run time
 SECONDS_DEFAULT = 10
 # Parallel groups by default (more groups than cores slow every group down)
 JOBS_DEFAULT = 3
+# Seconds a demo may take to end after the terminate signal before it is killed
+STOP_TIMEOUT_S = 10
 
 
 def feature_suites():
@@ -187,11 +189,17 @@ class Group:
             print("\n".join(self.report), flush=True)
 
     def stop(self):
-        """Stop the demos and free the base port."""
+        """Stop the demos and free the base port. A demo that does not end within
+        STOP_TIMEOUT_S after the terminate signal is killed, so a hanging demo neither
+        aborts the run nor leaves the base port claimed."""
         for proc in self.procs:
             proc.terminate()
         for proc in self.procs:
-            proc.wait(timeout=10)
+            try:
+                proc.wait(timeout=STOP_TIMEOUT_S)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
         if self.claim:
             self.claim.close()
 

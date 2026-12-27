@@ -13,8 +13,15 @@
 # a cryptography and cffi the host Python already imports are used instead (a message
 # names their version and the pin), and pip is not tried again for NATIVE_RETRY_S; without
 # them the command does not run (exit 1): the app cannot be imported without cryptography.
+# When SFM_RUN_REPORT names a file, that fallback also appends one line to it (check.sh
+# counts it as a skipped step).
 # The pinned test helpers in tools/dev/wheels (pytest-xdist and its dependency execnet,
 # pure Python) are extracted beside them.
+# Several runs at the same time: the setup (extraction and pip install) runs under a lock,
+# one run after the other; the lock is released before the command starts, so commands
+# still run in parallel. The lock is flock on .devdeps-native/setup.lock where flock is
+# installed, else the directory .devdeps-native/setup.lock.d holding the PID of its run
+# (removed when that run ends, or by the next run once that PID is gone).
 # Usage (repository root): tools/dev/run.sh python3 -m pytest ...
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 DEPS="$ROOT/.devdeps"
@@ -22,6 +29,43 @@ REQS="$ROOT/shelly_firmware_manager/requirements.txt"
 # Pinned packages with native code only: installed for the host instead of extracted
 NATIVE_PKGS="cffi cryptography"
 NATIVE_RETRY_S=600  # seconds after a failed pip install before pip is tried again
+LOCK="$ROOT/.devdeps-native/setup.lock"  # setup lock (flock file; LOCK.d: lock directory)
+LOCK_WAIT_S=600  # seconds to wait for the setup of another run before giving up
+# ---- Setup lock (released by unlock before the command starts)
+mkdir -p "$ROOT/.devdeps-native"
+if command -v flock >/dev/null 2>&1; then
+  # the kernel releases the lock when this process ends, however it ends
+  exec 9>"$LOCK"
+  if ! flock -w "$LOCK_WAIT_S" 9; then
+    echo "run.sh: the setup of another run.sh still holds $LOCK after ${LOCK_WAIT_S} s; not running" >&2
+    exit 1
+  fi
+  # Release the lock: closing the descriptor, so the command does not inherit it
+  unlock() { exec 9>&-; }
+else
+  waited=0
+  until mkdir "$LOCK.d" 2>/dev/null; do
+    holder=$(cat "$LOCK.d/pid" 2>/dev/null)
+    # the holder ended without removing its lock (killed): stale, taken over
+    if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then
+      rm -rf "$LOCK.d"
+      continue
+    fi
+    if [ "$waited" -ge "$LOCK_WAIT_S" ]; then
+      echo "run.sh: the setup of another run.sh still holds $LOCK.d after ${LOCK_WAIT_S} s" \
+           "(remove it if no run.sh is running); not running" >&2
+      exit 1
+    fi
+    sleep 1
+    waited=$((waited + 1))
+  done
+  echo $$ >"$LOCK.d/pid"
+  # removed on every exit of the setup, also on an interrupt
+  trap 'rm -rf "$LOCK.d"' EXIT
+  trap 'exit 130' INT HUP TERM
+  # Release the lock: the directory removed and the traps reset (exec runs no EXIT trap)
+  unlock() { rm -rf "$LOCK.d"; trap - EXIT INT HUP TERM; }
+fi
 # Each app and test helper wheel once per version; a new version replaces the old dist-info
 for w in "$ROOT"/shelly_firmware_manager/wheels/*py3-none-any.whl \
          "$ROOT"/shelly_firmware_manager/wheels/*musllinux_1_2_x86_64.whl \
@@ -83,9 +127,13 @@ if [ -n "$missing" ]; then
     fi
     echo "run.sh: could not install$specs with pip (offline?; next try after ${NATIVE_RETRY_S} s);" \
          "using the host's cryptography $host instead" >&2
+    if [ -n "${SFM_RUN_REPORT:-}" ]; then
+      echo "the host's cryptography $host was used instead of$specs (pip offline?)" >>"$SFM_RUN_REPORT"
+    fi
     NATIVE=""  # an older pinned install there would win over the host's build
   fi
 fi
+unlock
 export PYTHONPATH="${NATIVE:+$NATIVE:}$DEPS:$ROOT/tools/dev${PYTHONPATH:+:$PYTHONPATH}"
 export AIOHTTP_NO_EXTENSIONS=1 MULTIDICT_NO_EXTENSIONS=1 YARL_NO_EXTENSIONS=1 \
        FROZENLIST_NO_EXTENSIONS=1 PROPCACHE_NO_EXTENSIONS=1 PYTHONDONTWRITEBYTECODE=1

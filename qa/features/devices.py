@@ -144,7 +144,15 @@ def _action_popups(c):
     """Action icons: websocket debug icon (colours, Gen1 unsupported), access-point icon,
     status strip in every popup opened by an action icon, two icon rows of five."""
     case, f, page, out, width = c.case, c.f, c.page, c.out, c.width
-    page.route("**/settings/refresh", lambda r: r.fulfill(json=LIVE))
+    asked = []   # setting named by each live read
+
+    def live(route):
+        asked.append((route.request.post_data_json or {}).get("setting"))
+        try:
+            route.fulfill(json=LIVE)
+        except PlaywrightError:
+            pass
+    page.route("**/settings/refresh", live)
     opened = []   # phone tiles whose details were opened here (closed again at the end)
 
     def icon_of(name, label):
@@ -220,6 +228,8 @@ def _action_popups(c):
               return [...document.querySelectorAll('#dlg-body select')].every(s => s.getBoundingClientRect().right <= d.right + 0.5); }""")
             check(f"{case}: Power-on action select inside the dialog", inside)
         f.locator("#dlg-btns button", has_text="Cancel").click()
+    check(f"{case}: every popup names its setting for the live read", list(dict.fromkeys(asked)) == ["eco", "ble", "cloud", "ap", "aop", "debug_ws"],
+          str(asked))   # the access point form is opened twice
     # A switch the device does not report: a message instead of the popup
     page.unroute("**/settings/refresh")
     page.route("**/settings/refresh", lambda r: r.fulfill(json={k: v for k, v in LIVE.items() if k != "cloud"}))
@@ -415,9 +425,18 @@ def _name_tips(c):
     check(f"{case}: Shelly name tooltip on tap", tip_text(f) == "Shelly device name: shelly-2", str(tip_text(f)))
     shelly_name.tap()
     check(f"{case}: second tap hides it", tip_text(f) is None)
-    page.route("**/settings/refresh", lambda r: r.fulfill(json=LIVE))
+    asked = []   # setting named by the live read of the name dialog
+
+    def live(route):
+        asked.append((route.request.post_data_json or {}).get("setting"))
+        try:
+            route.fulfill(json=LIVE)
+        except PlaywrightError:
+            pass
+    page.route("**/settings/refresh", live)
     row.locator(".pen").tap()
     check(f"{case}: pencil unchanged (opens the dialog, no tooltip)", tip_text(f) is None and f.locator("#dlg").is_visible())
+    check(f"{case}: the name dialog names its setting for the live read", wait_until(lambda: asked == ["name"]), str(asked))
     f.locator("#dlg-x").tap()
     page.wait_for_timeout(300)
     page.unroute("**/settings/refresh")

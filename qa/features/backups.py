@@ -14,12 +14,22 @@ from types import SimpleNamespace
 
 from playwright.sync_api import Error as PlaywrightError
 
-from features.base import BACKUPS, FULL, OVERFLOW_JS, check, dialog, menu_items, open_page, refresh_state, wait_until
+from features.base import (
+    BACKUPS,
+    FULL,
+    OVERFLOW_JS,
+    TAB_STRIP_JS,
+    check,
+    dialog,
+    menu_items,
+    open_page,
+    refresh_state,
+    tabs_fit,
+    wait_until,
+)
 
 GERMAN = "shelly-firmware-manager:language"  # browser storage key of the language choice (i18n.js)
 TABS = ("devices", "firmware", "schedules", "backups", "logs", "settings")
-TABS_JS = """() => [...document.querySelectorAll('.tab')].map(t => { const r = t.getBoundingClientRect();
-  return [Math.round(r.left), Math.round(r.right), t.scrollWidth > t.clientWidth]; })"""
 # True if the content of a cell of a device row reaches into the next cell of the same line
 CELLS_OVERLAP_JS = """() => [...document.querySelectorAll('#bk-cards .bk-row:not(.bk-head):not(.bk-none)')].some(row => {
   const cells = [...row.querySelectorAll('.bk-c')];
@@ -45,6 +55,16 @@ CONTRAST_JS = """sels => { const cv = document.createElement('canvas').getContex
     for (let p = n; p; p = p.parentElement) { const c = rgba(getComputedStyle(p).backgroundColor); if (c[3] === 255) { bg = c; break; } }
     const a = lum(rgba(getComputedStyle(n).color)), b = lum(bg);
     return [sel, Math.round((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) * 100) / 100]; }); }"""
+
+
+def _fulfill(route, **answer):
+    """Answer a request; a request the page gave up meanwhile (a newer poll, the route
+    removed or the page closed) stays as it is."""
+    try:
+        route.fulfill(**answer)
+    except PlaywrightError as err:
+        if "already handled" not in str(err) and "closed" not in str(err):
+            raise
 
 
 def _open_tab(c):
@@ -230,7 +250,7 @@ def _download_interrupted(c, row):
         """Three answers "sending", then the transfer broken off."""
         answers.append(route.request.url)
         state = {"state": "sending", "message": ""} if len(answers) <= 3 else {"state": "failed", "message": "Transfer interrupted"}
-        route.fulfill(status=200, content_type="application/json", body=json.dumps(state))
+        _fulfill(route, status=200, content_type="application/json", body=json.dumps(state))
 
     page.route("**/api/backups/download/*/status", interrupted)
     row.locator("button").nth(1).click()
@@ -258,7 +278,7 @@ def _download_interrupted(c, row):
         n = len(android)
         state = "sending" if n in (1, 5) else "interrupted" if n <= 4 else "done"
         message = "Transfer interrupted" if state == "interrupted" else ""
-        route.fulfill(status=200, content_type="application/json", body=json.dumps({"state": state, "message": message}))
+        _fulfill(route, status=200, content_type="application/json", body=json.dumps({"state": state, "message": message}))
 
     page.route("**/api/backups/download/*/status", asked_again)
     row.locator("button").nth(1).click()
@@ -422,27 +442,53 @@ def _import_zip(c):
 
 
 def _back_up_now_blocked(c):
-    """"Back up now" of the tab (state faked): greyed out with the reason during a schedule
-    run; while a backup run goes on it stays enabled (it opens that run)."""
+    """"Back up now" and "Set default config" of the tab (state faked): "Set default config"
+    only while default configurations are managed; both greyed out with the reason during a
+    schedule run; while a backup run goes on, or its result was not looked at yet, both stay
+    enabled and "Set default config" opens that run or its result."""
     case, f, page = c.case, c.f, c.page
-    fake = {}
-
-    def state(route):
-        headers = {k: v for k, v in route.request.headers.items() if k.lower() != "if-none-match"}
-        s = route.fetch(headers=headers).json()
-        s.update(fake)
-        route.fulfill(json=s)
-
-    page.route("**/api/state", state)
+    fake = {"default_config_manage": False}
+    _fake_state(page, fake)
     _open_tab(c)
+    refresh_state(page, f)
+    config = f.locator("#bk-config")
+    check(f"{case}: Set default config hidden while default configurations are not managed", config.is_hidden())
+    fake["default_config_manage"] = True
+    refresh_state(page, f)
+    check(f"{case}: Set default config right of Back up now", config.is_visible() and config.is_enabled()
+          and config.evaluate("b => (b.previousElementSibling || {}).id") == "bk-now" and config.inner_text().strip() == "Set default config",
+          config.inner_text())
     fake.update(backup_blocker="schedule_running", schedule_running="Night")
     refresh_state(page, f)
     button = f.locator("#bk-now")
     tip = button.get_attribute("data-tip")
     check(f"{case}: Back up now greyed out with the reason", button.is_disabled() and tip == "Schedule “Night” is running", tip)
-    fake.update(backup_blocker="backup_running", schedule_running=None)
+    check(f"{case}: Set default config greyed out with the same reason", config.is_disabled()
+          and config.get_attribute("data-tip") == tip, str(config.get_attribute("data-tip")))
+    fake.update(backup_blocker="backup_running", schedule_running=None,
+                backup_job={"kind": "backup", "total": 3, "done": 1, "finished": False, "devices": [], "steps": {}, "results": []})
+    page.route("**/api/backups/run/clear", lambda r: _fulfill(r, json={"ok": True}))
     refresh_state(page, f)
     check(f"{case}: Back up now stays enabled during a backup run", button.is_enabled() and not button.get_attribute("data-tip"))
+    enabled = config.is_enabled() and not config.get_attribute("data-tip")
+    config.click()
+    opened = wait_until(lambda: "Backing up … 1 of 3 devices" in dialog(f)["body"], 8)
+    check(f"{case}: Set default config opens a running backup run", enabled and opened and dialog(f)["title"] == "Back up now",
+          f"{enabled} {dialog(f)['title']} {dialog(f)['body'][:120]}")
+    f.locator("#dlg-btns button", has_text="Close").click()
+    wait_until(lambda: not f.evaluate(DIALOG_OPEN_JS))
+    fake.update(backup_blocker=None, backup_job={"kind": "app", "total": 1, "done": 1, "finished": True, "devices": [], "steps": {},
+                                                 "results": [{"device": "Hall", "result": "failed", "detail": "Device not reachable: timeout"}]})
+    refresh_state(page, f)
+    enabled = config.is_enabled()
+    config.click()
+    opened = wait_until(lambda: "0 of 1 device backed up." in dialog(f)["body"], 8)
+    check(f"{case}: Set default config opens the result of a backup run not looked at yet", enabled and opened
+          and "Not stored – Device not reachable: timeout." in dialog(f)["body"], f"{enabled} {dialog(f)['title']} {dialog(f)['body'][:160]}")
+    fake["backup_job"] = None
+    f.locator("#dlg-btns button", has_text="Close").click()
+    wait_until(lambda: not f.evaluate(DIALOG_OPEN_JS))
+    page.unroute("**/api/backups/run/clear")
     page.unroute("**/api/state")
     refresh_state(page, f)
 
@@ -467,6 +513,8 @@ def _back_up_now(c):
     d = dialog(f)
     check(f"{case}: Back up now – all Shellys chosen", d["buttons"][-1][0].startswith("Back up ") and "All Shellys (" in d["body"]
           and "Selected devices" in d["body"], f"{d['buttons']} {d['body'][:80]}")
+    types = f.evaluate("() => [...document.querySelectorAll('#dlg input[name=bk-type]')].map(i => i.value)")
+    check(f"{case}: Back up now – only the types app and device backup", types == ["app", "native"], str(types))
     devices = f.locator("#dlg input[type=radio][name=bk-dev]")   # section "Devices" (the "Backup type" radios come first)
     devices.nth(1).check()
     check(f"{case}: Back up now – nothing selected, nothing to start", f.locator("#dlg-btns button").last.is_disabled())
@@ -506,13 +554,12 @@ def _fake_state(page, fake):
 
     def state(route):
         headers = {k: v for k, v in route.request.headers.items() if k.lower() != "if-none-match"}
-        s = route.fetch(headers=headers).json()
-        s.update(fake)
         try:
-            route.fulfill(json=s)
-        except PlaywrightError as err:
-            if "already handled" not in str(err):
-                raise
+            s = route.fetch(headers=headers).json()
+        except PlaywrightError:
+            return   # page closed or the request given up
+        s.update(fake)
+        _fulfill(route, json=s)
 
     page.route("**/api/state", state)
 
@@ -529,15 +576,15 @@ def _run_keys(c):
     def keys(route):
         fetched.append(1)
         if len(fetched) == 1:
-            route.fulfill(status=503, body="Connection to the app lost")
+            _fulfill(route, status=503, body="Connection to the app lost")
         else:
-            route.fulfill(json={"keys": [{"id": KITCHEN, "device": "Kitchen light", "key": RUN_KEY}]},
+            _fulfill(route, json={"keys": [{"id": KITCHEN, "device": "Kitchen light", "key": RUN_KEY}]},
                           headers={"Cache-Control": "no-store"})
 
     def clear(route):
         cleared.append(route.request.post_data_json)
         fake["backup_job"] = None
-        route.fulfill(json={"ok": True})
+        _fulfill(route, json={"ok": True})
 
     _fake_state(page, fake)
     page.route("**/api/backups/run/keys", keys)
@@ -565,13 +612,13 @@ def _run_keys(c):
     closed = wait_until(lambda: not f.evaluate(DIALOG_OPEN_JS))
     check(f"{case}: keys – the tick and Close send run/clear with keys_saved", closed and cleared == [{"keys_saved": True}],
           str(cleared))
-    check(f"{case}: keys – the closed dialog is emptied", f.evaluate(DIALOG_EMPTY_JS))
+    check(f"{case}: keys – the closed dialog is emptied", wait_until(lambda: f.evaluate(DIALOG_EMPTY_JS)))
     # No keys waiting any more (confirmed in another tab, or the app restarted): nothing to try again;
     # first the reload after the close is answered (the bar of the run is gone)
     bar = f.locator(".notice.bk-job", has_text="the keys of the device backups are not saved yet")
     check(f"{case}: keys – the bar of the run is gone after the close", wait_until(lambda: not bar.count()))
     page.unroute("**/api/backups/run/keys")
-    page.route("**/api/backups/run/keys", lambda route: route.fulfill(status=409, body=NO_KEYS_WAITING))
+    page.route("**/api/backups/run/keys", lambda route: _fulfill(route, status=409, body=NO_KEYS_WAITING))
     fake["backup_job"], cleared[:] = dict(RUN_JOB), []
     refresh_state(page, f)
     bar.locator("button").click()
@@ -597,7 +644,7 @@ def _restore_outcomes(c):
 
     def clear(route):
         fake["restore"] = None
-        route.fulfill(json={"ok": True})
+        _fulfill(route, json={"ok": True})
 
     _fake_state(page, fake)
     page.route("**/api/backups/restore/clear", clear)
@@ -636,7 +683,7 @@ def _logs(c):
             headers = {k: v for k, v in route.request.headers.items() if k.lower() != "if-none-match"}
             s = route.fetch(headers=headers).json()
             s["log_latest_error"] = s["log_latest"] if error else None
-            route.fulfill(json=s)
+            _fulfill(route, json=s)
         return answer
 
     page.route("**/api/state", state(False))
@@ -774,9 +821,9 @@ def _contrast(c):
 
 
 def _languages(browser, out, width, scheme, embedded):
-    """Six tabs: every tab inside the viewport with its whole label, in English and
-    German; German terms of the Backups tab; no overflow. Only the dictionary of the page
-    language is loaded; a status message of the server is shown translated."""
+    """Six tabs: every tab with its whole label, the active one in view (the strip scrolls
+    sideways where the tabs do not fit), in English and German; German terms of the Backups tab; no overflow.
+    Only the dictionary of the page language is loaded; a status message of the server is shown translated."""
     for lang in ("en", "de"):
         case = f"backups-{lang}-{width}-{scheme}{'-embedded' if embedded else ''}"
         script = f"localStorage.setItem({json.dumps(GERMAN)}, {json.dumps(json.dumps(lang))})"
@@ -795,16 +842,16 @@ def _languages(browser, out, width, scheme, embedded):
         for tab in TABS:
             f.locator(f"#tab-{tab}").click()
             page.wait_for_timeout(200)
-            tabs = f.evaluate(TABS_JS)
-            check(f"{case}: six tabs inside the viewport, labels not cut ({tab})", len(tabs) == 6
-                  and all(left >= 0 and right <= width and not cut for left, right, cut in tabs), str(tabs))
+            tabs = f.evaluate(TAB_STRIP_JS)
+            check(f"{case}: six tabs, labels not cut, the active one in view, the strip scrolls where they do not fit ({tab})",
+                  tabs_fit(tabs, width), str(tabs))
             check(f"{case}: no overflow ({tab})", f.evaluate(OVERFLOW_JS) <= 0)
         f.locator("#tab-backups").click()
         f.wait_for_selector("#bk-cards .card.backups")
         if lang == "de":
             text = f.locator("#view-backups").inner_text()
             check(f"{case}: German terms", all(term in text for term in ("Jetzt sichern", "Kein Backup", "Verschlüsselt gespeichert")
-                                                 ) and f.locator("#tab-backups").inner_text().strip() == "Backups", text[:200])
+                                                 ) and f.locator("#tab-backups").inner_text().strip() == "Backups & Konfiguration", text[:200])
             f.locator("#bk-cards .bk-row:not(.bk-head)").first.locator(".bk-tog").click()
             f.locator("#bk-cards .bk-list .bk-item button").first.wait_for()
             text = f.locator("#bk-cards .bk-list").inner_text()

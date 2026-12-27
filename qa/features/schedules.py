@@ -5,7 +5,19 @@ scheduled installation in the device list, a running downgrade and the German la
 import json
 from types import SimpleNamespace
 
-from features.base import FEATURES, FULL, OVERFLOW_JS, check, dialog, menu_items, open_page, refresh_state, wait_until
+from features.base import (
+    FEATURES,
+    FULL,
+    OVERFLOW_JS,
+    TAB_STRIP_JS,
+    check,
+    dialog,
+    menu_items,
+    open_page,
+    refresh_state,
+    tabs_fit,
+    wait_until,
+)
 
 GERMAN = "shelly-firmware-manager:language"  # browser storage key of the language choice (i18n.js)
 
@@ -177,9 +189,8 @@ def _german(browser, out, width, scheme, embedded):
         f.locator(f"#tab-{tab}").click()
         page.wait_for_timeout(200)
         check(f"{case}: no overflow ({tab})", f.evaluate(OVERFLOW_JS) <= 0)
-        tabs = f.evaluate("""() => [...document.querySelectorAll('.tab')].map(t => { const r = t.getBoundingClientRect();
-          return [r.left, r.right]; })""")
-        check(f"{case}: tabs inside the viewport ({tab})", all(left >= 0 and right <= width for left, right in tabs), str(tabs))
+        tabs = f.evaluate(TAB_STRIP_JS)
+        check(f"{case}: tabs with whole labels, the active one in view ({tab})", tabs_fit(tabs, width), str(tabs))
         page.screenshot(path=out / f"{case}-{tab}.png", full_page=not embedded)
     f.locator("#tab-devices").click()
     if width > 700:

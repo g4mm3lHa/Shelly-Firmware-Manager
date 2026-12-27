@@ -880,6 +880,21 @@ async def test_restart_refused_after_the_removal_keeps_the_pin(mgr, net, shelly_
     assert job["error"].startswith(prefix) and "Connection timeout" in job["error"]
     assert hall["tls"]["sha256"] == CERT_ONE.hex() and job["after"] is None and B not in mgr.restarting
     assert not [e for e in mgr.events.entries if e.get("action") == "certificate_removed"]
+    # the confirmed removal is recorded for the pin: a later installation restart may switch to http
+    assert hall[manager_installs.CERT_REMOVAL_PENDING]["sha256"] == CERT_ONE.hex()
+    assert mgr._removal_pending(hall)
+
+
+async def test_removal_record_is_dropped_by_a_new_pin_and_by_back_to_http(mgr, net, shelly_certs):
+    """A recorded removal belongs to its pin: another pin (trusted or created) makes it void,
+    and switching the device to http drops it."""
+    hall = await trusted_hall(mgr, net)
+    hall[manager_installs.CERT_REMOVAL_PENDING] = {"at": 1, "sha256": "cd" * 32}
+    assert not mgr._removal_pending(hall)
+    hall[manager_installs.CERT_REMOVAL_PENDING] = {"at": 1, "sha256": hall["tls"]["sha256"]}
+    assert mgr._removal_pending(hall)
+    mgr._removed_to_http(hall, "alice")
+    assert manager_installs.CERT_REMOVAL_PENDING not in hall and not mgr._removal_pending(hall)
 
 
 async def test_upload_not_taken_over_withdraws_the_certificate(mgr, net, shelly_certs):
@@ -908,3 +923,358 @@ async def test_setup_of_an_ipv6_device(mgr, net, shelly_certs):
         x509.SubjectAlternativeName).value
     assert san.get_values_for_type(x509.IPAddress) == [ipaddress.ip_address("fd00::10")]
     assert kitchen["tls"]["sha256"] == net.https[A].hex()
+
+
+# ---------------------------------------------------------------- Fingerprint after the upload, set-up over https_on
+
+
+async def test_failure_after_the_upload_keeps_the_fingerprint(mgr, net, shelly_certs):
+    """Once the Shelly took certificate and key, the job holds the full fingerprint and the
+    validity of the certificate sent – also when it fails afterwards (no answer over HTTPS):
+    ok stays false, nothing is pinned. A refusal of the upload leaves them empty."""
+    await capable(mgr, net, A, C)
+    net.boot[A] = "silent"
+    job = await run(mgr, A, manager_installs.CERT_SETUP)
+    held = ssl_sha256(net.held[A]["cert"])
+    assert job["error"] == manager_installs.CERT_TIMEOUT and job["ok"] is False
+    assert job["sha256"] == manager_core.fingerprint(held) and job["not_after"] > job["not_before"]
+    assert "tls" not in mgr.devices[A]
+    mgr.clear_cert_job()
+    net.put_restart = False
+    job = await run(mgr, C, manager_installs.CERT_SETUP)
+    assert job["error"].startswith("The Shelly did not accept") and job["sha256"] is None and job["not_after"] is None
+
+
+def ssl_sha256(cert_pem):
+    """SHA-256 (hex) of a PEM certificate."""
+    return hashlib.sha256(x509.load_pem_x509_certificate(cert_pem.encode()).public_bytes(
+        serialization.Encoding.DER)).hexdigest()
+
+
+async def test_setup_waits_while_the_certificate_seen_before_is_presented(mgr, net, shelly_certs, monkeypatch):
+    """Set up on an http device with HTTPS on (https_on: the certificate it presented at the
+    last check): after a missed read the device still presents that certificate beyond
+    RESTART_DOWN_S – never compared as the result; the new one that follows is pinned."""
+    await capable(mgr, net, A)
+    kitchen = mgr.devices[A]
+    kitchen["https_on"] = {"at": 1, "sha256": FACTORY_CERT.hex()}
+    count = presenting(monkeypatch, FACTORY_CERT)
+    job = await run(mgr, A, manager_installs.CERT_SETUP)
+    assert job["ok"] is True and len(count) > 15 and "https_on" not in kitchen
+    assert kitchen["tls"]["sha256"] == net.https[A].hex() != FACTORY_CERT.hex()
+
+
+# ---------------------------------------------------------------- Set up on several devices (run)
+
+
+async def run_many(mgr, device_ids, user="alice"):
+    """Reserve and carry out a set-up run; returns the job."""
+    mgr.reserve_certificate_run(device_ids, user)
+    await mgr.run_certificate_run()
+    return mgr.cert_job
+
+
+async def test_run_sets_up_each_device_with_its_own_certificate(mgr, net, shelly_certs, monkeypatch, caplog):
+    """Two http devices one after the other: each gets its own key and certificate for its own
+    IP, is pinned and logged like a single set-up; the run lists both as ok with their full
+    fingerprint and validity, the job ends finished, no device stays held, no key anywhere."""
+    caplog.set_level(logging.DEBUG)
+    await capable(mgr, net, A, C)
+    keys = []
+    create = device_cert.create
+
+    def recorded(*args, **kwargs):
+        made = create(*args, **kwargs)
+        keys.append((args[0], made.key_pem))
+        return made
+
+    monkeypatch.setattr(device_cert, "create", recorded)
+    job = await run_many(mgr, [A, C, A])
+    run_state = job["run"]
+    assert job["finished"] and job["kind"] == "setup" and job["id"] == C and run_state["index"] == 2
+    assert run_state["total"] == 2 and run_state["pending"] == [] and [r["id"] for r in run_state["results"]] == [A, C]
+    assert [ip for ip, _key in keys] == ["192.168.1.10", net.devices[C][1]] and keys[0][1] != keys[1][1]
+    for result, device_id in zip(run_state["results"], (A, C), strict=True):
+        dev = mgr.devices[device_id]
+        assert result["result"] == "ok" and result["message"] == "" and result["sent"] is True
+        assert result["name"] == dev["name"] and result["sha256"] == manager_core.fingerprint(dev["tls"]["sha256"])
+        assert result["not_after"] > result["not_before"] and dev["origin"].startswith("https://")
+    created = [e for e in mgr.events.entries if e.get("action") == "certificate_created"]
+    assert [e["device"] for e in created] == [mgr.devices[A]["name"], mgr.devices[C]["name"]]
+    assert all(e["user"] == "alice" for e in created) and net.reboots == [A, C] and not mgr.restarting
+    view = mgr.public_state()["cert_job"]
+    assert "user" not in view and view["run"]["total"] == 2
+    shown = json.dumps(view) + json.dumps(mgr.events.entries) + caplog.text
+    assert "PRIVATE KEY" not in shown
+    for _ip, key in keys:
+        assert not [line for line in key.splitlines() if "-----" not in line and line in shown]
+    mgr.clear_cert_job()
+    assert mgr.cert_job is None
+
+
+async def test_run_goes_on_after_an_error_and_skips_with_reasons(mgr, net, shelly_certs):
+    """An error of one device is its result (with the fingerprint of the certificate sent), the
+    run goes on; devices that do not fit at their turn are skipped with the reason: removed
+    from the list, reached over HTTPS already, no set-up offered, busy (cert_blocker)."""
+    hall = await trusted_hall(mgr, net)
+    await capable(mgr, net, C)
+    d = "d" * 12
+    mgr.devices[d] = {**mgr.devices[C], "name": "Gone", "mac": d.upper()}
+    net.boot[A] = "other"
+    mgr.installing.add(C)
+    busy_text = mgr.cert_blocker(C)  # asked before the run: no job names CERT_JOB_RUNNING yet
+    assert busy_text and busy_text != manager_checks.CERT_JOB_RUNNING
+    mgr.reserve_certificate_run([A, B, C, d], "bob")
+    mgr.devices.pop(d)
+    await mgr.run_certificate_run()
+    results = {r["id"]: r for r in mgr.cert_job["run"]["results"]}
+    assert results[A]["result"] == "error" and results[A]["message"] == manager_installs.CERT_MISMATCH
+    assert results[A]["sent"] is True and results[A]["sha256"] and results[A]["not_after"]
+    assert results[B] == {"id": B, "name": hall["name"], "result": "skipped", "message": manager_installs.CERT_SKIP_HTTPS,
+                          "sha256": None, "not_before": None, "not_after": None, "sent": False}
+    assert results[C]["result"] == "skipped" and results[C]["message"] == busy_text and not results[C]["sent"]
+    assert results[d]["result"] == "skipped" and results[d]["message"] == manager_checks.CERT_SKIP_UNKNOWN
+    assert results[d]["name"] == "Gone" and net.reboots == [A] and mgr.cert_job["finished"]
+    mgr.installing.discard(C)
+    mgr.clear_cert_job()
+    mgr.devices[C]["version"] = "1.7.0"
+    job = await run_many(mgr, [C])
+    assert job["run"]["results"][0]["message"] == manager_checks.CERT_NOT_SUPPORTED
+
+
+async def test_run_holds_only_the_running_device(mgr, net, shelly_certs, monkeypatch):
+    """During the run only the running device counts as restarting; the job describes it (id,
+    index) with the devices after it pending, other certificate actions are refused with
+    CERT_JOB_RUNNING, and another run cannot start."""
+    await capable(mgr, net, A, C)
+    seen = []
+    real = manager_installs.Installs._create_certificate
+
+    async def create(self, device_id, dev, job):
+        run_state = job["run"]
+        seen.append((device_id, set(self.restarting), run_state["index"], [p["id"] for p in run_state["pending"]]))
+        assert self.cert_blocker(B if device_id == A else A) in (manager_checks.CERT_JOB_RUNNING, None)
+        return await real(self, device_id, dev, job)
+
+    monkeypatch.setattr(manager_installs.Installs, "_create_certificate", create)
+    assert mgr.reserve_certificate_run([A, C], "u") == [A, C]
+    assert mgr.cert_job["id"] == A and mgr.cert_job["run"]["index"] == 1 and not mgr.restarting
+    with pytest.raises(ShellyError, match=manager_checks.CERT_JOB_RUNNING):
+        mgr.reserve_certificate_run([C], "u")
+    with pytest.raises(ShellyError, match=manager_checks.CERT_JOB_RUNNING):
+        mgr.reserve_certificate(C, manager_installs.CERT_SETUP, "u")
+    await mgr.run_certificate_run()
+    assert seen == [(A, {A}, 1, [C]), (C, {C}, 2, [])] and not mgr.restarting
+    assert mgr.cert_blocker(A) is None
+
+
+async def test_run_skips_devices_asleep_unreachable_or_with_an_error(mgr, net, shelly_certs):
+    """A device not reachable or with an error at its last check (health_blocker) is skipped at
+    its turn with the reason – nothing is sent to it, it is not held; the next device goes on."""
+    await capable(mgr, net, A, C)
+    d = "d" * 12
+    mgr.devices[d] = {**mgr.devices[C], "name": "Sleeper", "mac": d.upper()}
+    mgr.devices[A]["unreachable"] = True
+    mgr.devices[C].update(status=manager_core.STATUS_ERROR, device_failed=True)
+    mgr.devices[d]["status"] = manager_core.STATUS_ASLEEP
+    assert [mgr.cert_offer(i) for i in (A, C, d)] == ["setup"] * 3
+    job = await run_many(mgr, [A, C, d])
+    assert [(r["id"], r["result"], r["message"], r["sent"]) for r in job["run"]["results"]] == [
+        (A, "skipped", manager_core.HEALTH_BLOCK_TEXTS["unreachable"], False),
+        (C, "skipped", manager_core.HEALTH_BLOCK_TEXTS["device_error"], False),
+        (d, "skipped", manager_core.HEALTH_BLOCK_TEXTS["asleep"], False),
+    ]
+    assert job["finished"] and not net.reboots and not net.put_calls and not mgr.restarting
+    assert all("tls" not in mgr.devices[i] for i in (A, C, d))
+
+
+async def test_run_sets_up_a_device_whose_last_check_failed_at_the_update_server(mgr, net, shelly_certs):
+    """An error of the Shelly update server at the last check (no internet) is no error of the
+    device: the run sets it up; an error of the device itself at its last check skips it."""
+    await capable(mgr, net, A, C)
+    net.offer_error = TimeoutError()
+    await mgr.check_device(A)
+    net.settings_error = shelly.AuthError("The Shelly rejected the password")
+    await mgr.check_device(C)
+    net.offer_error = net.settings_error = None
+    assert [mgr.devices[i]["status"] for i in (A, C)] == [manager_core.STATUS_ERROR] * 2
+    assert mgr.health_blocker(A) is None and mgr.health_blocker(C) == manager_core.HEALTH_BLOCK_ERROR
+    job = await run_many(mgr, [A, C])
+    assert [(r["id"], r["result"], r["message"], r["sent"]) for r in job["run"]["results"]] == [
+        (A, "ok", "", True),
+        (C, "skipped", manager_core.HEALTH_BLOCK_TEXTS["device_error"], False),
+    ]
+    assert "tls" in mgr.devices[A] and "tls" not in mgr.devices[C]
+
+
+async def test_run_cancelled_at_shutdown_ends_finished(mgr, net, shelly_certs):
+    """A run cancelled at the app stop ends finished: the running device is released, it and
+    the devices after it keep no result (the devices not reached stay pending); closing the
+    dialog while the run went on had no effect."""
+    await capable(mgr, net, A, C)
+    net.boot[A] = "silent"
+    mgr.reserve_certificate_run([A, C], "u")
+    job = mgr.cert_job
+    task = asyncio.create_task(mgr.run_certificate_run())
+    while not net.reboots:
+        await asyncio.sleep(0.005)
+    assert A in mgr.restarting
+    mgr.clear_cert_job()
+    assert mgr.cert_job is job and not job["finished"]
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert mgr.cert_job is job and job["finished"] and A not in mgr.restarting and not mgr.restarting
+    assert job["run"]["results"] == [] and [p["id"] for p in job["run"]["pending"]] == [C]
+    assert net.reboots == [A] and "tls" not in mgr.devices[C]
+    mgr.clear_cert_job()
+    assert mgr.cert_job is None
+
+
+async def test_closing_the_dialog_during_a_run_has_no_effect(mgr, net, shelly_certs, monkeypatch):
+    """clear_cert_job while the run is reserved or at the turn of each device leaves the run as it
+    is: every device gets its result."""
+    await capable(mgr, net, A, C)
+    real = manager_installs.Installs._create_certificate
+
+    async def create(self, device_id, dev, job):
+        self.clear_cert_job()
+        assert self.cert_job is job
+        return await real(self, device_id, dev, job)
+
+    monkeypatch.setattr(manager_installs.Installs, "_create_certificate", create)
+    mgr.reserve_certificate_run([A, C], "u")
+    mgr.clear_cert_job()
+    assert mgr.cert_job is not None
+    await mgr.run_certificate_run()
+    assert [r["result"] for r in mgr.cert_job["run"]["results"]] == ["ok", "ok"]
+
+
+@pytest.mark.parametrize("devices", [None, "abc", [], [1], ["unknown"], ["x"] * (manager_installs.CERT_RUN_MAX + 1)])
+async def test_run_request_must_name_known_devices(mgr, net, shelly_certs, devices):
+    """A run needs a list of 1 to CERT_RUN_MAX IDs of known devices: else ValueError, nothing reserved."""
+    await capable(mgr, net, A)
+    with pytest.raises(ValueError, match="Choose at least one device"):
+        mgr.reserve_certificate_run(devices, "u")
+    assert mgr.cert_job is None and not mgr.restarting
+
+
+async def test_single_job_has_no_run_and_a_run_job_is_not_run_alone(mgr, net, shelly_certs):
+    """A single job carries "run": null; run_certificate_job does nothing for a reserved run and
+    run_certificate_run nothing for a single job."""
+    await capable(mgr, net, A, C)
+    mgr.reserve_certificate(A, manager_installs.CERT_SETUP, "u")
+    assert mgr.public_state()["cert_job"]["run"] is None
+    await mgr.run_certificate_run()
+    assert not mgr.cert_job["finished"]
+    await mgr.run_certificate_job()
+    mgr.clear_cert_job()
+    mgr.reserve_certificate_run([C], "u")
+    await mgr.run_certificate_job()
+    assert not mgr.cert_job["finished"] and not net.reboots[1:]
+    await mgr.run_certificate_run()
+    assert mgr.cert_job["finished"] and mgr.cert_job["run"]["results"][0]["result"] == "ok"
+
+
+# ---------------------------------------------------------------- A full check waits for a run
+
+
+@pytest.fixture
+async def held_run(mgr, net, shelly_certs, monkeypatch):
+    """A run for A and C that stops in the work on A until release is set: (task, release)."""
+    await capable(mgr, net, A, C)
+    entered, release = asyncio.Event(), asyncio.Event()
+    real = manager_installs.Installs._create_certificate
+
+    async def create(self, device_id, dev, job):
+        entered.set()
+        await release.wait()
+        return await real(self, device_id, dev, job)
+
+    monkeypatch.setattr(manager_installs.Installs, "_create_certificate", create)
+    mgr.reserve_certificate_run([A, C], "u")
+    task = asyncio.create_task(mgr.run_certificate_run())
+    await entered.wait()
+    yield task, release
+    release.set()
+    await asyncio.gather(task, return_exceptions=True)
+
+
+def check_entries(mgr):
+    """The log entries of checks."""
+    return [e for e in mgr.events.entries if e["kind"] == "check"]
+
+
+@pytest.mark.parametrize("trigger", ["button", "schedule", "ha_event"])
+async def test_full_check_waits_for_the_end_of_a_run(mgr, held_run, monkeypatch, trigger):
+    """A full check started during a run is reserved (a second one is refused) and waits with the
+    phase "certificates"; the run sets up all its devices, then the check runs. Its duration
+    does not count the wait."""
+    run_task, release = held_run
+    before = len(check_entries(mgr))
+    order = []
+    real_scan_all = mgr._scan_all
+
+    async def scan_all():
+        order.append((mgr.cert_job["finished"], mgr.progress["phase"]))
+        return await real_scan_all()
+
+    monkeypatch.setattr(mgr, "_scan_all", scan_all)
+    if trigger == "button":
+        mgr.reserve_check("all")
+        check = asyncio.create_task(mgr.scan(user="alice"))
+    elif trigger == "schedule":
+        check = asyncio.create_task(mgr.scan(automatic=True))
+    else:
+        mgr.options = {**mgr.options, "ha_sensors": True}
+        assert mgr.check_from_ha() is True
+        check = mgr.ha_check
+    await asyncio.sleep(0.3)
+    assert mgr.checking and mgr.progress["phase"] == "certificates" and not mgr.lock.locked() and not order
+    assert mgr.public_state()["progress"]["phase"] == "certificates"
+    with pytest.raises(ShellyError):
+        mgr.reserve_check("all")
+    assert await mgr.scan(user="bob") is False
+    release.set()
+    assert await check is True
+    assert run_task.done() and [r["result"] for r in mgr.cert_job["run"]["results"]] == ["ok", "ok"]
+    assert order == [(True, "registry")] and not mgr.checking and mgr.cert_run_ended is None
+    entries = check_entries(mgr)[before:]
+    assert len(entries) == 1 and entries[0]["severity"] != "error"
+    assert entries[0]["devices"] == len(mgr.devices)
+
+
+async def test_check_reserved_just_before_a_turn_skips_no_device(mgr, net, shelly_certs):
+    """Between the reservation of a check and the start of its task the run asks for its next
+    device: the reservation alone is no reason to skip it; other certificate actions still
+    see the check. A check that runs (lock taken) skips the device as before."""
+    await capable(mgr, net, A, C)
+    mgr.reserve_certificate_run([A, C], "u")
+    mgr.reserve_check("all")
+    assert mgr._run_blocker(A) is None and mgr.checking and mgr.cert_job is not None
+    async with mgr.lock:
+        assert mgr._run_blocker(A) == manager_core.BLOCKER_TEXTS[manager_core.BLOCK_SCANNING]
+    await mgr.run_certificate_run()
+    assert [r["result"] for r in mgr.cert_job["run"]["results"]] == ["ok", "ok"]
+    assert await mgr.scan(user="alice") is True and not mgr.checking
+
+
+async def test_check_cancelled_while_it_waits_releases_its_reservation(mgr, held_run):
+    """A check cancelled during the wait (app stop) leaves no reservation, writes no log entry and
+    does not touch the run; a new check can start afterwards."""
+    run_task, release = held_run
+    before = len(check_entries(mgr))
+    mgr.reserve_check("all")
+    check = asyncio.create_task(mgr.scan(user="alice"))
+    await asyncio.sleep(0.02)
+    assert mgr.progress["phase"] == "certificates"
+    mgr.sensors_changed.clear()
+    check.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await check
+    assert not mgr.checking and mgr.progress is None and mgr.sensors_changed.is_set()
+    assert len(check_entries(mgr)) == before and not run_task.done()
+    release.set()
+    await run_task
+    assert [r["result"] for r in mgr.cert_job["run"]["results"]] == ["ok", "ok"]
+    assert await mgr.scan(user="alice") is True

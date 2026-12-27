@@ -162,7 +162,7 @@ button.icon.tool-btn{position:relative;width:36px;height:36px;padding:0;display:
 .tool.open>button.icon.tool-btn{color:var(--link-text);border-color:var(--primary-color);
   background:color-mix(in srgb,var(--tint) 12%,var(--card-background-color))}
 /* Dot while a search text is set or a filter other than "All" is chosen */
-button.icon.tool-btn.has-value::after,button.icon.act-cfg.has-value::after{content:"";position:absolute;top:3px;right:3px;width:8px;height:8px;border-radius:50%;
+button.icon.tool-btn.has-value::after{content:"";position:absolute;top:3px;right:3px;width:8px;height:8px;border-radius:50%;
   background:var(--primary-color);border:2px solid var(--card-background-color)}
 .tool-pop{position:absolute;z-index:var(--z-pop);top:calc(100% + 6px);left:0;min-width:300px;padding:10px;
   background:var(--card-background-color);border:1px solid var(--line);border-radius:var(--radius-s);box-shadow:var(--shadow-pop)}
@@ -194,8 +194,8 @@ button.filter-item[aria-checked=true]::after{margin-left:0;padding-left:8px}
   background:color-mix(in srgb,var(--primary-text-color) 8%,transparent)}
 .rowmenu .red{color:var(--error-text)}
 .rowmenu hr{border:0;border-top:1px solid var(--line);margin:4px 0}
-/* "Action icons": list of the icon in the head of the action column (fixed like the row
-   menu, one for all tables): tick, icon and name, arrows up/down per entry */
+/* "Action icons": list of the button "Choose icons" of the Settings tab (fixed like the row
+   menu): tick, icon and name, arrows up/down per entry */
 .act-pop{position:fixed;z-index:var(--z-pop);padding:6px 0;min-width:300px;max-height:calc(100vh - 16px);overflow-y:auto;
   background:var(--card-background-color);border:1px solid var(--line);border-radius:var(--radius-s);box-shadow:var(--shadow-pop)}
 .act-row{display:flex;align-items:center;padding-right:8px}
@@ -208,10 +208,6 @@ button.filter-item[aria-checked=true]::after{margin-left:0;padding-left:8px}
 .act-row button.act-pick[aria-checked=false] .act-tick svg{visibility:hidden}
 .act-row button.icon.act-move{padding:2px}
 .act-row button.icon.act-move:disabled{opacity:.35}
-/* Head icon of the action column after its title */
-button.icon.act-cfg{position:relative;padding:2px;margin:-4px 0 -4px 4px}
-button.icon.act-cfg svg{width:var(--icon-m);height:var(--icon-m)}
-button.icon.act-cfg.has-value::after{top:-2px;right:-2px}
 .menu-hint{padding:0 16px 6px;max-width:260px;color:var(--secondary-text-color);font-size:var(--fs-small)}
 
 /* Cards: tinted surface, large radius, no line */
@@ -556,11 +552,13 @@ h1 .beta{margin-left:4px;color:var(--error-text);font-size:var(--fs-tag);font-we
   .embedded #meta{margin-top:0}   /* no title above the pills: centred with the button */
   .meta-pill{display:block;max-width:100%;min-width:0;overflow:hidden;text-overflow:ellipsis}
   #scan{flex:none;white-space:nowrap}
-  /* Tabs share the width so all four stay reachable */
-  .tabs{gap:0}.tab{flex:1;justify-content:center;min-height:44px}
-  /* Tabs: only the active tab shows its name, the others only their icon */
+  /* Tabs share the width; where they do not fit (360 px) the strip is swiped sideways
+     without a visible scroll bar (main.js scrolls the active tab into view) */
+  .tabs{gap:0;scrollbar-width:none;overscroll-behavior-x:contain}.tabs::-webkit-scrollbar{display:none}
+  .tab{flex:1;justify-content:center;min-height:44px}
+  /* Tabs: only the active tab shows its name – always in full –, the others only their icon */
   .tabs-icons .tab:not(.active){font-size:0;flex:0 0 44px;gap:0;padding:10px 0}
-  .tabs-icons .tab.active{flex:1;padding:8px 2px;white-space:nowrap}
+  .tabs-icons .tab.active{flex:1 0 auto;padding:8px 8px;white-space:nowrap}
   .tabs-icons .tab svg{width:var(--icon-xl);height:var(--icon-xl)}
 }
 
@@ -891,7 +889,13 @@ button.icon.help{padding:2px;color:var(--secondary-text-color)}button.icon.help 
 .set-store-name{font-weight:500}
 .set-store>.hint{margin:6px 0 0}
 .set-store .store-btns{margin-top:10px}
-/* Settings tab: cards "Firmware store" and "Device passwords" */
+/* Card "Home Assistant": the entity IDs under "Sensors in Home Assistant", one per line in
+   the size of the note; an ID breaks only at its wbr elements (after "." or "_") */
+.ha-entities code{display:block;font-family:var(--font-mono);font-size:inherit;overflow-wrap:normal;word-break:normal}
+/* The longest ID needs about 42 monospace characters: in this card the label column is a
+   little narrower, so that the IDs fit next to it on one line at common desktop widths */
+.form:has(.ha-entities){grid-template-columns:minmax(180px,240px) 1fr}
+/* Settings tab: cards "Firmware store", "Device passwords" and "Device settings" */
 .store-btns{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
 /* Import: result as counts, every group expandable */
 .imp-groups{display:flex;flex-direction:column;gap:6px}
@@ -1166,3 +1170,8 @@ button.after-note span{text-decoration:underline}
   .steps{grid-template-columns:1fr;padding:10px}
   .step>button{min-height:44px}
 }
+/* One setting on multiple devices: the small entry button in the content of a single-device popup (above the
+   unchanged button row) and the fingerprints in the result of a certificate run (label, then the full SHA-256) */
+.ds-multi-row{margin-top:12px}
+.bulk-res .cert-fp{display:block;margin-top:2px}
+.bulk-res .cert-fp .sha{display:block;font-size:var(--fs-tag);word-break:break-all;line-height:1.5}
