@@ -26,7 +26,8 @@ jobs:
       # pytest-asyncio runs the async tests here; tools/dev/asyncio_shim.py stands in for
       # it only where it cannot be installed (offline workspace)
       - name: Install the check tools
-        run: pip install --require-hashes --only-binary=:all: -r tools/dev/requirements-ci.txt
+        run: |
+          pip install --require-hashes --only-binary=:all: -r tools/dev/requirements-ci.txt
       - name: Run tools/dev/check.sh
         run: tools/dev/check.sh
 
