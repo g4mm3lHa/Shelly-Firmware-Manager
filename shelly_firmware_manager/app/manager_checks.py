@@ -23,7 +23,8 @@ per check.
 Imported files are never provided this way: only as store fallback while the list
 cannot be asked (see manager_store._store_offer).
 A check never installs anything.
-A device that is no longer in the device registry stays listed with the marker removed
+A device that is no longer in the device registry and never answered the app is dropped
+from the list (_drop_never_reached); any other one stays listed with the marker removed
 (see _mark_removed): the full check only tests whether it still answers at its last
 address and reports that in the log; a single-device check checks it there. Shellys of
 other integrations are listed read-only (other_shellys).
@@ -80,9 +81,11 @@ from manager_core import (
     STATUS_AVAILABLE,
     STATUS_CURRENT,
     STATUS_ERROR,
+    STATUS_INSTALLING,
     STATUS_READY,
     STATUS_SKIPPED,
     Device,
+    ProvideKey,
     cert_state,
     cert_view,
     holds_file,
@@ -100,6 +103,7 @@ from manager_core import (
     unexpected_text,
     unreachable,
     valid_https_off,
+    valid_https_on,
     valid_pin,
 )
 from shelly import (
@@ -123,6 +127,8 @@ log = logging.getLogger("sfm.manager")
 # is the error of the attempt
 ASLEEP_MESSAGE = "Battery device asleep – wake it up (e.g. press its button) and check it again. Last attempt: {error}"
 
+# Reason in the log when a check drops a device from the list (_drop_never_reached)
+NEVER_REACHED = "never reached, no longer in Home Assistant"
 
 # Log findings of a device that was removed from Home Assistant (full and single checks)
 REMOVED_REACHABLE = "Removed from Home Assistant / the Shelly integration, but still reachable at its last address"
@@ -136,6 +142,12 @@ UPDATE_SERVER_ERROR = "Shelly update server: {error}"
 # Longest wait for the TLS handshake on port 443 of a Shelly reached over http (_probe_https_on);
 # shorter than device_tls.READ_TIMEOUT_S: it runs at every check of such a device
 HTTPS_ON_WAIT_S = 3
+
+# A device counts as started again since a recorded removal of its certificate only if it started this
+# many seconds after it (times in whole seconds; _drop_settled_removal). Assumes that the clock of the
+# host did not jump between the removal and the check: a jump forward looks like a restart, the record
+# is dropped, and after the real restart the app asks ("Back to HTTP") instead of switching by itself
+REMOVAL_RESTART_MARGIN_S = 5
 
 # Certificates of Shellys reached over HTTPS (probe_certificate, trust_certificate, trust_certificates)
 CERT_NOT_HTTPS = "The Shelly is reached over HTTP – it has no certificate to review"
@@ -629,7 +641,9 @@ class Checks(Backups):
         value ("device", or "step" for the check after an intermediate version, which
         keeps the comparison after that update).
         A device that is no longer in the registry is marked removed and checked at
-        its last address if it still answers there (finding in the log either way).
+        its last address if it still answers there (finding in the log either way); one that
+        never answered the app is dropped from the list instead (_drop_never_reached, a log
+        entry of its own, status None).
         A stored entry that turns out to be a sub-device of a Shelly (see _shelly_entries)
         is dropped silently: not contacted, nothing logged, status None. A device removed
         between its reservation and the start releases the reservation (KeyError).
@@ -669,6 +683,8 @@ class Checks(Backups):
                 return {"status": None, "error": None}
             checked = False
             if entry is None:
+                if self._drop_never_reached(device_id, user or "unknown", own_check=True):
+                    return {"status": None, "error": None}
                 self._mark_removed(dev)
                 removed.append(device_id)
             else:
@@ -722,7 +738,8 @@ class Checks(Backups):
         """Check all Shelly main devices from the HA device registry.
         Returns the IDs of the checked devices, the names of the ignored
         (registered, not contacted) devices and the IDs of the removed devices
-        (no longer in the registry: only tested whether they still answer).
+        (no longer in the registry: only tested whether they still answer; those that never
+        answered the app are dropped from the list, see _drop_never_reached).
         Home Assistant is read anew in one scope (_ha_reads, one connection) that ends
         before the devices are contacted; its answers refresh those single checks reuse."""
         offers: OfferTasks = {}  # shared manufacturer requests: one per firmware ID
@@ -752,7 +769,8 @@ class Checks(Backups):
                     dev["name"] = self._entry_name(entry)
                     ignored.append(dev["name"])
             await self._update_listing(registry, len(seen))
-        removed = sorted(i for i in self.devices if i not in seen)
+        gone = sorted(i for i in self.devices if i not in seen)
+        removed = [i for i in gone if not self._drop_never_reached(i, self._scan_user or "unknown")]
         for device_id in removed:
             self._mark_removed(self.devices[device_id])
         self._rebuild_pins()  # the marker removed ranks the pins of devices sharing an origin
@@ -773,24 +791,26 @@ class Checks(Backups):
         slots = asyncio.Semaphore(CHECK_PARALLEL)
 
         async def take_slot(device_id: str) -> None:
-            """Wait for a slot. A restart of the device from the app ends first (restart_end),
-            also one started while the device waited for its slot: the slot is given back
-            meanwhile, so the other devices go on; each restart is waited for once."""
+            """Wait for a slot. A write of the settings of the device (settings_end) and a
+            restart of it from the app (restart_end) end first, also one started while the
+            device waited for its slot: the slot is given back meanwhile, so the other devices
+            go on; each restart is waited for once."""
             waited = None
             while True:
+                await self.settings_end(device_id)
                 ended = self.restarting.get(device_id)
                 if ended is not None and ended is not waited:
                     await self.restart_end(device_id)
                     waited = ended
                 await slots.acquire()
                 current = self.restarting.get(device_id)
-                if current is None or current is waited:
+                if (current is None or current is waited) and device_id not in self.setting_actions:
                     return
                 slots.release()
 
         async def check(device_id: str, entry: dict[str, Any]) -> None:
             """Check one device within the parallel limit and count the result; a device
-            restarted from the app once the restart has ended (take_slot)."""
+            restarted or changed from the app once that has ended (take_slot)."""
             await take_slot(device_id)
             try:
                 ok = await self._check_entry(
@@ -804,7 +824,7 @@ class Checks(Backups):
 
         async def probe(device_id: str) -> None:
             """Test one removed device within the parallel limit and count the result,
-            once a restart of it from the app has ended (take_slot)."""
+            once a restart or change of it from the app has ended (take_slot)."""
             await take_slot(device_id)
             try:
                 if not await self._probe_removed(device_id, self.devices[device_id]):
@@ -894,12 +914,48 @@ class Checks(Backups):
             dev["removed"] = int(time.time())
         dev.pop("ignored", None)
 
+    def _drop_never_reached(self, device_id: str, user: str, own_check: bool = False) -> bool:
+        """Drop a device that is no longer in the device registry from the list if it never
+        answered the app: no successful check, no MAC address read from it, and no sign that
+        it answered over HTTPS (a certificate seen or trusted, HTTPS found switched off). Nothing
+        read from it is lost, but a password stored for it and its entries in schedules go too
+        (_drop_device; a schedule without devices is switched off). Also one marked removed
+        before. Not while anything runs on it
+        (own_check: apart from the running single check that asks) or while its stored
+        password cannot be deleted: it is marked removed like any other then, and a later
+        check drops it. user: of the check. Logged; True if it was dropped."""
+        dev = self.devices[device_id]
+        if any(dev.get(key) for key in ("last_success", "mac", "tls", "tls_seen", "https_off")):
+            return False
+        if (
+            device_id in self.installing
+            or dev.get("status") == STATUS_INSTALLING
+            or (device_id in self.device_checks and not own_check)
+            or device_id in self.reloading
+            or device_id in self.restoring
+            or device_id in self.restarting
+            or device_id in self.password_actions
+            or device_id in self.setting_actions
+            or device_id in self._trusting
+            or (self.backup_job is not None and not self.backup_job["finished"])
+        ):
+            return False
+        try:
+            self._drop_device(device_id, user, NEVER_REACHED)
+        except ShellyError as err:
+            log.warning("%s not removed from the list: %s", dev.get("name"), err)
+            return False
+        return True
+
     def _readopt_removed(self, entries: dict[str, dict[str, Any]]) -> None:
         """A Shelly that was removed from Home Assistant and added again gets a new
         device ID: its stored entry (and stored password) moves to that ID when the
         MAC address of the new registry entry matches exactly one listed device that
-        is no longer in the registry (marked removed already or not yet)."""
-        for device_id, entry in entries.items():
+        is no longer in the registry (marked removed already or not yet). While that
+        device is installed, checked or reloaded or a password action runs on it (its result
+        belongs to the ID it started with), nothing moves: the new entry is left out of
+        entries, so it is not listed as a second device, and the next full check moves it."""
+        for device_id, entry in list(entries.items()):
             mac = _registry_mac(entry)
             if device_id in self.devices or mac is None:
                 continue
@@ -907,7 +963,15 @@ class Checks(Backups):
             if len(matches) != 1:
                 continue
             old = matches[0]
-            if old in self.installing or old in self.device_checks or old in self.reloading:
+            if (
+                old in self.installing
+                or old in self.device_checks
+                or old in self.reloading
+                or old in self.password_actions
+            ):
+                log.info("%s is back in Home Assistant with a new device ID – taken over by the next full check",
+                         self._entry_name(entry))  # fmt: skip
+                entries.pop(device_id)
                 continue
             self.devices[device_id] = self.devices.pop(old)
             try:
@@ -1259,6 +1323,7 @@ class Checks(Backups):
         # one), or that requires HTTPS for its settings, fails the check: the row shows
         # the error the log shows
         await self._read_settings(device_id, dev, extended=True, raise_auth=True)
+        await self._drop_settled_removal(device_id, dev)
         # HTTPS on at a Shelly the app reaches over http (marker https_on, see _probe_https_on)
         await self._probe_https_on(dev)
         # Support of device backups and default configurations (once per firmware), the status of
@@ -1490,6 +1555,28 @@ class Checks(Backups):
             return
         dev["https_on"] = {"at": int(time.time()), "sha256": info.sha256.hex()}
 
+    async def _drop_settled_removal(self, device_id: str, dev: Device) -> None:
+        """A removal of the pinned certificate the device took without a restart is recorded
+        (field cert_removal, see manager_installs.CERT_REMOVAL_PENDING): it applies at the
+        next restart. The check has just reached the device over HTTPS with its pin; if the
+        device has started again since the removal (its running time, one request, only with
+        such a record), the certificate is still there and the record is dropped, so it does
+        not allow a switch to http at a much later installation. Without an answer or a
+        running time the record stays."""
+        marker = dev.get("cert_removal")
+        if not valid_https_on(marker) or not is_https(dev.get("origin")):
+            return
+        try:
+            status = await shelly.link_status(self.session, dev["gen"], dev["origin"], self._auth(device_id, dev))
+        except (TimeoutError, ShellyError, aiohttp.ClientError, OSError, ValueError) as err:
+            log.info("%s: running time not readable: %s", dev.get("name"), error_text(err, 200) or type(err).__name__)
+            return
+        uptime = status["uptime"]
+        if uptime is not None and time.time() - uptime > marker["at"] + REMOVAL_RESTART_MARGIN_S:
+            dev.pop("cert_removal", None)
+            log.info("%s: the certificate is still there after a restart – the removal is no longer pending",
+                     dev.get("name"))  # fmt: skip
+
     def _set_origin(self, dev: Device, origin: str) -> None:
         """Store the device's origin; a changed one rebuilds the certificate pin registry
         (the pin follows the device, an origin it left loses it). An https origin drops the
@@ -1503,11 +1590,12 @@ class Checks(Backups):
     async def _shared_provide(
         self, device_id: str, dev: Device, info: dict[str, Any], offer: dict[str, str]
     ) -> tuple[str, str, int]:
-        """The file of the offered version (see _provide). One provide task per firmware
-        ID and version, shared by the full check and all single-device checks: a
-        parallel device of the same type waits for it instead of downloading the file a
-        second time. Returns (file name, sha256, size)."""
-        fw_key = (info["type"], offer["version"])
+        """The file of the offered version (see _provide). One provide task per offered
+        file (firmware ID, version and the SHA-256 its URL names, else the URL), shared by the
+        full check and all single-device checks: a parallel device with the same offer
+        waits for it instead of downloading the file a second time; an offer of another file
+        under the same version gets a task of its own. Returns (file name, sha256, size)."""
+        fw_key = (info["type"], offer["version"], shelly_cloud.url_sha256(offer["url"]) or offer["url"])
         task = self._provisions.get(fw_key)
         if task is None:
             provide = self._provide(fw_key, device_id, dev, info, offer)
@@ -1805,17 +1893,17 @@ class Checks(Backups):
             offers[GEN1_OFFERS] = asyncio.ensure_future(shelly_cloud.fetch_gen1_offers(self.session, self.pins))
         return shelly_cloud.gen1_offer(await offers[GEN1_OFFERS], info["type"])
 
-    def _provision_done(self, fw_key: tuple[str, str], _task: "asyncio.Future[Any]") -> None:
-        """Forget a finished provide task (single flight per firmware ID and version)."""
+    def _provision_done(self, fw_key: ProvideKey, _task: "asyncio.Future[Any]") -> None:
+        """Forget a finished provide task (single flight per offered file)."""
         self._provisions.pop(fw_key, None)
         self._provision_waiters.pop(fw_key, None)
 
     async def _provide(
-        self, fw_key: tuple[str, str], device_id: str, dev: Device, info: dict[str, Any], offer: dict[str, str]
+        self, fw_key: ProvideKey, device_id: str, dev: Device, info: dict[str, Any], offer: dict[str, str]
     ) -> tuple[str, str, int]:
         """The firmware offered by the manufacturer's server: an already downloaded
         file of exactly this version (after checksum verification) or a new download.
-        Runs once per fw_key (firmware ID, version); every device waiting for it shows
+        Runs once per fw_key (see _shared_provide); every device waiting for it shows
         "downloading" during the download. device_id, dev: the device whose check started
         it (log text and the user of the download entry).
         Returns (file name, sha256, size)."""

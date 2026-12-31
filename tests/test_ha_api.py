@@ -713,8 +713,8 @@ async def test_stop_turns_the_busy_sensor_off(ha, quick_loops, caplog):
 
 
 async def test_events_start_a_check_and_rewrite_the_states(ha, quick_loops):
-    """While the option is on, one Core WebSocket subscribes to the check event and the start
-    of Home Assistant only (sign-in like the registry requests). The check event starts a full
+    """While the option is on, one Core WebSocket subscribes to the check event, the start
+    of Home Assistant and the install event only (sign-in like the registry requests). The check event starts a full
     check by "Home Assistant"; the start of Home Assistant and every new connection wake the
     sensor loop. Turning the option off closes the connection."""
     m, sup = ha
@@ -725,7 +725,8 @@ async def test_events_start_a_check_and_rewrite_the_states(ha, quick_loops):
     await until(lambda: m.sensors_changed.is_set())
     assert sup.tokens == [TOKEN]
     assert [(c["type"], c["event_type"]) for c in sup.connections[0]] == [
-        ("subscribe_events", ha_sensors.CHECK_EVENT), ("subscribe_events", ha_sensors.STARTED_EVENT)]
+        ("subscribe_events", ha_sensors.CHECK_EVENT), ("subscribe_events", ha_sensors.STARTED_EVENT),
+        ("subscribe_events", ha_sensors.INSTALL_EVENT)]
     m.sensors_changed.clear()
     await sup.fire(ha_sensors.STARTED_EVENT)
     await until(lambda: m.sensors_changed.is_set())
@@ -760,7 +761,7 @@ async def test_lost_event_connection_is_opened_again(ha, quick_loops, caplog):
     await until(lambda: len(sup.connections) > connections and len(sup.subscribers) == 1)
     messages = [r.getMessage() for r in caplog.records]
     assert sum("Event connection to Home Assistant lost" in t for t in messages) == 2  # refused, then closed
-    assert sum("Listening for the check event" in t for t in messages) == 2
+    assert sum("Listening for the events" in t for t in messages) == 2
     await stopped(task)
 
 
@@ -814,3 +815,90 @@ async def test_removed_sensors_are_logged_only_without_an_error(ha, caplog, stat
     messages = [r.getMessage() for r in caplog.records]
     assert len(sup.deletes) == 3 and ("Sensors removed from Home Assistant" in messages) is removed
     assert sum("not removed from Home Assistant" in t for t in messages) == (0 if removed else 3)
+
+
+async def test_install_event_of_home_assistant(ha, quick_loops, monkeypatch):
+    """The install event starts the installations only with its own option; its data is never
+    read. The end of the event loop (app stop) cancels them."""
+    m, sup = ha
+    await m.scan()
+    installs = []
+
+    async def install(device_id, sha, approved_by, **_kwargs):
+        installs.append((device_id, sha, approved_by))
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(m, "install", install)
+    m.options = {**m.options, "ha_sensors": True}
+    m.sensors_changed.clear()
+    task = asyncio.create_task(main.run_ha_events(m))
+    await until(lambda: m.sensors_changed.is_set())
+    await sup.fire(ha_sensors.INSTALL_EVENT, {"device_id": B, "sha256": "0" * 64})
+    await asyncio.sleep(0.05)
+    assert m.ha_install is None and not installs  # option off
+    m.options = {**m.options, "ha_install_event": True}  # applies without a new connection
+    await sup.fire(ha_sensors.INSTALL_EVENT, {"device_id": B, "sha256": "0" * 64})
+    await until(lambda: len(installs) == 2)
+    assert sorted(installs) == [(i, m.devices[i]["sha256"], "Home Assistant") for i in (A, C)]
+    assert m.ha_check is None
+    await stopped(task)
+    assert m.ha_install.cancelled() and not m.notify_muted
+
+
+async def test_stop_while_the_sensors_are_removed(ha, quick_loops, monkeypatch):
+    """The option was just turned off and the app stops during the removal: the busy sensor is
+    not written again. A removal that fails unexpectedly is tried again."""
+    m, sup = ha
+    m.options = {**m.options, "ha_sensors": True}
+    task = asyncio.create_task(main.run_ha_sensors(m))
+    await until(lambda: len(state_posts(sup)) == 3)
+    started, calls = asyncio.Event(), []
+
+    async def removal(_mgr):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("unexpected")
+        started.set()
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(main, "remove_states", removal)
+    m.options = {**m.options, "ha_sensors": False}
+    m.sensors_changed.set()
+    await asyncio.wait_for(started.wait(), 5)
+    await stopped(task)
+    assert len(calls) == 2 and len(state_posts(sup)) == 3
+
+
+async def test_stop_survives_an_error_while_the_states_are_built(ha, quick_loops, monkeypatch, caplog):
+    """An unexpected error of sensor_states at the stop is only logged: the cancellation goes on."""
+    m, sup = ha
+    m.options = {**m.options, "ha_sensors": True}
+    task = asyncio.create_task(main.run_ha_sensors(m))
+    await until(lambda: len(state_posts(sup)) == 3)
+
+    def broken(_mgr):
+        raise RuntimeError("unexpected")
+
+    monkeypatch.setattr(main, "sensor_states", broken)
+    await stopped(task)
+    assert task.cancelled() and "turning the busy sensor off" in caplog.text
+
+
+async def test_shared_session_keeps_no_cookies(net, monkeypatch):
+    """The session of main sends no cookie back: a DummyCookieJar."""
+    made = []
+    real = aiohttp.ClientSession
+
+    def session(*args, **kwargs):
+        made.append(kwargs)
+        return real(*args, **kwargs)
+
+    async def stop_here(*_args):
+        raise SystemExit(0)
+
+    monkeypatch.setattr(main.aiohttp, "ClientSession", session)
+    monkeypatch.setattr(main, "load_settings", stop_here)
+    monkeypatch.setenv("SUPERVISOR_TOKEN", TOKEN)
+    with pytest.raises(SystemExit):
+        await main.main()
+    assert isinstance(made[0]["cookie_jar"], aiohttp.DummyCookieJar) and made[0]["trust_env"] is False

@@ -711,7 +711,8 @@ async def _rpc(
     presigned: str | None = None,
 ) -> dict[str, Any]:
     """Gen2+ JSON-RPC call; device errors become a DeviceError (a ShellyError) with the device's message and code,
-    an HTTP error status without one a RejectedError. once, presigned: see _call."""
+    an HTTP error status without one a RejectedError. A method the device does not know (error code 404, or
+    HTTP 404 without an error object) is an UnsupportedError. once, presigned: see _call."""
     body = {"id": 1, "method": method, "params": params or {}}
     status, result = await _call(session, origin, "/rpc", auth, body=body, once=once, presigned=presigned)
     if isinstance(result, dict) and result.get("error"):  # also sent with HTTP errors
@@ -722,6 +723,8 @@ async def _rpc(
         detail = plain(error.get("message"), 160) if isinstance(error, dict) else plain(error)
         number = code if isinstance(code, int) and not isinstance(code, bool) else None
         raise DeviceError(f"Device reports: {device_error(error)}", number, detail)
+    if status == 404:
+        raise UnsupportedError(f"Not supported by this device ({clip(method, 40)})")
     if status >= 400:
         raise RejectedError(status)
     if not isinstance(result, dict):

@@ -25,9 +25,13 @@ Suites, in this order (the last three change the demo state in their last case):
                       "… on multiple devices", HTTPS certificates on multiple devices (progress,
                       result), "Certificate sent to the Shelly", the log entry of a run, phone
                       tiles with chosen icons, the tab strip at 360 px and "Set default config"
-                      beside "Back up now". Demo "features" on 8805; every write and the runs
+                      beside "Back up now"; "Start installations with an event" (popup, save, confirm
+                      of a save that switches an option off: _install_event) and the ticks of the
+                      NTP server (_ntp_ticks). Demo "features" on 8805; every write and the runs
                       are answered by the suite (nothing changes in the demo).
-- firmware_store      downgrade from the device menu, upload, two-step delete, the
+- firmware_store_phone, firmware_store_desktop  the same checks in the phone and in the desktop
+                      viewports (own demos when run at the same time; --suite firmware_store
+                      runs both): downgrade from the device menu, upload, two-step delete, the
                       Install button behind a device and the changelog icon in the
                       Firmware tab; Install button and "Updated" in the device list,
                       state colours of the action icons, log grouping and deleting
@@ -50,6 +54,8 @@ Suites, in this order (the last three change the demo state in their last case):
                       the jobs on the demo's Shelly in memory (_cert_actions; a removal without a
                       factory certificate goes straight back to HTTP; password sentence of the
                       removal: _remove_password); card "Recently Updated" (_recently_updated);
+                      restart and new Shelly name with their confirmation (_restart_sent, _rename);
+                      phones: the reason of a greyed-out action icon on a tap (_reason_on_tap);
                       "Try again" at a new address with the line "Check" (_try_again).
                       Demo "features" on 8805 (and "idle" 8801, "missing" 8804).
 - store_transfer      Settings block "Firmware store" and card "Device Passwords",
@@ -68,15 +74,22 @@ Suites, in this order (the last three change the demo state in their last case):
                       (differences, network tick, progress, result), download and import of
                       one backup, "Back up now", check line of the installation dialog,
                       unread mark of the Logs tab, page behind an open dialog, six tabs in
-                      English and German. Demo "features" on 8808 (own demo: it changes it).
+                      English and German; requests of device backups (_native_run_requests), a broken
+                      download of a device backup (_native_download_failed), answers that arrive after
+                      their dialog was left (_late_answers). Demo "features" on 8808 (own demo: it changes it).
 Modules: setting_help, download_url (hint + notice), schedules, logs (log_kinds), device_settings, store_transfer, backups; firmware_store runs the area
 modules devices, firmware_tab and logs. Open only the module of the area you work on.
 Usage: python qa/ui_features.py <shots-dir> [--full] [suite ...]   (qa/run_ui.py starts
 the demos; --full: all viewports of firmware_store, final gate)
 Every suite checks: no horizontal overflow, no console errors; screenshots go to
-<shots-dir>."""
+<shots-dir>. A suite that breaks off (an exception instead of a failed check) does not end the
+run: its line "CRASH <suite>: <exception>" and the traceback are printed, the next suites run
+in a new browser, the exit code is 1. qa/run_ui.py then repeats that suite once, alone."""
 
 import sys
+import time
+import traceback
+from functools import partial
 from pathlib import Path
 
 from common import launch
@@ -89,11 +102,30 @@ from features.logs import log_kinds
 from features.schedules import schedules
 from features.setting_help import setting_help
 from features.store_transfer import store_transfer
+from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import sync_playwright
 
 SUITES = {"download_url_hint": download_url_hint, "setting_help": setting_help, "download_url_notice": download_url_notice,
           "download_url_suggestion": download_url_suggestion, "schedules": schedules,
-          "log_kinds": log_kinds, "device_settings": device_settings, "firmware_store": firmware_store, "store_transfer": store_transfer, "backups": backups}
+          "log_kinds": log_kinds, "device_settings": device_settings, "firmware_store_phone": partial(firmware_store, phone=True),
+          "firmware_store_desktop": partial(firmware_store, phone=False), "store_transfer": store_transfer, "backups": backups}
+
+# Name for several suites at once (arguments of this script and --suite of run_ui.py)
+TOGETHER = {"firmware_store": ("firmware_store_phone", "firmware_store_desktop")}
+
+
+def expand(names):
+    """The suite names with every name of TOGETHER replaced by its suites."""
+    return [suite for name in names for suite in TOGETHER.get(name, (name,))]
+
+
+def fresh_browser(pw, browser):
+    """A new browser after a suite broke off: its pages and routes are gone with the old one."""
+    try:
+        browser.close()
+    except PlaywrightError:  # the browser itself ended
+        pass
+    return launch(pw)
 
 
 def main():
@@ -101,21 +133,32 @@ def main():
     args = [a for a in sys.argv[1:] if a != "--full"]
     out = Path(args[0] if args else "shots")
     out.mkdir(parents=True, exist_ok=True)
-    selected = args[1:] or list(SUITES)
+    selected = expand(args[1:]) or list(SUITES)
+    broken, seconds = {}, {}  # suite: exception (suites that broke off); suite: run time
     with sync_playwright() as pw:
         browser = launch(pw)
         for name in selected:
             SUITE[0] = name
-            SUITES[name](browser, out)
+            started = time.monotonic()
+            try:
+                SUITES[name](browser, out)
+            except Exception as exc:  # reported below; the other suites still run
+                traceback.print_exc()
+                broken[name] = f"{type(exc).__name__}: {str(exc).strip().partition(chr(10))[0]}"
+                browser = fresh_browser(pw, browser)
+            seconds[name] = time.monotonic() - started
         browser.close()
     failed = [r for r in results if not r[1]]
     for name in selected:
         mine = [r for r in results if r[0].startswith(name + ":")]
-        print(f"{name}: {sum(r[1] for r in mine)}/{len(mine)} passed")
+        cut = ", then broke off" if name in broken else ""
+        print(f"{name}: {sum(r[1] for r in mine)}/{len(mine)} passed{cut} ({seconds[name]:.0f} s)")
+    for name, exception in broken.items():
+        print(f"CRASH {name}: {exception}")
     for name, _ok, detail in failed:
         print("FAIL", name, detail)
     print(f"{len(results) - len(failed)}/{len(results)} passed")
-    return 1 if failed else 0
+    return 1 if failed or broken else 0
 
 
 if __name__ == "__main__":

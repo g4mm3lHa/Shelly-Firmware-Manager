@@ -1,4 +1,4 @@
-// Workspace helper (not shipped): ESLint rules for the UI sources in ui-src/js, run by
+// Workspace helper (not shipped): ESLint rules for the UI sources (ui-src/start.js, ui-src/js), run by
 // tools/dev/check.sh through "npx --yes eslint@<version>" (pinned there, like esbuild).
 // Only eslint itself is fetched: the recommended rules and the browser globals are listed
 // here instead of loading @eslint/js and globals. Every rule is an error: the sources pass
@@ -26,10 +26,10 @@ const BROWSER = [
   "localStorage", "location", "matchMedia", "navigator", "parent", "screen", "setTimeout", "window",
 ];
 // HTML as text and code from text are never used: the DOM is built with el/box/textContent
-const NO_HTML = ["innerHTML", "outerHTML"].map(property => ({property, message: "Build the DOM with el/box and textContent."}));
+const NO_HTML = ["innerHTML", "outerHTML", "srcdoc"].map(property => ({property, message: "Build the DOM with el/box and textContent."}));
 
 export default [{
-  files: ["ui-src/js/**/*.js"],
+  files: ["ui-src/start.js", "ui-src/js/**/*.js"],
   languageOptions: {
     ecmaVersion: 2022,
     sourceType: "module",
@@ -47,6 +47,9 @@ export default [{
     "prefer-const": "error",
     "no-restricted-properties": ["error", ...NO_HTML],
     "no-restricted-syntax": ["error",
+      {selector: "Identifier[name='DOMParser']", message: "Build the DOM with el/box and textContent."},
+      {selector: "CallExpression[callee.property.name='setAttribute'][arguments.0.value=/^(href|srcdoc)$/i]",
+        message: "Set the property href (a link to a fixed or checked address); never srcdoc."},
       {selector: "MemberExpression[property.name='insertAdjacentHTML']", message: "Build the DOM with el/box and textContent."},
       {selector: "MemberExpression[object.name='document'][property.name=/^write(ln)?$/]", message: "No document.write."}],
   },

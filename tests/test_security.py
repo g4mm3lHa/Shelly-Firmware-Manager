@@ -13,8 +13,10 @@ import time
 import download_server
 import main
 import pytest
+import shelly
 from aiohttp.log import server_logger
 from aiohttp.test_utils import TestClient, TestServer
+from conftest import A
 from helpers import chunks, stage_import, stage_upload
 
 
@@ -381,3 +383,31 @@ async def test_multi_device_routes_need_csrf_and_ingress_and_fit_the_body_limit(
     r = await client.post("/api/devices/settings", json={**routes["/api/devices/settings"], "devices": many},
                           headers={"X-CSRF-Token": client.csrf})
     assert r.status == 400 and await r.text() == "Unknown device in the selection"
+
+
+async def test_connection_test_after_a_failure_serves_no_file(dl, mgr, monkeypatch):
+    """The test after a failed installation follows the rules of the user's test: its address
+    answers only the device of the installation, once, with a short text – and is gone
+    afterwards; the firmware file stays bound to the installation."""
+    await mgr.scan()
+    dev = mgr.devices[A]
+    seen = []
+
+    async def same_device(*_args):
+        return None
+
+    async def fetch(_session, _origin, url, _auth=None):
+        seen.append("/connection-test/" + url.rsplit("/", 1)[1])
+        for client in ("192.168.1.99", "127.0.0.1", "127.0.0.1"):  # another device, the device, once more
+            mgr._test["ip"] = "127.0.0.1" if client == "127.0.0.1" else client
+            answer = await dl.get(seen[0])
+            seen.append((answer.status, await answer.text()))
+        return {"code": 200, "message": "OK"}
+
+    monkeypatch.setattr(mgr, "_known_device", same_device)
+    monkeypatch.setattr(shelly, "fetch_test", fetch)
+    text = await mgr._test_after_failure(A, dev, shelly.OtaError("failed"), "alice")
+    assert "passed" in text and [s for s, _ in seen[1:]] == [404, 200, 404]
+    assert seen[2][1] == download_server.TEST_ANSWER
+    assert mgr._test is None and (await dl.get(seen[0])).status == 404
+    assert (await dl.get("/" + dev["file"])).status == 404  # provided, but no installation runs

@@ -14,7 +14,12 @@ import hashlib
 import ipaddress
 import json
 import logging
+import os
 import re
+import subprocess
+import sys
+import time
+from pathlib import Path
 
 import aiohttp
 import data_paths
@@ -1278,3 +1283,58 @@ async def test_check_cancelled_while_it_waits_releases_its_reservation(mgr, held
     await run_task
     assert [r["result"] for r in mgr.cert_job["run"]["results"]] == ["ok", "ok"]
     assert await mgr.scan(user="alice") is True
+
+
+def test_cryptography_is_loaded_only_when_a_certificate_is_made():
+    """No module of the app loads the package cryptography when it is imported (it takes
+    several megabytes of memory); the first certificate does. In a Python of its own: this
+    test module has loaded the package already."""
+    app = Path(device_cert.__file__).parent
+    modules = sorted(path.stem for path in app.glob("*.py"))
+    assert {"main", "manager", "manager_installs", "web_ui"} <= set(modules)
+    code = (
+        "import importlib, sys\n"
+        f"for name in {modules!r}: importlib.import_module(name)\n"
+        "print(sorted(m for m in sys.modules if m.split('.')[0] in ('cryptography', '_cffi_backend')))\n"
+        "import device_cert\n"
+        "device_cert.create('192.168.1.10')\n"
+        "print('cryptography' in sys.modules)\n"
+    )
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(app), os.environ.get("PYTHONPATH", "")])}
+    done = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.splitlines() == ["[]", "True"]
+
+
+@pytest.mark.parametrize(
+    ("since", "uptime", "kept"),
+    [
+        (600, 60, False),  # started again after the removal, the certificate is still there
+        (60, 600, True),  # running since before the removal: it applies at the next restart
+        (60, 58, True),  # too close to tell (whole seconds)
+        (600, None, True),  # the device reports no running time
+        (600, TimeoutError(), True),
+        (600, ShellyError("refused"), True),
+    ],
+)
+async def test_check_drops_a_removal_the_restart_did_not_apply(mgr, net, monkeypatch, since, uptime, kept):
+    """A certificate removed without a restart (field cert_removal): a check that reaches the
+    device over HTTPS after it started again drops the record, so no later installation
+    switches to http; otherwise it stays. The check itself succeeds either way."""
+    await trusted_hall(mgr, net)
+    asked = []
+
+    async def link(_session, _gen, origin, _auth=None):
+        asked.append(origin)
+        if isinstance(uptime, Exception):
+            raise uptime
+        return {"uptime": uptime, "rssi": None, "restart_required": None}
+
+    monkeypatch.setattr(shelly, "link_status", link)
+    await mgr.check_device(B)
+    assert asked == []  # nothing recorded: no further request
+    hall = mgr.devices[B]
+    hall["cert_removal"] = {"at": int(time.time()) - since, "sha256": hall["tls"]["sha256"]}
+    result = await mgr.check_device(B)
+    assert ("cert_removal" in hall) is kept and asked == [HALL_HTTPS]
+    assert result["error"] is None and hall["status"] == manager_core.STATUS_CURRENT and hall["origin"] == HALL_HTTPS

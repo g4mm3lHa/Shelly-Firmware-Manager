@@ -1,7 +1,7 @@
 // Installation and downgrade dialogs (approval bound to the SHA-256 of the provided file).
 import {
   $, api, box, checkbox, checkLine, closeModal, confirmDialog, devUrl, el, fmt, input, isoDay, mb, message, modal, modelGen,
-  pad, radio, reloadAfter, section, selected, shaRow, t, table, tn, toast, ui, valueList, warnBox,
+  pad, radio, reloadAfter, section, selected, shaRow, stepAnswer, t, table, tn, toast, ui, valueList, warnBox,
 } from "./core.js";
 import {connectionCheckLine} from "./diagnosis.js";
 import {blockerText} from "./devices.js";
@@ -299,8 +299,8 @@ const sourceTag = v => v.source === "upload" ? el("span", t("Uploaded"), "tag wa
 export async function openDowngrade(d) {
   const title = `${t("Downgrade")} – ${d.name}`;
   modal(title, [el("p", t("Loading stored versions …"), "hint")], [{text: t("Cancel")}], "history");
-  let r;
-  try { r = await api(`${devUrl(d)}/downgrades`); } catch (e) { message(title, e.message, "error", "history"); return; }
+  const r = await stepAnswer(title, "history", () => api(`${devUrl(d)}/downgrades`));
+  if (!r) return;
   if (r.blocked) { message(title, r.blocked, "error", "history"); return; }
   if (!r.versions.length) {
     message(title, t("No stored version of {type} is older than the installed version {installed}. Older versions stay stored once newer ones were downloaded, or can be uploaded in the Firmware tab.", {type: r.type || d.type, installed: r.installed || "–"}), "info", "history");

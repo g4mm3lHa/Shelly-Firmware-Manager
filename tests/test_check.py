@@ -181,6 +181,143 @@ async def test_single_check_of_a_removed_device(mgr, net):
     assert "no longer reachable" in entry["findings"][0]["error"]
 
 
+def _dropped(mgr):
+    """The log entries of devices a check dropped from the list."""
+    return [e for e in mgr.events.entries if e["kind"] == "device" and e.get("action") == "forgotten"]
+
+
+async def test_full_check_drops_never_reached_devices_that_left_home_assistant(mgr, net, caplog):
+    """A device that never answered the app and is no longer in Home Assistant leaves the
+    list at the next full check, also one marked removed before; its stored password goes
+    with it, the app log and the activity log name it with the user of the check and the
+    reason. The check itself does not count it as removed."""
+    net.unreachable |= {A, C}
+    await mgr.scan()
+    assert "mac" not in mgr.devices[A] and "last_success" not in mgr.devices[A]
+    mgr.devices[C]["removed"] = 5  # marked by an earlier check
+    mgr.credentials.entries[A] = {"gen": 2, "realm": "shelly-a", "ha1": "0" * 64}
+    net.removed |= {A, C}
+    with caplog.at_level(logging.INFO, "sfm.manager"):
+        await mgr.scan(user="alice")
+    assert set(mgr.devices) == {B} and A not in mgr.credentials.entries
+    assert [(e["device"], e["user"], e["reason"]) for e in _dropped(mgr)] == [
+        ("Kitchen", "alice", "never reached, no longer in Home Assistant"),
+        ("Garage", "alice", "never reached, no longer in Home Assistant"),
+    ]
+    assert "Removed device Kitchen removed from the list by alice (never reached, no longer in Home Assistant)" in caplog.text
+    check = [e for e in mgr.events.entries if e["kind"] == "check"][-1]
+    assert "removed" not in check["result"] and check["severity"] == "success"
+    assert mgr.activity == {} and mgr.progress is None
+    assert set(json.loads(data_paths.STATE_FILE.read_text())["devices"]) == {B}
+
+
+async def test_scheduled_check_names_its_user_when_it_drops_a_device(mgr, net):
+    net.unreachable.add(A)
+    await mgr.scan()
+    net.removed.add(A)
+    assert await mgr.scan(automatic=True)
+    assert [e["user"] for e in _dropped(mgr)] == [manager_checks.SCHEDULE_USER]
+
+
+@pytest.mark.parametrize("known", ["mac", "last_success"])
+async def test_removed_device_that_answered_once_stays_listed(mgr, net, known):
+    """One answer is enough to keep a removed device: its MAC address (also of a device whose
+    check failed later on, e.g. at a missing password) or a successful check."""
+    net.unreachable.add(A)
+    await mgr.scan()
+    mgr.devices[A][known] = "AABBCC00000A" if known == "mac" else 5
+    net.removed.add(A)
+    await mgr.scan()
+    assert mgr.devices[A]["removed"] and not _dropped(mgr)
+    await mgr.check_device(A)
+    assert mgr.devices[A]["removed"] and not _dropped(mgr)
+
+
+@pytest.mark.parametrize("work", ["installing", "status", "reloading", "restoring", "restarting", "password_actions",
+                                  "setting_actions", "backup_job"])
+async def test_never_reached_device_stays_while_something_runs_on_it(mgr, net, work):
+    """Work on the device keeps it listed (marked removed); the check after it drops it."""
+    net.unreachable.add(A)
+    await mgr.scan()
+    net.removed.add(A)
+    ended = asyncio.Event()
+    if work == "status":
+        mgr.devices[A]["status"] = manager_core.STATUS_INSTALLING
+    elif work == "backup_job":
+        mgr.backup_job = {"finished": False}
+    elif work in ("installing", "reloading", "restoring"):
+        getattr(mgr, work).add(A)
+    else:
+        getattr(mgr, work)[A] = ended if work == "restarting" else 1
+    assert mgr._drop_never_reached(A, "u") is False and mgr._drop_never_reached(A, "u", own_check=True) is False
+    assert A in mgr.devices and not _dropped(mgr)
+    if work == "status":
+        mgr.devices[A]["status"] = manager_core.STATUS_ERROR
+    elif work == "backup_job":
+        mgr.backup_job = None
+    else:
+        getattr(mgr, work).clear()
+    await mgr.scan()
+    assert A not in mgr.devices and len(_dropped(mgr)) == 1
+
+
+async def test_never_reached_device_stays_during_a_password_action(mgr, net):
+    """The full check marks it removed meanwhile, like any other removed device."""
+    net.unreachable.add(A)
+    await mgr.scan()
+    net.removed.add(A)
+    mgr.password_actions[A] = 1
+    await mgr.scan()
+    assert mgr.devices[A]["removed"] and not _dropped(mgr)
+    mgr.password_actions.clear()
+    await mgr.scan()
+    assert A not in mgr.devices
+
+
+async def test_never_reached_device_stays_when_its_password_cannot_be_deleted(mgr, net, monkeypatch, caplog):
+    """A write error of the stored passwords does not end the check: the device stays listed."""
+    net.unreachable.add(A)
+    await mgr.scan()
+    net.removed.add(A)
+
+    def full(_device_id, applied=False):
+        raise ShellyError("disk full")
+
+    monkeypatch.setattr(mgr.credentials, "remove", full)
+    assert await mgr.scan()
+    assert mgr.devices[A]["removed"] and not _dropped(mgr) and "disk full" in caplog.text
+    assert mgr.last_check_failed is False
+
+
+async def test_single_check_drops_a_never_reached_device(mgr, net):
+    """The single check drops it as well, without an entry of a check and without a request
+    to its last address; the reservation ends."""
+    net.unreachable.add(A)
+    await mgr.scan()
+    net.removed.add(A)
+    asked, checks = len(net.asked), sum(1 for e in mgr.events.entries if e["kind"] == "check")
+    mgr.reserve_check("device", A)
+    assert await mgr.check_device(A, user="bob") == {"status": None, "error": None}
+    assert A not in mgr.devices and [e["user"] for e in _dropped(mgr)] == ["bob"]
+    assert len(net.asked) == asked and sum(1 for e in mgr.events.entries if e["kind"] == "check") == checks
+    assert mgr.device_checks == {} and mgr.activity == {}
+
+
+async def test_dropped_device_leaves_the_schedules_and_default_passwords(mgr, net):
+    """What other parts keep under the ID of the device goes with it, as with "Remove from
+    list": the schedules that name it and the password of its default configuration."""
+    net.unreachable.add(A)
+    await mgr.scan()
+    mgr.create_schedule(schedule_data(devices=[A, B]), "u")
+    mgr.default_config_passwords.store(A, "Def-pass 1")
+    net.removed.add(A)
+    await mgr.scan(user="alice")
+    assert A not in mgr.devices and mgr.schedules[0]["devices"] == [B]
+    assert not mgr.default_config_passwords.has(A)
+    changed = [e for e in mgr.events.entries if e["kind"] == "schedule"][-1]
+    assert changed["event"] == "changed" and changed["user"] == "alice" and "Kitchen" in str(changed["changes"])
+
+
 async def test_unknown_device_raises_keyerror(mgr):
     """Unknown device ID."""
     with pytest.raises(KeyError):
@@ -275,6 +412,53 @@ async def test_full_check_waits_for_a_restart_started_while_the_device_waits(mgr
     assert not scan.done() and "last_check" not in mgr.devices[B] and "last_check" in mgr.devices[A]
     mgr.restarting.pop(B).set()
     await scan
+    assert "last_check" in mgr.devices[B]
+
+
+async def test_check_waits_for_a_write_of_the_settings(mgr, net, monkeypatch):
+    """While the settings of a device are written its single check is refused and the full
+    check reads it only afterwards; the other devices are checked meanwhile."""
+    await mgr.scan()
+    started, go = asyncio.Event(), asyncio.Event()
+
+    async def write(*_args):
+        started.set()
+        await go.wait()
+        return False
+
+    monkeypatch.setattr(shelly, "write_settings", write)
+    change = asyncio.create_task(mgr.change_settings(A, {"eco": True}))
+    await started.wait()
+    with pytest.raises(ShellyError, match="Settings are being changed"):
+        mgr.reserve_check("device", A)
+    assert mgr.device_checks == {} and A not in mgr.activity
+    for dev in mgr.devices.values():
+        dev.pop("last_check", None)
+    scan = asyncio.create_task(mgr.scan())
+    await asyncio.sleep(0.2)
+    assert not scan.done() and "last_check" not in mgr.devices[A]
+    assert "last_check" in mgr.devices[B] and "last_check" in mgr.devices[C]
+    go.set()
+    await asyncio.wait_for(asyncio.gather(change, scan), 5)
+    assert "last_check" in mgr.devices[A] and not mgr.setting_actions and not mgr._settings_ended
+
+
+async def test_full_check_waits_for_settings_written_while_the_device_waits(mgr, net, monkeypatch):
+    """A write that starts while the device waits for its slot: the slot is given back."""
+    monkeypatch.setattr(manager_checks, "CHECK_PARALLEL", 1)
+    await mgr.scan()
+    for dev in mgr.devices.values():
+        dev.pop("last_check", None)
+    net.gate = asyncio.Event()
+    scan = asyncio.create_task(mgr.scan())
+    await asyncio.sleep(0.05)  # C holds the only slot
+    mgr.setting_actions[B] = 1
+    net.gate.set()
+    await asyncio.sleep(0.2)
+    assert not scan.done() and "last_check" not in mgr.devices[B] and "last_check" in mgr.devices[A]
+    mgr.setting_actions.pop(B)
+    mgr._settings_ended.pop(B).set()
+    await asyncio.wait_for(scan, 5)
     assert "last_check" in mgr.devices[B]
 
 
@@ -456,6 +640,28 @@ async def test_parallel_single_checks_share_one_download(mgr, net):
     assert len(downloads) == 2  # the first one is from the full check above
     assert mgr._provisions == {} and mgr._provision_waiters == {} and mgr._fetching == set()
     assert mgr.activity == {}
+
+
+async def test_offers_of_different_files_are_not_shared(mgr, net):
+    """Two offers with the same firmware ID and version that name different files are provided
+    by a task each: no device gets a file its own offer does not name. The same file is
+    provided once."""
+    await mgr.scan()
+    provided = []
+
+    async def provide(fw_key, _device_id, _dev, _info, offer):
+        provided.append(fw_key)
+        await asyncio.sleep(0.01)
+        return offer["url"], "sha", 1
+
+    mgr._provide = provide
+    info = {"type": "Plus1", "gen": 2}
+    one, two = (f"https://fwcdn.shelly.cloud/gen2/Plus1/{c * 64}" for c in "ab")
+    offers = [{"version": "1.5.0", "url": url} for url in (one, two, one, "http://x/a.zip", "http://x/b.zip")]
+    results = await asyncio.gather(*(mgr._shared_provide(A, mgr.devices[A], info, offer) for offer in offers))
+    assert [r[0] for r in results] == [o["url"] for o in offers]
+    assert [key[2] for key in provided] == ["a" * 64, "b" * 64, "http://x/a.zip", "http://x/b.zip"]
+    assert mgr._provisions == {} and mgr._provision_waiters == {}
 
 
 async def test_single_check_after_shared_download_uses_stored_file(mgr, net):
@@ -744,9 +950,11 @@ async def test_changed_certificate_without_a_readable_certificate_keeps_the_hand
 
 async def test_removed_https_device_counts_as_reachable(mgr, net):
     """A removed device at its stored https origin answers the handshake with an untrusted
-    certificate: still reachable."""
+    certificate: still reachable. It answered, so it stays listed although the app never
+    learned its MAC address."""
     net.https[B] = CERT_ONE
     await mgr.scan()
+    assert "mac" not in mgr.devices[B] and "last_success" not in mgr.devices[B]
     net.removed.add(B)
     await mgr.scan()
     assert mgr.devices[B]["removed_reachable"] is True
@@ -1048,6 +1256,26 @@ async def test_removed_device_added_again_keeps_its_data(mgr, net):
     mgr.options.update(default_config_manage=True, default_config_passwords_store=True)
     await mgr.start_timetable()
     assert not mgr.default_config_passwords.has(C) and mgr.default_config_passwords.has(new)
+
+
+async def test_removed_device_added_again_waits_for_a_password_action(mgr, net):
+    """While a password action runs on the former entry nothing moves and the new entry is not
+    listed as a second device; the next full check moves the data and the new password."""
+    await mgr.scan()
+    mgr.devices[C]["last_update"] = 123
+    net.removed.add(C)
+    new = "0" * 31 + "d"
+    net.extra_registry.append({"id": new, "name": "Garage", "identifiers": [["shelly", new]],
+                               "configuration_url": "http://192.168.1.12/",
+                               "connections": [["mac", "aa:bb:cc:00:00:0c"]]})
+    mgr.password_actions[C] = 1
+    await mgr.scan()
+    assert new not in mgr.devices and mgr.devices[C]["removed"] and mgr.devices[C]["last_update"] == 123
+    mgr.credentials.entries[C] = {"gen": 2, "realm": "shelly-c", "ha1": "0" * 64}  # its result
+    mgr.password_actions.clear()
+    await mgr.scan()
+    assert C not in mgr.devices and mgr.devices[new]["last_update"] == 123 and "removed" not in mgr.devices[new]
+    assert C not in mgr.credentials.entries and mgr.credentials.entries[new]["realm"] == "shelly-c"
 
 
 def schedule_data(**fields):

@@ -647,3 +647,44 @@ async def test_battery_sensors_of_the_entity_registry(net, monkeypatch):
     monkeypatch.setattr(manager_core, "HA_CACHE_S", 60)   # the failure stored nothing, the old answer is gone
     m._ha_list = answer
     assert await m._battery_devices() == {"d1", "d2"} and len(calls) == 2
+
+
+async def test_entity_registry_is_filtered_while_it_is_read():
+    """HaConnection keeps of the entity registry only the battery sensors of the Shelly
+    integration; the answer of any other request stays as it is, also with the same fields."""
+    keep = {"platform": "shelly", "entity_id": "sensor.ht_battery", "unique_id": "AABB-devicepower:0-battery",
+            "device_id": "d1", "options": {"conversation": {"should_expose": True}}}
+    entities = [
+        keep,
+        {**keep, "platform": "zha"},
+        {**keep, "unique_id": "AABB-switch:0-power"},
+        {**keep, "unique_id": 5},
+        {**keep, "entity_id": "binary_sensor.ht_battery"},
+        {**keep, "entity_id": None},
+        {**keep, "device_id": None},
+        {"entity_id": "light.x", "unique_id": "x", "options": {}},
+        "text",
+        {"unknown": 1},
+    ]
+    sent = []
+
+    class Socket:
+        """Answers every request with the entities above."""
+
+        closed = False
+
+        async def send_json(self, data):
+            sent.append(data)
+
+        async def receive(self, timeout):
+            answer = {"id": sent[-1]["id"], "type": "result", "success": True, "result": entities}
+            return aiohttp.WSMessage(aiohttp.WSMsgType.TEXT, json.dumps(answer), None)
+
+        async def close(self):
+            self.closed = True
+
+    connection = manager_core.HaConnection(None, "t", None)
+    connection._ws = Socket()
+    assert await connection.request("config/entity_registry/list") == [keep, "text", {"unknown": 1}]
+    assert await connection.request("config/device_registry/list") == entities
+    assert [manager_core.battery_sensor(e) for e in entities] == [True] + [False] * 9

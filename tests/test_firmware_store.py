@@ -492,6 +492,9 @@ async def test_files_on_disk_are_read_back_at_start(net):
     no_manifest, _ = put_file(firmware_zip(None, size=6000))
     beta, _ = put_file(firmware_zip({"name": "Plus1", "version": "1.7.0-beta1"}))
     held, held_sha = put_file(b"g1" * 3000)
+    data = firmware_zip({"name": "Plus1", "version": "1.5.5"})
+    download, _ = put_file(data, hashlib.sha256(data).hexdigest() + ".bin")  # as a Gen2+ download is stored
+    no_archive, _ = put_file(b"bin" * 2000, hashlib.sha256(b"bin" * 2000).hexdigest() + ".bin")
     renamed = "a" * 64 + ".zip"
     put_file(firmware_zip({"name": "Plus1", "version": "1.8.0"}), renamed)  # content does not match the name
     m.devices[A] = {"name": "Kitchen", "gen": 1, "type": "SHSW-1", "file": held, "sha256": held_sha,
@@ -499,11 +502,18 @@ async def test_files_on_disk_are_read_back_at_start(net):
     await m.adopt_files()
     assert m.firmware[by_manifest]["type"] == "Plus1" and m.firmware[by_manifest]["version"] == "1.6.0"
     assert m.firmware[by_manifest]["adopted"] is True and m.firmware[by_manifest]["https"] is None
+    assert (m.firmware[download]["version"], m.firmware[download]["gen"]) == ("1.5.5", 2)
+    assert m.firmware[download]["adopted"] is True and m.firmware[download]["source"] == manager_core.SOURCE_DOWNLOAD
+    # A Gen1 file counts as imported: the device loses it until its next check
     assert m.firmware[held]["type"] == "SHSW-1" and m.firmware[held]["gen"] == 1
-    assert set(m.unknown_files) == {no_manifest, beta, renamed}
+    assert m.firmware[held]["source"] == manager_core.SOURCE_IMPORT and m.firmware[held]["https"] is None
+    assert m.devices[A]["status"] == manager_core.STATUS_AVAILABLE and m.devices[A]["file"] is None
+    assert m.devices[A]["message"] == manager_store.GEN1_MARKED_MESSAGE and not m.approval_matches(A, held_sha)
+    assert await m._stored_firmware("SHSW-1", "v1.14.0", 1) is None  # never instead of a download
+    assert set(m.unknown_files) == {no_manifest, beta, renamed, no_archive}
     entry = m.events.entries[-1]
-    assert entry["kind"] == "store" and entry["severity"] == "warning" and entry["unknown"] == 3
-    assert {a["version"] for a in entry["adopted"]} == {"1.6.0", "v1.14.0"}
+    assert entry["kind"] == "store" and entry["severity"] == "warning" and entry["unknown"] == 4
+    assert {a["version"] for a in entry["adopted"]} == {"1.6.0", "1.5.5", "v1.14.0"}
     listed = {f["name"]: f for f in m.firmware_list()}
     assert listed[by_manifest]["adopted"] is True and listed[renamed]["unknown"] is True
     restarted = manager.Manager(dict(OPTIONS), session=None, token="t")
@@ -511,6 +521,14 @@ async def test_files_on_disk_are_read_back_at_start(net):
     await restarted.adopt_files()
     assert len(restarted.events.entries) == count and set(restarted.unknown_files) == set(m.unknown_files)
     assert all((data_paths.FW_DIR / n).exists() for n in (no_manifest, beta, renamed))
+
+
+def test_source_of_a_store_entry():
+    """A missing label is a download (entries of old states), an unknown one an import."""
+    source = manager.Manager._source
+    assert source({}) == source({"source": "download"}) == manager_core.SOURCE_DOWNLOAD
+    assert source({"source": "upload"}) == manager_core.SOURCE_UPLOAD
+    assert source({"source": "import"}) == source({"source": "mirror"}) == source({"source": None}) == "import"
 
 
 async def test_file_read_back_is_used_only_for_a_matching_offer(net):

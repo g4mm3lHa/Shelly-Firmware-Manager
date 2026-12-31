@@ -24,6 +24,7 @@ no-store"); it goes to the device and, while passwords are stored, into the encr
 
 from aiohttp import web
 from backup_store import ID_RE as BACKUP_ID_RE
+from backup_store import KIND_NATIVE
 from events import user_from
 from manager import Manager
 from manager_backups import DOWNLOAD_EXPIRED
@@ -46,6 +47,7 @@ from web_base import (
     send_export,
     status_answer,
     translated,
+    unconfirmed,
 )
 
 
@@ -87,7 +89,8 @@ class BackupRoutes(Handlers):
 
     async def backups_run(self, request: web.Request) -> web.StreamResponse:
         """Run for several devices: "Back up now" ({"devices": "all" or [IDs], "type": "app" or
-        "native"}; a device backup of one device is such a run too) or the button "Set default
+        "native"}; a device backup of one device is such a run too; "native" restarts the
+        devices and needs {"confirm": true}) or the button "Set default
         config" (type "default_config"): runs in the background, progress and result per device
         are part of the state. A run of default configurations takes [IDs] only, "acknowledged":
         true and "password" while a chosen device has none; the password stays in memory until
@@ -96,6 +99,8 @@ class BackupRoutes(Handlers):
         body = await json_body(request)
         devices, kind = body.get("devices"), body.get("type", "app")
         password, acknowledged = body.get("password"), body.get("acknowledged")
+        if kind == KIND_NATIVE and body.get("confirm") is not True:
+            raise unconfirmed()
         ids = translated(
             lambda: self.mgr.reserve_backup_run(devices, kind, password=password, acknowledged=acknowledged)
         )  # synchronous: a second request gets 409

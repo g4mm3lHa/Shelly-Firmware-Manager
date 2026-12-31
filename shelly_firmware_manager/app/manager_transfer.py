@@ -101,7 +101,22 @@ class Transfers(FirmwareStore):
         """Forget an incomplete transfer of this kind and remove its temporary file."""
         part = self._receiving.pop(kind, None)
         if part:
+            self._stop_idle_timer(part)
             part["path"].unlink(missing_ok=True)
+
+    @staticmethod
+    def _stop_idle_timer(part: dict[str, Any]) -> None:
+        """No longer drop this transfer by itself (a part arrives, or it ended)."""
+        timer = part.pop("timer", None)
+        if timer is not None:
+            timer.cancel()
+
+    def _drop_idle(self, kind: str, part: dict[str, Any]) -> None:
+        """Timer: no further part arrived for PART_TTL_S, so the transfer is given up and its
+        temporary file no longer takes space."""
+        if self._receiving.get(kind) is part:
+            log.info("Incomplete file transfer (%s) dropped: no further part arrived", kind)
+            self._drop_receiving(kind)
 
     async def _receive_part(
         self,
@@ -118,7 +133,8 @@ class Transfers(FirmwareStore):
         BACKUP_STORE_IMPORT) to its temporary file. The first part (offset 0, no
         transfer ID) starts a new transfer and replaces an incomplete one of the same
         kind; every further part must name the transfer and continue exactly at the
-        received size. space: free bytes the transfer needs (checked at the start).
+        received size. A transfer without a further part for PART_TTL_S is dropped with its
+        file (_drop_idle). space: free bytes the transfer needs (checked at the start).
 
         Returns None while parts are missing, else {"path", "size"} of the complete
         file (no longer tracked here). Raises ValueError for invalid parts and
@@ -153,6 +169,7 @@ class Transfers(FirmwareStore):
             self._drop_receiving(kind)
             raise ShellyError("Transfer interrupted (part out of order) – please choose the file again")
         part["active"] = time.monotonic()
+        self._stop_idle_timer(part)  # not idle while a part arrives
         received = 0
         try:
             with part["path"].open("ab") as handle:
@@ -170,6 +187,7 @@ class Transfers(FirmwareStore):
         part["size"] += received
         part["active"] = time.monotonic()
         if part["size"] < total:
+            part["timer"] = asyncio.get_running_loop().call_later(PART_TTL_S, self._drop_idle, kind, part)
             return None
         del self._receiving[kind]
         return {"path": part["path"], "size": part["size"]}

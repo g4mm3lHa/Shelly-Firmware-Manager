@@ -7,7 +7,9 @@ Installations are always started manually and bound to the SHA-256 of the provid
 file. Several run in parallel up to a limit (asyncio.Semaphore); nothing starts during
 a check. Success is only reported when the device answers with exactly the target
 version. A confirmed intermediate version is followed by a check of the device, so the
-next step is provided at once (installed only after a new approval).
+next step is provided at once (installed only after a new approval). The one exception to
+the manual start is the option ha_install_event: an event of Home Assistant starts the
+stable updates that are ready (see install_from_ha).
 """
 
 import asyncio
@@ -27,6 +29,7 @@ import aiohttp
 import data_paths
 import device_cert
 import device_tls
+import ha_sensors
 import shelly
 import shelly_cloud
 import shelly_net
@@ -119,6 +122,7 @@ INSTALL_NO_DOWNLOAD_S = 120
 
 INSTALL_WAIT_S = 300  # polling: upper limit (5 min) in case the Shelly gets stuck
 
+OTA_TEXT_MAX = 1000  # characters of an ota_error message (_ota_error_text) on the device and in the log
 OTA_STALL_S = 60  # events: no new progress for 60 s = the update got stuck
 OTA_STALL_WEAK_S = 120  # the same with a weak Wi-Fi signal (WEAK_RSSI or lower at the start)
 OTA_RESTART_WAIT_S = 30  # events: after 100 % the Shelly must restart within 30 s
@@ -178,6 +182,8 @@ UPDATE_NOT_COMMITTED = -109
 # Error of an installation the Shelly refused with UPDATE_NOT_COMMITTED after this installation
 # already restarted it
 RESTART_BEFORE_UPDATE = "The Shelly must restart before the next update – use Restart & install"
+# Error of an installation whose device did not come back after a restart (RESTART_WAIT_S)
+RESTART_NO_ANSWER = "The device did not answer within 2 minutes after its restart – nothing was installed"
 WEAK_RSSI = -80  # dBm and lower: weak signal (as the check list of the installation dialog)
 
 # Steps of an installation as the status pill shows them (install_step_view), in their
@@ -225,7 +231,8 @@ CERT_REMOVE_NO_RESTART = (
 # (CERT_REMOVE_NO_RESTART): {"at": seconds, "sha256": the pin it was confirmed for}. Only while it
 # is recorded for the current pin may the restart of an installation switch the device back to
 # http when its HTTPS went off (_back_after_restart); kept in state.json only, dropped when the
-# device is switched to http, gets another pin, loses its pin or is seen back over HTTPS.
+# device is switched to http, gets another pin, loses its pin or is reached over HTTPS after it
+# started again (after a restart from the app, or by a check: Checks._drop_settled_removal).
 CERT_REMOVAL_PENDING = "cert_removal"
 # Why a device is switched straight back to http (_removed_to_http, in its app-log line)
 BACK_REASON_REMOVAL = "after the removal of the certificate"
@@ -252,9 +259,22 @@ CERT_DEVICE_FIELDS: dict[str, Any] = {
 }  # fmt: skip
 
 
+# Why an install event of Home Assistant is ignored: within the cooldown (ha_sensors.COOLDOWN_S),
+# or because no device has an update it may install (see Installs.install_from_ha)
+HA_INSTALL_COOLDOWN = "Cooldown – installations are started at most once every 15 minutes"
+HA_NO_DEVICE = "No device has an update that can be installed now"
+NOTIFY_TITLE_HA = "Shelly firmware: installations started by Home Assistant"  # result of install_from_ha
+
+
 class _NotCommitted(Exception):
-    """The update command was refused with UPDATE_NOT_COMMITTED and no restart was sent in
-    this installation yet: _command_update restarts the device and sends the command once more."""
+    """The update command was refused with UPDATE_NOT_COMMITTED (refusal: the device's own
+    answer) and no restart was sent in this installation yet: _command_update restarts the
+    device and sends the command once more."""
+
+    def __init__(self, refusal: DeviceError) -> None:
+        """Keep the answer of the device for an error after the restart."""
+        super().__init__(str(refusal))
+        self.refusal = refusal
 
 
 def _refusal_text(err: ShellyError) -> str:
@@ -283,6 +303,20 @@ def _detached(err: BaseException) -> BaseException:
 class Installs(Checks):
     """Approved installations, their verification and the download diagnosis; the HTTPS
     certificate the app makes for a Shelly (one job app-wide, cert_job)."""
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        """See ManagerCore; adds the lock of the connection test and the state of the install
+        event of Home Assistant (memory only)."""
+        super().__init__(*args, **kwargs)
+        # Only one connection test runs at a time (_test): held by the user's test for all its
+        # devices; the test after a failed installation waits for it
+        self._test_lock = asyncio.Lock()
+        # Installations started by the event of Home Assistant (install_from_ha; cancelled by
+        # main.run_ha_events when it ends), their last start and the last time an ignored event
+        # was written to the activity log (time.monotonic)
+        self.ha_install: asyncio.Task[None] | None = None
+        self.ha_install_at: float | None = None
+        self.ha_install_discard_at: float | None = None
 
     # -------------------------------------------------------------------------- Installation and downgrade
 
@@ -366,6 +400,108 @@ class Installs(Checks):
                 await self.compare_after_update(device_id, before, approved_by)
         await self._check_step(device_id, approved_by, refused)
         return ok
+
+    # ------------------------------------------------------------- Installations started by Home Assistant
+
+    def sensor_row(self, device_id: str) -> dict[str, Any]:
+        """The device as the sensors in Home Assistant see it (ha_sensors.build_states): its
+        name, shown section, hold and versions – never its ID, address or a message."""
+        dev = self.devices[device_id]
+        return {
+            "name": dev.get("name"),
+            "section": self.shown_section(device_id),
+            "held": self.held_version(device_id) is not None,
+            "installed": dev.get("version"),
+            "available": dev.get("offer_version"),
+        }
+
+    def _ha_targets(self) -> list[tuple[str, str]]:
+        """Devices the install event of Home Assistant installs, each with the SHA-256 of its
+        provided file: exactly those the update sensor counts (ha_sensors.counted_update) whose
+        file is ready and that nothing blocks (install_blocker: also a scheduled
+        installation). Never a beta version, a downgrade, a retry of a failed installation or a
+        stored version offered without the server's answer (both need the user's decision), and
+        never a battery device: it was awake at its last check, but usually sleeps again."""
+        return [
+            (device_id, str(dev["sha256"]))
+            for device_id, dev in self.devices.items()
+            if ha_sensors.counted_update(self.sensor_row(device_id))
+            and dev.get("status") == STATUS_READY
+            and holds_file(dev)
+            and dev.get("sha256")
+            and dev.get("battery") is not True
+            and not dev.get("beta")
+            and not dev.get("install_failed")
+            and not dev.get("store_fallback")
+            and self.install_blocker(device_id) is None
+        ]
+
+    def install_from_ha(self) -> bool:
+        """The event ha_sensors.INSTALL_EVENT of Home Assistant (main.run_ha_events): install the
+        updates of _ha_targets in the background (user ha_sensors.HA_USER), each bound to the
+        SHA-256 of its provided file, in parallel as usual. True if at least one was started.
+
+        Nothing happens while the option ha_sensors or ha_install_event is off. An event within
+        ha_sensors.COOLDOWN_S after the last one that started installations, while other work
+        runs (scan_blocker, as for the check event) or without a fitting device is ignored: the
+        first one of a cooldown window is written to the activity log (a warning), further ones
+        within COOLDOWN_S only to the app log."""
+        if self.options.get("ha_sensors") is not True or self.options.get("ha_install_event") is not True:
+            return False
+        now = time.monotonic()
+        targets: list[tuple[str, str]] = []
+        if self.ha_install_at is not None and now - self.ha_install_at < ha_sensors.COOLDOWN_S:
+            reason = HA_INSTALL_COOLDOWN
+        elif code := self.scan_blocker():
+            reason = self.block_text(code)
+        else:
+            targets = self._ha_targets()
+            reason = DOWNLOAD_BASE_MESSAGES.get(self.download_base_issue or "") or HA_NO_DEVICE
+        if not targets:
+            self._ignore_ha_install(reason, now)
+            return False
+        self.ha_install_at = now
+        log.info("Installation of %d device(s) started by an event of Home Assistant", len(targets))
+        self.ha_install = asyncio.create_task(self._install_for_ha(targets))
+        return True
+
+    def _ignore_ha_install(self, reason: str, now: float) -> None:
+        """An ignored install event of Home Assistant (see install_from_ha): one activity log
+        entry per cooldown window, the app log always."""
+        log.warning("Install event of Home Assistant ignored: %s", reason)
+        logged = self.ha_install_discard_at
+        if logged is not None and now - logged < ha_sensors.COOLDOWN_S:
+            return
+        self.ha_install_discard_at = now
+        self.events.add(
+            "install", severity="warning", event="ignored", trigger="ha_event", skipped=reason,
+            result=f"Ignored: {reason}", user=ha_sensors.HA_USER,
+        )  # fmt: skip
+
+    async def _install_for_ha(self, targets: list[tuple[str, str]]) -> None:
+        """Install the devices of an install event (device ID, SHA-256) and send one
+        notification with the sum and every failure instead of one per device. Each
+        installation has its own log entries."""
+        ids = {device_id for device_id, _sha in targets}
+        self.notify_muted |= ids
+        try:
+            results = await asyncio.gather(
+                *(self.install(device_id, sha, ha_sensors.HA_USER) for device_id, sha in targets),
+                return_exceptions=True,
+            )
+        finally:
+            self.notify_muted -= ids
+        lines = [f"{sum(ok is True for ok in results)} of {len(targets)} installed."]
+        for (device_id, _sha), ok in zip(targets, results, strict=True):
+            if ok is True:
+                continue
+            dev = self.devices.get(device_id) or {}
+            if isinstance(ok, BaseException):
+                log.error("%s: unexpected error during the installation", dev.get("name"), exc_info=ok)
+            ended = dev.get("status") in (STATUS_ERROR, STATUS_UNCLEAR)
+            detail = markdown_text(dev.get("message"), 300) if ended else "not started"
+            lines.append(f"- {markdown_text(dev.get('name'), 120)}: {detail}")
+        await self.notify(NOTIFY_TITLE_HA, "\n".join(lines), "sfm_ha_install")
 
     async def _check_step(self, device_id: str, user: str, refused: bool = False) -> None:
         """Check a device that installed an intermediate version: the next step of the
@@ -491,6 +627,9 @@ class Installs(Checks):
                         entry["not_committed"] = True  # restarted because the device had not committed its firmware
                 if ok:
                     diagnosis = self._losses_text(device_id)  # success with connection losses: a hint line
+                elif diagnosis and (tested := await self._test_after_failure(device_id, dev, diagnosis, approved_by)):
+                    diagnosis = f"{diagnosis} {tested}"
+                    dev["message"] = f"{dev.get('message')} {tested}"
                 if ok and downgrade:
                     self._after_downgrade(dev)
                 elif ok or dev.get("status") == STATUS_UNCLEAR:
@@ -508,7 +647,11 @@ class Installs(Checks):
                 return ok, self._signin_refused(device_id)
         except (TimeoutError, ShellyError, aiohttp.ClientError, OSError, KeyError, ValueError) as err:
             await self._note_certificate(dev, err)  # a certificate that needs a review: keep the presented one
-            self._install_failed(dev, entry, downgrade, error_text(err, 500) or type(err).__name__)
+            # The text of an ota_error is longer: the device's error, what it means, what to check
+            limit = OTA_TEXT_MAX if isinstance(err, shelly.OtaError) else 500
+            message = error_text(err, limit) or type(err).__name__
+            tested = await self._test_after_failure(device_id, dev, err, approved_by)
+            self._install_failed(dev, entry, downgrade, f"{message} {tested}" if tested else message)
             return False, False
         except Exception as err:
             # An error no code path expects must not leave the device "installing"
@@ -530,7 +673,9 @@ class Installs(Checks):
         file for a retry (marker install_failed); a failed downgrade provides nothing (no
         marker, the store fallback was discarded at its start): the device shows the error
         until its next check decides. A failed installation is no error of the device at its
-        last check (the marker device_failed is dropped, see health_blocker)."""
+        last check (the marker device_failed is dropped, see health_blocker). The app log gets
+        one line in any case, also for an installation that never started."""
+        log.warning("%s: %s failed: %s", dev.get("name"), "downgrade" if downgrade else "installation", message)
         dev.update(status=STATUS_ERROR, message=message)
         dev.pop("device_failed", None)
         if not downgrade and dev.get("file"):
@@ -769,11 +914,11 @@ class Installs(Checks):
                 last_alive, missed, linked = answered, False, True
                 if not restart:
                     return await self._send_update(device_id, dev, url, auth, ota)
-            except _NotCommitted:
+            except _NotCommitted as err:
                 # Outside the retries: an error of the restart or of the check after it stops the
                 # installation; then the command is sent exactly once more (restarted now: no
                 # further restart)
-                await self._restart_not_committed(device_id, dev, auth, ota.get("user"))
+                await self._restart_not_committed(device_id, dev, auth, ota.get("user"), err.refusal)
                 self._set_step(device_id, "precheck", give_up=PRECHECK_WINDOW_S)
                 await self._precheck_after_restart(device_id, dev)
                 return await self._send_update(device_id, dev, url, auth, ota)
@@ -816,7 +961,7 @@ class Installs(Checks):
                 raise
             if not (self.install_steps.get(device_id) or {}).get("restarted"):
                 log.info("%s: update command refused until the Shelly restarts (%s) – restarting it", dev["name"], err)
-                raise _NotCommitted from None
+                raise _NotCommitted(err) from None
             log.info("%s: update command refused until the Shelly restarts (%s)", dev["name"], err)
             if dev.get("downgrade"):
                 raise
@@ -836,7 +981,12 @@ class Installs(Checks):
         await self._restart_noted(device_id, dev, auth, "restart_required", user)
 
     async def _restart_not_committed(
-        self, device_id: str, dev: Device, auth: DeviceAuth | None, user: str | None = None
+        self,
+        device_id: str,
+        dev: Device,
+        auth: DeviceAuth | None,
+        user: str | None = None,
+        refusal: DeviceError | None = None,
     ) -> None:
         """The device refused the update command until it commits its running firmware
         (UPDATE_NOT_COMMITTED): restart it and wait until it answers again (_restart_and_wait;
@@ -845,31 +995,41 @@ class Installs(Checks):
         A restart the wait did not see (restart_unseen: the device kept answering) must still
         be seen before the command is sent once more (_await_unseen_restart): the device
         refuses the command until it has restarted. user: the approver of the installation
-        (see _back_after_restart)."""
+        (see _back_after_restart); refusal: the device's answer to the refused command."""
         log.info("%s: the Shelly has not committed its firmware – restarting it before the update command", dev["name"])
         await self._restart_noted(device_id, dev, auth, "not_committed", user)
-        await self._await_unseen_restart(device_id, dev)
+        await self._await_unseen_restart(device_id, dev, refusal)
 
-    async def _await_unseen_restart(self, device_id: str, dev: Device) -> None:
+    async def _await_unseen_restart(
+        self, device_id: str, dev: Device, refusal: DeviceError | None = None
+    ) -> None:
         """After the restart for UPDATE_NOT_COMMITTED: when the wait did not see the restart
         (restart_unseen, the device kept answering for RESTART_DOWN_S), read the running time
         of the device every RESTART_POLL_S until it is shorter than the time since the restart
-        command (restart_at): the restart happened, restart_unseen is cleared. No answer, or a
+        command (restart_at): the restart happened, restart_unseen is cleared and a recorded
+        removal of its certificate is dropped (_removal_not_taken). No answer, or a
         sign-in block (AuthBlockedError, HTTP 429), means waiting on; a refused sign-in is
         raised (one more signed request would count as one more failed attempt), and so is a
         certificate error. A device that reports no running time cannot tell: the command is
         sent once more as before. Not seen within RESTART_WAIT_S after the restart command:
         ShellyError RESTART_BEFORE_UPDATE – the device would refuse the command again, nothing
-        is installed. Nothing is read after a sign-in the device refused in the wait already
+        is installed. A downgrade has no "Restart & install": it ends with the device's own
+        answer (refusal), or with RESTART_NO_ANSWER when the device did not answer the last
+        read. Nothing is read after a sign-in the device refused in the wait already
         (signin_refused: the link read of _precheck_after_restart raises it without a request)."""
         step = self.install_steps.get(device_id) or {}
         started = step.get("restart_at")
         if not step.get("restart_unseen") or self._signin_refused(device_id) or not isinstance(started, float):
             return
         log.info("%s: waiting for the restart before the update command is sent once more", dev["name"])
+        answered = True  # it answered until now (restart_unseen); then the result of the last read
         while True:
             if time.monotonic() - started >= RESTART_WAIT_S:
                 log.info("%s: no restart seen within %d s after the restart command", dev["name"], RESTART_WAIT_S)
+                if dev.get("downgrade") and not answered:
+                    raise ShellyError(RESTART_NO_ANSWER)
+                if dev.get("downgrade") and refusal is not None:
+                    raise refusal
                 raise ShellyError(RESTART_BEFORE_UPDATE)
             await asyncio.sleep(RESTART_POLL_S)
             try:
@@ -880,16 +1040,20 @@ class Installs(Checks):
             except CERTIFICATE_ERRORS:
                 raise
             except AuthBlockedError:
+                answered = True
                 continue  # sign-ins blocked for a moment: wait on
             except AuthError:
                 raise
             except (TimeoutError, ShellyError, aiohttp.ClientError, OSError):
+                answered = False
                 continue  # going down or starting: wait on
+            answered = True
             uptime = status.get("uptime")
             if uptime is None:
                 return
             if uptime + RESTART_UPTIME_MARGIN_S < time.monotonic() - started:
                 self._update_step(device_id, restart_unseen=False)
+                self._removal_not_taken(dev)
                 log.info("%s: the restart before the update command happened now", dev["name"])
                 return
 
@@ -1008,7 +1172,7 @@ class Installs(Checks):
                      dev["name"], error_text(err, 120) or type(err).__name__)  # fmt: skip
         self._update_step(device_id, restarted=True, restart_at=started)
         if not await self._back_after_restart(device_id, dev, started, user):
-            raise ShellyError("The device did not answer within 2 minutes after its restart – nothing was installed")
+            raise ShellyError(RESTART_NO_ANSWER)
 
     async def _back_after_restart(
         self, device_id: str, dev: Device, started: float, user: str | None = None
@@ -1032,15 +1196,18 @@ class Installs(Checks):
         installation goes on over http. Without that record, and without user (the restart
         from the device row), nothing is switched: a pinned device never falls back to http
         on its own, the wait ends without an answer and the next check marks HTTPS off for
-        the "Back to HTTP" dialog. A device back over HTTPS after a seen restart has kept
-        its pinned certificate: a recorded removal is dropped then."""
+        the "Back to HTTP" dialog. A device back over HTTPS has kept its pinned certificate
+        only if its running time confirms the restart (_restarted_since): a recorded removal is
+        dropped then. A missed answer alone may be a weak Wi-Fi, so the record stays."""
         went_down, ask_uptime, http_seen = False, True, 0
         await asyncio.sleep(RESTART_SETTLE_S)
         while True:
             try:
                 await self._device_info(dev, self._auth_for(device_id))
                 if went_down:
-                    self._removal_not_taken(dev)
+                    recorded = dev.get(CERT_REMOVAL_PENDING) is not None  # read only then: a signed request more
+                    if recorded and ask_uptime and await self._restarted_since(device_id, dev, started):
+                        self._removal_not_taken(dev)
                     return True
                 if ask_uptime:
                     restarted = await self._restarted_since(device_id, dev, started)
@@ -1088,7 +1255,7 @@ class Installs(Checks):
         return valid_https_on(marker) and valid_pin(pin) and marker["sha256"] == pin["sha256"]
 
     def _removal_not_taken(self, dev: Device) -> None:
-        """The device answered over its pinned HTTPS origin after a seen restart: the
+        """The device answered over its pinned HTTPS origin after a confirmed restart: the
         certificate whose removal was recorded is still there, so the record is dropped
         (saved)."""
         if dev.pop(CERT_REMOVAL_PENDING, None) is not None:
@@ -1490,7 +1657,8 @@ class Installs(Checks):
         auth = await self._cert_target(device_id, dev)
         job["step"] = CERT_STEP_CREATE
         try:
-            made = device_cert.create(ip, dev.get("model"))
+            # In a worker thread: making the key (and loading its library) takes a moment
+            made = await asyncio.to_thread(device_cert.create, ip, dev.get("model"))
         except ValueError:
             raise ShellyError("Invalid device address") from None
         sha256, not_before, not_after = made.sha256, made.not_before, made.not_after
@@ -2104,17 +2272,24 @@ class Installs(Checks):
         """The device reports the target version: installed, (True, None) – only if it is the
         device of the installation (its MAC address and generation, see answers_other);
         another Shelly at the address leaves the result unconfirmed (ANOTHER_SHELLY as the
-        diagnosis) and the entry as it is."""
+        diagnosis) and the entry as it is. The time of the installation is kept as
+        installed_at (seconds; last_update also changes when an update made elsewhere is
+        found). The device answered: the markers of an earlier error (unreachable,
+        device_failed) are dropped."""
         if answers_other(dev, info.get("gen"), info.get("mac")):
             return self._unconfirmed(dev, ANOTHER_SHELLY)
+        now = int(time.time())
         dev.update(
             info,
             status=STATUS_CURRENT,
             file=None,
             sha256=None,
-            last_update=int(time.time()),
+            last_update=now,
+            installed_at=now,
             message="Updated",
         )
+        dev.pop("unreachable", None)
+        dev.pop("device_failed", None)
         dev.pop("tls_seen", None)  # the pinned certificate (if any) was accepted
         title = "Shelly downgraded" if dev.get("downgrade") else "Shelly updated"
         if device_id not in self.notify_muted:
@@ -2273,7 +2448,10 @@ class Installs(Checks):
     def _ota_error_text(self, dev: Device, error: str) -> str:
         """Message of a Gen2+ ota_error. If the download server has served the file to
         this device, the device got it and rejected it (e.g. an installed version too
-        old for a direct update); otherwise the download most likely did not reach it."""
+        old for a direct update); otherwise the download most likely did not reach it: a
+        Shelly reports a failed connection with such an error. Then the rejected addresses
+        are named (_rejected_text), else the address to check with the port of the host
+        (host_port; "from the Network section" while it is not known or switched off)."""
         if self._downloaded(dev):
             return (
                 f"The Shelly reports an update error: {error}. It downloaded the firmware but "
@@ -2281,10 +2459,23 @@ class Installs(Checks):
                 f"{dev.get('pending_version')}: install an intermediate version first (web "
                 "interface of the Shelly or upload in the Firmware tab)"
             )
+        rejected = self._rejected_text(dev)
+        if rejected:
+            return (
+                f"The Shelly reports an update error: {error}. A Shelly also reports a failed connection "
+                f"to the download server like this. {rejected}."
+            )
+        port = self.host_port if self.host_port_known else None
+        if port is None:
+            return (
+                f"The Shelly reports an update error: {error}. A Shelly also reports a failed connection "
+                f"to the download server like this. Check that {self.download_base} is reachable from the "
+                "Shelly (IP of Home Assistant, port from the Network section)."
+            )
         return (
-            f"The Shelly reports an update error: {error}. Check that "
-            f"{self.download_base} is reachable from the Shelly (LAN IP address of Home "
-            "Assistant, port 8098)"
+            f"The Shelly reports an update error: {error}. A Shelly also reports a failed connection "
+            f"to the download server like this. Check that {self.download_base} is reachable from the "
+            f"Shelly (LAN IP address of Home Assistant, port {port})."
         )
 
     # ----------------------------------------------------------------------------- Download server support
@@ -2408,7 +2599,6 @@ class Installs(Checks):
     def _install_diagnosis(self, dev: Device, two_step: bool = False) -> str:
         """Explains why the target version was not reached. two_step: a second pass of
         a two-step update was expected but the target version did not come."""
-        record = self.downloads.get(str(dev.get("file")), {})
         if two_step and self._downloaded(dev):
             # Unconfirmed cannot be installed directly: a check of the device provides it again
             return (
@@ -2421,13 +2611,24 @@ class Installs(Checks):
                 f"{dev.get('version')} – check the device log or the Shelly's web interface "
                 "and try again with enabled websocket debugging"
             )
-        if record.get("rejected"):
-            ips = ", ".join(sorted(record["rejected"]))
-            return (
-                f"Download rejected: request came from {ips}, not from the device IP "
-                f"{shelly_net.origin_ip(dev['origin'])}. Disable the option "
-                "restrict_downloads_to_devices"
-            )
+        rejected = self._rejected_text(dev)
+        if rejected:
+            return rejected
+        return self._never_requested_text()
+
+    def _rejected_text(self, dev: Device) -> str | None:
+        """The addresses the download server refused the file of the device (may_download) and
+        what to do; None if there are none."""
+        rejected = (self.downloads.get(str(dev.get("file"))) or {}).get("rejected")
+        if not rejected:
+            return None
+        return (
+            f"Download rejected: request came from {', '.join(sorted(rejected))}, not from the device IP "
+            f"{shelly_net.origin_ip(dev['origin'])}. Disable the option restrict_downloads_to_devices"
+        )
+
+    def _never_requested_text(self) -> str:
+        """Diagnosis of an installation whose file was never requested (see _install_diagnosis)."""
         return (
             f"The Shelly never requested the firmware – is {self.download_base} reachable "
             "from the Shelly (IP of Home Assistant, port from the Network section)?"
@@ -2480,7 +2681,7 @@ class Installs(Checks):
         and returned; ShellyError if the test cannot start."""
         if self.download_base_issue:
             raise ShellyError(DOWNLOAD_BASE_MESSAGES[self.download_base_issue])
-        if self._test is not None:
+        if self._test is not None or self._test_lock.locked():
             raise ShellyError("A connection test is already running")
         candidates = self.test_devices()
         if device_id is not None:
@@ -2491,10 +2692,17 @@ class Installs(Checks):
             raise ShellyError("No Shelly of Gen 2 or newer is known yet – run a check first")
         url = str(self.download_base)
         result: dict[str, Any] = {}
-        for tried in candidates[:TEST_TRIES]:
-            result = await self._test_with(tried, url)
-            if not result.pop("silent", False):
-                break  # the device answered: its result counts
+        async with self._test_lock:
+            for tried in candidates[:TEST_TRIES]:
+                result = await self._test_with(tried, url)
+                if not result.pop("silent", False):
+                    break  # the device answered: its result counts
+        self._keep_test_result(result, url, user)
+        return result
+
+    def _keep_test_result(self, result: dict[str, Any], url: str, user: str) -> None:
+        """Store the result of a connection test of url (connection_test) with its time and
+        log it (user: who started the test or the installation it follows)."""
         result.update(at=int(time.time()), url=url)
         self.connection_test = result
         self.save()
@@ -2506,7 +2714,47 @@ class Installs(Checks):
             "connection", ok=result["ok"], severity="success" if result["ok"] else "error", device=result.get("device"),
             url=url, error=result.get("error"), detail=result.get("detail"), user=user,
         )  # fmt: skip
-        return result
+
+    async def _test_after_failure(
+        self, device_id: str, dev: Device, failure: BaseException | str, user: str
+    ) -> str | None:
+        """Connection test with the device of a failed installation, before its result is
+        written: a sentence with the outcome for the message, None without a test or when the
+        device did not answer it. Only for a Gen2+ device that did not start the download and
+        whose installation ended with an ota_error (failure: shelly.OtaError) or with the
+        diagnosis that it never requested the firmware; never after a refused sign-in (the
+        test is a signed request). The rules of the test stay (test_fetched: this device,
+        once, never a file); one test at a time (_test_lock: a test of the user and those of
+        parallel installations come first). The result is kept and logged like a test of the
+        user (user: the approver of the installation). An unexpected error of the test is only
+        logged: the failure itself is always recorded."""
+        never = str(failure).endswith(self._never_requested_text())
+        if (
+            not (never or isinstance(failure, shelly.OtaError))
+            or (dev.get("gen") or 0) < 2
+            or self._downloaded(dev)
+            or self.download_base_issue
+            or self._signin_refused(device_id)
+        ):
+            return None
+        url = str(self.download_base)
+        try:
+            async with self._test_lock:
+                if self.devices.get(device_id) is not dev:
+                    return None
+                result = await self._test_with(device_id, url)
+        except Exception:
+            log.exception("%s: unexpected error of the connection test", dev.get("name"))
+            return None
+        if result.pop("silent", False):
+            return None  # nothing is known about the download server
+        self._keep_test_result(result, url, user)
+        if result["ok"]:
+            return (
+                f"Connection test with this Shelly passed ({result['seconds']} s) – the download server is "
+                "reachable from it now"
+            )
+        return f"Connection test with this Shelly failed: {result['error']}"
 
     async def _test_with(self, device_id: str, url: str) -> dict[str, Any]:
         """One device of the connection test: {"ok", "device", "ip", "seconds", "error"};

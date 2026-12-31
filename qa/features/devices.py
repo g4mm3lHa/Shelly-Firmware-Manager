@@ -228,6 +228,14 @@ def _action_popups(c):
               return [...document.querySelectorAll('#dlg-body select')].every(s => s.getBoundingClientRect().right <= d.right + 0.5); }""")
             check(f"{case}: Power-on action select inside the dialog", inside)
         f.locator("#dlg-btns button", has_text="Cancel").click()
+    restarts = []
+    page.route("**/restart", lambda route: _restart_sent(route, restarts))
+    _popup(f, icon_of("Hall", "Restart"))
+    f.locator("#dlg-btns button", has_text="Restart").click()
+    wait_until(lambda: not f.locator("#dlg").is_visible() and restarts)
+    page.unroute("**/restart")
+    check(f"{case}: Restart popup – the request carries confirm, the dialog closes", restarts == [{"confirm": True}]
+          and not f.locator("#dlg").is_visible(), str(restarts))
     check(f"{case}: every popup names its setting for the live read", list(dict.fromkeys(asked)) == ["eco", "ble", "cloud", "ap", "aop", "debug_ws"],
           str(asked))   # the access point form is opened twice
     # A switch the device does not report: a message instead of the popup
@@ -335,6 +343,15 @@ def _password_modes(c, icon_of):
             f.evaluate("() => document.getElementById('dlg').close()")
 
 
+def _restart_sent(route, sent):
+    """Answer a restart request; its body goes to sent."""
+    sent.append(route.request.post_data_json)
+    try:
+        route.fulfill(json={"ok": True})
+    except PlaywrightError:   # the page gave the request up meanwhile
+        pass
+
+
 def _access_point_form(c, body):
     """Access point form: network name, "Protect with a password" first; Save needs a
     password of 8 to 63 characters, an open access point the accepted risk; the form sends
@@ -390,14 +407,38 @@ def _access_point_form(c, body):
           and f.locator("#dlg-btns button").first.inner_text() == "Close")
     page.screenshot(path=out / f"{case}-popup-restart-offer.png")
     restarts = []
-    page.route("**/restart", lambda route: (restarts.append(route.request.url), route.fulfill(json={"ok": True})))
+    page.route("**/restart", lambda route: _restart_sent(route, restarts))
     restart.click()
-    wait_until(lambda: restarts and not f.locator("#dlg").is_visible())
+    wait_until(lambda: not f.locator("#dlg").is_visible() and restarts)
     page.unroute("**/restart")
-    check(f"{case}: Restart now sends the restart and closes", len(restarts) == 1 and not f.locator("#dlg").is_visible(), str(restarts))
+    check(f"{case}: Restart now sends the restart with confirm and closes", restarts == [{"confirm": True}]
+          and not f.locator("#dlg").is_visible(), str(restarts))
     _t, _strip, _body, _buttons = _popup(f, f.locator("#dev-cards tr", has_text="Hall").first.locator(
         "[aria-label^='Access point']") if c.width > 700 else f.locator("#dev-cards tr", has_text="Hall").first.locator(
         ".act-strip.labeled [aria-label^='Access point']"))
+
+
+def _rename(c):
+    """The open dialog of the Shelly name: old and new name before "Apply", the request carries confirm (answer played)."""
+    case, f, page = c.case, c.f, c.page
+    sent = []
+
+    def answer(route):
+        sent.append(route.request.post_data_json)
+        try:
+            route.fulfill(json={**LIVE, "shelly_name": "Hallway", "restart_required": False, "verified": True, "not_applied": []})
+        except PlaywrightError:   # the page gave the request up meanwhile
+            pass
+
+    page.route("**/settings", answer)
+    f.locator("#dlg-body input[type=text]").fill("Hallway")
+    f.locator("#dlg-btns button", has_text="Continue").click()
+    body = dialog(f)["body"]
+    f.locator("#dlg-btns button", has_text="Apply").click()
+    wait_until(lambda: f.locator("#dlg-body .msg-success").count() and sent)
+    page.unroute("**/settings")
+    check(f"{case}: new Shelly name – old and new shown, the request carries confirm", "shelly-2" in body and "Hallway" in body
+          and sent == [{"name": "Hallway", "confirm": True}], f"{sent} {body[:120]}")
 
 
 def _name_tips(c):
@@ -437,6 +478,7 @@ def _name_tips(c):
     row.locator(".pen").tap()
     check(f"{case}: pencil unchanged (opens the dialog, no tooltip)", tip_text(f) is None and f.locator("#dlg").is_visible())
     check(f"{case}: the name dialog names its setting for the live read", wait_until(lambda: asked == ["name"]), str(asked))
+    _rename(c)
     f.locator("#dlg-x").tap()
     page.wait_for_timeout(300)
     page.unroute("**/settings/refresh")

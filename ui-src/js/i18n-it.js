@@ -142,6 +142,7 @@ export default {
   "Answers over HTTPS · certificate trusted": "Risponde tramite HTTPS · certificato attendibile",
   "Answers over HTTPS · certificate trusted · {sha}": "Risponde tramite HTTPS · certificato attendibile · {sha}",
   "answers · {s} s": "risponde · {s} s",
+  "Any Home Assistant automation or script can then start installations without asking again. Only stable updates from “Updates Available” are installed.": "Qualsiasi automazione o script di Home Assistant potrà quindi avviare installazioni senza chiedere di nuovo. Vengono installati solo gli aggiornamenti stabili di «Aggiornamenti disponibili».",
   "Anyone able to read along in your network at that moment can copy the key.":
     "Chiunque possa leggere il traffico della tua rete in quel momento può copiare la chiave.",
   "Anyone who can read the data of this app can decrypt the keys, and with a backup file read the whole device backup, including the Wi-Fi password.": "Chi può leggere i dati di questa app può decifrare le chiavi e, con un file di backup, leggere l’intero backup del dispositivo, compresa la password Wi-Fi.",
@@ -653,6 +654,7 @@ export default {
   "Host name {host} could not be resolved ({error})": "Impossibile risolvere il nome host {host} ({error})",
   "Host port": "Porta host",
   "host, e.g. updates.shelly.cloud": "host, p. es. updates.shelly.cloud",
+  "How this reset works depends on the model – see its manual, for example holding the button for 30 seconds.": "Come si esegue questo ripristino dipende dal modello – consulta il suo manuale, per esempio tenendo premuto il pulsante per 30 secondi.",
   "HTTP only": "Solo HTTP",
   "HTTPS": "HTTPS",
   "HTTPS certificate": "Certificato HTTPS",
@@ -786,8 +788,7 @@ export default {
     "Torna sempre al suo certificato di fabbrica. HTTPS resta attivo; confermi il certificato di fabbrica in «Fidarsi di questo certificato?».",
   "It is not backed up any more, cannot be ignored and “Install at” is not possible. “Check now” only tests whether it still answers.": "Non viene più salvato nel backup, non può essere ignorato e «Installa alle» non è possibile. «Controlla ora» verifica solo se risponde ancora.",
   "It is not stored in this app.": "Non è memorizzata in questa app.",
-  "It is protected by its own password. Without that password only holding the button on the device itself for 30 seconds removes the default configuration.":
-    "È protetta da una propria password. Senza questa password solo tenere premuto per 30 secondi il pulsante sul dispositivo stesso rimuove la configurazione predefinita.",
+  "It is protected by its own password. Without that password only a reset to the true factory settings on the device itself removes it.": "È protetta da una propria password. Senza questa password solo un ripristino alle vere impostazioni di fabbrica sul dispositivo stesso la rimuove.",
   "It is stored encrypted in this app (setting “Store passwords of default configurations”).":
     "Viene memorizzata cifrata in questa app (impostazione «Memorizza le password delle configurazioni predefinite»).",
   "It is stored encrypted in this app (setting “Store passwords of default configurations”). Devices that are replaced use their stored password.":
@@ -1075,8 +1076,7 @@ export default {
   "Password (user “{user}”)": "Password (utente «{user}»)",
   "Password accepted, the setup fits": "Password accettata, la configurazione ci sta",
   "Password changed and verified.": "Password modificata e verificata.",
-  "Password lost: only holding the button on the device itself for 30 seconds removes the default configuration – it returns the device to its true factory settings.":
-    "Password persa: solo tenere premuto per 30 secondi il pulsante sul dispositivo stesso rimuove la configurazione predefinita – riporta il dispositivo alle vere impostazioni di fabbrica.",
+  "Password lost: only a reset to the true factory settings on the device itself removes the default configuration.": "Password persa: solo un ripristino alle vere impostazioni di fabbrica sul dispositivo stesso rimuove la configurazione predefinita.",
   "Password must have 1–{limit} characters": "La password deve avere 1–{limit} caratteri",
   "Password must not contain control characters": "La password non deve contenere caratteri di controllo",
   "password not stored in this app": "password non memorizzata in questa app",
@@ -1161,6 +1161,7 @@ export default {
   "Remove …": "Rimuovi …",
   "Removed": "Rimosso",
   "Removed fields": "Campi rimossi",
+  "removed from Home Assistant": "rimosso da Home Assistant",
   "Removed from Home Assistant / the Shelly integration and no longer reachable. “Check now” only tests whether it answers again.": "Rimosso da Home Assistant / dall'integrazione Shelly e non più raggiungibile. «Controlla ora» verifica solo se risponde di nuovo.",
   "Removed from Home Assistant / the Shelly integration, but still reachable at its last address.": "Rimosso da Home Assistant / dall'integrazione Shelly, ma ancora raggiungibile all'ultimo indirizzo.",
   "Removed from Home Assistant / the Shelly integration. “Check now” only tests whether it still answers.": "Rimosso da Home Assistant / dall'integrazione Shelly. «Controlla ora» verifica solo se risponde ancora.",
@@ -1364,6 +1365,8 @@ export default {
   "Source": "Origine",
   "Space on the device": "Spazio sul dispositivo",
   "Start": "Avvia",
+  "Start installations with an event": "Avvia le installazioni con un evento",
+  "Start installations with an event?": "Avviare le installazioni con un evento?",
   "Start test": "Avvia il test",
   "Start the first check": "Avvia il primo controllo",
   "starting": "avvio",
@@ -1486,6 +1489,9 @@ export default {
     "Le configurazioni predefinite restano sugli Shelly e vengono ancora mostrate. Le password memorizzate di tutte le configurazioni predefinite verranno eliminate quando salvi le impostazioni.",
   "The device backup belongs to another model ({model}) – nothing was restored":
     "Il backup del dispositivo appartiene a un altro modello ({model}) – non è stato ripristinato nulla",
+  "The device backup is too large for this app": "Il backup del dispositivo è troppo grande per questa app",
+  "The device could not be read again within 10 minutes": "Non è stato possibile rileggere il dispositivo entro 10 minuti",
+  "The device could not be read within 10 minutes – nothing was restored": "Non è stato possibile leggere il dispositivo entro 10 minuti – non è stato ripristinato nulla",
   "The device could not fetch {url} (Shelly code {codes})": "Il dispositivo non è riuscito a richiamare {url} (codice Shelly {codes})",
   "The device could not store the default configuration ({error})": "Il dispositivo non ha potuto memorizzare la configurazione predefinita ({error})",
   "The device creates a complete backup itself (also cloud connection, Bluetooth pairings, Matter, energy counters). The device restarts once – relays and automations are interrupted for a moment. Needs firmware 2.2.0 or later (Gen 3, Gen 4 and current Gen 2).": "Il dispositivo crea da sé un backup completo (anche connessione cloud, abbinamenti Bluetooth, Matter, contatori di energia). Il dispositivo si riavvia una volta – relè e automazioni vengono interrotti per un momento. Richiede il firmware 2.2.0 o successivo (Gen 3, Gen 4 e Gen 2 attuali).",
@@ -1498,6 +1504,7 @@ export default {
   "The device did not finish within 10 minutes – nothing was stored": "Il dispositivo non ha terminato entro 10 minuti – non è stato memorizzato nulla",
   "The device did not take the device backup within 10 minutes – nothing was restored":
     "Il dispositivo non ha accettato il backup del dispositivo entro 10 minuti – non è stato ripristinato nulla",
+  "The device did not take the settings within 10 minutes – the restore was stopped": "Il dispositivo non ha accettato le impostazioni entro 10 minuti – il ripristino è stato interrotto",
   "The device does not list device backups (firmware older than 2.2.0, or a model without them).":
     "Il dispositivo non elenca i backup del dispositivo (firmware precedente a 2.2.0 o un modello senza).",
   "The device fetches the test address …": "Il dispositivo richiama l'indirizzo di test …",
@@ -1539,6 +1546,8 @@ export default {
   "The download server is reachable for the Shellys. Installations can start.": "Il server di download è raggiungibile dagli Shelly. Le installazioni possono iniziare.",
   "The download server is switched off in Home Assistant. Enter a port to switch it on.": "Il server di download è disattivato in Home Assistant. Inserisci una porta per attivarlo.",
   "The entry is removed from the activity log for good.": "La voce viene eliminata definitivamente dal registro attività.",
+  "The event “shelly_firmware_manager_install” installs all updates of the section “Updates Available” whose file is ready, without asking again (at most every 15 minutes). Never a beta version or a downgrade; battery devices and devices whose last installation failed are left out. Only with “Sensors in Home Assistant”. Off by default": "L’evento «shelly_firmware_manager_install» installa senza chiedere di nuovo tutti gli aggiornamenti della sezione «Aggiornamenti disponibili» il cui file è pronto (al massimo ogni 15 minuti). Mai una versione beta o un downgrade; i dispositivi a batteria e quelli la cui ultima installazione non è riuscita vengono esclusi. Solo con «Sensori in Home Assistant». Disattivato per impostazione predefinita",
+  "The event “{event}” then installs every update whose file is ready. The devices restart during the installation.": "L’evento «{event}» installa quindi ogni aggiornamento il cui file è pronto. I dispositivi si riavviano durante l'installazione.",
   "The export carries device backups but not their keys. Without its key a device backup cannot be restored after an import.":
     "L’esportazione contiene i backup del dispositivo, ma non le loro chiavi. Senza la sua chiave un backup del dispositivo non può essere ripristinato dopo un’importazione.",
   "The export is being created – your browser downloads it in a moment. Damaged backups are left out (see the log).":
@@ -1680,7 +1689,9 @@ export default {
   "The Shelly rejected the password": "Lo Shelly ha rifiutato la password",
   "The Shelly rejected the stored current password – nothing was changed": "Lo Shelly ha rifiutato la password attuale salvata – non è stato modificato nulla",
   "The Shelly rejected the user name or password": "Lo Shelly ha rifiutato il nome utente o la password",
-  "The Shelly reports an update error: {error}. Check that {url} is reachable from the Shelly (LAN IP address of Home Assistant, port 8098)": "Lo Shelly segnala un errore di aggiornamento: {error}. Verifica che {url} sia raggiungibile dallo Shelly (indirizzo IP LAN di Home Assistant, porta 8098)",
+  "The Shelly reports an update error: {error}. A Shelly also reports a failed connection to the download server like this. Check that {url} is reachable from the Shelly (IP of Home Assistant, port from the Network section).": "Lo Shelly segnala un errore di aggiornamento: {error}. Uno Shelly segnala così anche una connessione non riuscita al server di download. Verifica che {url} sia raggiungibile dallo Shelly (IP di Home Assistant, porta dalla sezione Rete).",
+  "The Shelly reports an update error: {error}. A Shelly also reports a failed connection to the download server like this. Check that {url} is reachable from the Shelly (LAN IP address of Home Assistant, port {port}).": "Lo Shelly segnala un errore di aggiornamento: {error}. Uno Shelly segnala così anche una connessione non riuscita al server di download. Verifica che {url} sia raggiungibile dallo Shelly (indirizzo IP LAN di Home Assistant, porta {port}).",
+  "The Shelly reports an update error: {error}. A Shelly also reports a failed connection to the download server like this. {diagnosis}.": "Lo Shelly segnala un errore di aggiornamento: {error}. Uno Shelly segnala così anche una connessione non riuscita al server di download. {diagnosis}.",
   "The Shelly reports an update error: {error}. It downloaded the firmware but rejected it – the installed version may be too old for a direct update to {version}: install an intermediate version first (web interface of the Shelly or upload in the Firmware tab)": "Lo Shelly segnala un errore di aggiornamento: {error}. Ha scaricato il firmware ma lo ha rifiutato – la versione installata potrebbe essere troppo vecchia per un aggiornamento diretto a {version}: installa prima una versione intermedia (interfaccia web dello Shelly o caricamento nella scheda «Firmware»)",
   "The Shelly reports the user name “{name}” instead of the one sent": "Lo Shelly riporta il nome utente «{name}» invece di quello inviato",
   "The Shelly reports {version} instead of the target version {target}": "Lo Shelly riporta {version} invece della versione di destinazione {target}",
@@ -1873,8 +1884,7 @@ export default {
   "With backup": "Con backup",
   "Without area": "Senza area",
   "Without its key the file cannot be restored on a device.": "Senza la sua chiave il file non può essere ripristinato su un dispositivo.",
-  "Without its password only holding the button on the device itself for 30 seconds removes a default configuration.":
-    "Senza la sua password solo tenere premuto per 30 secondi il pulsante sul dispositivo stesso rimuove una configurazione predefinita.",
+  "Without its password only a reset to the true factory settings on the device itself removes a default configuration.": "Senza la sua password solo un ripristino alle vere impostazioni di fabbrica sul dispositivo stesso rimuove una configurazione predefinita.",
   "Without the key (“Show key”) the file cannot be restored on a device.": "Senza la chiave («Mostra chiave») il file non può essere ripristinato su un dispositivo.",
   "Working on {count} …": "Elaborazione di {count} in corso …",
   "Write this change to {name}?": "Scrivere questa modifica su {name}?",
@@ -1914,6 +1924,8 @@ export default {
   "{ip} · from Home Assistant, new address": "{ip} · da Home Assistant, nuovo indirizzo",
   "{label}: not available for this device": "{label}: non disponibile per questo dispositivo",
   "{listed} of {total} Shellys listed": "{listed} di {total} Shelly elencati",
+  "{message} Connection test with this Shelly failed: {error}": "{message} Il test di connessione con questo Shelly non è riuscito: {error}",
+  "{message} Connection test with this Shelly passed ({seconds} s) – the download server is reachable from it now": "{message} Il test di connessione con questo Shelly è riuscito ({seconds} s) – ora il server di download è raggiungibile da esso",
   "{min} to {max} characters, letters without umlauts or accents, digits and common symbols only. Sent to the Shelly only – this app does not store it.": "Da {min} a {max} caratteri: solo lettere senza dieresi né accenti, cifre e simboli comuni. Inviata solo allo Shelly – questa app non la salva.",
   "{m} min": "{m} min",
   "{names} ran before the update and do not run now.": "{names} funzionavano prima dell'aggiornamento e ora non funzionano.",

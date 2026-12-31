@@ -43,7 +43,7 @@ const deviceAction = e => e.action === "offered_now" ? `${e.device}: held update
   : e.action === "certificate_removed"
     ? `${e.device}: certificate${e.fingerprint ? ` (SHA-256 ${e.fingerprint})` : ""} removed, no longer trusted – ${
       REMOVED_AFTER[e.after] || REMOVED_AFTER.none}`
-  : `${e.device}: removed from the list`;
+  : `${e.device}: removed from the list${e.reason ? ` – ${e.reason}` : ""}`;   // reason: a check removed it
 /** Firmware files read back from the disk after the store lost its list (kind "store"). */
 const adoptedCount = e => (e.adopted || []).length;
 const adoptedLine = e => `${plural(adoptedCount(e), "file")} read from the disk – they could have been changed` +
@@ -191,6 +191,7 @@ const TRIGGER_LABELS = {manual: "Manual", scheduled: "Scheduled", device: "Singl
 /** Main text of a check that did not run (skipped): a check event of Home Assistant is
  *  ignored, a scheduled check is cancelled. */
 const skippedCheck = e => e.trigger === "ha_event" ? "Home Assistant check event ignored" : "Scheduled check cancelled";
+const INSTALL_EVENT_IGNORED = "Home Assistant install event ignored";
 const arrow = (a, b) => `${a ?? "–"} → ${b ?? "–"}`;
 /** Result of a check from its counts ("1 update · 1 warning · 1 error · 2 ignored"), the
  *  same form on every width; entries before 3.0 have only the server's text. */
@@ -237,14 +238,18 @@ const KINDS = {
       (e.sha_checked ? "SHA-256 checked" : "SHA-256 not checked"))],
     summary: e => [`${e.type} ${e.version}`]},
   install: {label: "Installation",
-    content: e => [box("div", null, `${e.device}: ${e.downgrade ? "downgrade" : "installation"} ${INSTALL_EVENTS[e.event] || e.event} · ` +
+    // skipped: an install event of Home Assistant that was ignored (no device)
+    content: e => e.skipped ? [el("div", `${INSTALL_EVENT_IGNORED} · ${e.skipped}`)]
+      : [box("div", null, `${e.device}: ${e.downgrade ? "downgrade" : "installation"} ${INSTALL_EVENTS[e.event] || e.event} · ` +
       `${arrow(e.old, e.new)} `,
       e.unverified ? el("span", "Not verified by the update server", "tag warn") : null, e.beta ? el("span", "Beta", "tag beta") : null),
     subLine(e.at && `Install at ${e.at}`), subLine(e.restarted && "Restarted by the app before the installation (Restart & install)"),
     subLine(e.restart_required && "Restarted by the app before the installation (the Shelly reported that a restart is required)"),
     subLine(e.not_committed && "Restarted by the app before the installation (the Shelly had not committed its firmware)"),
     subLine(e.two_step && "Installed in two steps (the Shelly reorganised its memory)"), subLine(e.detail)].filter(Boolean),
-    summary: e => [`${e.device}: ${e.downgrade ? "downgrade " : ""}${INSTALL_EVENTS[e.event] || e.event}`]},
+    summary: e => e.skipped ? [INSTALL_EVENT_IGNORED, e.skipped]
+      : [`${e.device}: ${e.downgrade ? "downgrade " : ""}${INSTALL_EVENTS[e.event] || e.event}`],
+    tile: e => e.skipped ? [] : null},
   delete: {label: "Deleted",
     content: e => e.unknown ? [el("div", `Unknown file deleted · ${mb(e.size || 0)} · ${sha(e)}`)]
       : [el("div", `Firmware deleted: ${e.type} ${e.version}${e.source === "upload" ? " (uploaded)" : e.source === "import" ? " (imported)" : ""}`),

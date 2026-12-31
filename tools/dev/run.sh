@@ -20,8 +20,8 @@
 # Several runs at the same time: the setup (extraction and pip install) runs under a lock,
 # one run after the other; the lock is released before the command starts, so commands
 # still run in parallel. The lock is flock on .devdeps-native/setup.lock where flock is
-# installed, else the directory .devdeps-native/setup.lock.d holding the PID of its run
-# (removed when that run ends, or by the next run once that PID is gone).
+# installed, else the directory .devdeps-native/setup.lock.d with a file named after the PID of
+# its run (removed when that run ends, or taken over by the next run once that PID is gone).
 # Usage (repository root): tools/dev/run.sh python3 -m pytest ...
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 DEPS="$ROOT/.devdeps"
@@ -45,11 +45,13 @@ if command -v flock >/dev/null 2>&1; then
 else
   waited=0
   until mkdir "$LOCK.d" 2>/dev/null; do
-    holder=$(cat "$LOCK.d/pid" 2>/dev/null)
-    # the holder ended without removing its lock (killed): stale, taken over
-    if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then
-      rm -rf "$LOCK.d"
-      continue
+    holder=$(ls "$LOCK.d" 2>/dev/null)
+    # the holder ended without removing its lock (killed): the lock is taken over by renaming
+    # the file with its PID. That works for one of several waiting runs only, and never for
+    # a lock that another run holds by now
+    if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null \
+         && mv "$LOCK.d/$holder" "$LOCK.d/$$" 2>/dev/null; then
+      break
     fi
     if [ "$waited" -ge "$LOCK_WAIT_S" ]; then
       echo "run.sh: the setup of another run.sh still holds $LOCK.d after ${LOCK_WAIT_S} s" \
@@ -59,7 +61,7 @@ else
     sleep 1
     waited=$((waited + 1))
   done
-  echo $$ >"$LOCK.d/pid"
+  : >"$LOCK.d/$$"
   # removed on every exit of the setup, also on an interrupt
   trap 'rm -rf "$LOCK.d"' EXIT
   trap 'exit 130' INT HUP TERM

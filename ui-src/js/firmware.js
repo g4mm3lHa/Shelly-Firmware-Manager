@@ -1,8 +1,8 @@
 // Firmware tab: stored files, changelog, Install button per device, delete and upload.
 import {
-  $, api, attachTip, box, card, cardHead, checkbox, closeModal, collator, confirmDialog, copyText, el, emptyCard, field, filterControl, fmt,
-  fmtSize, formError, guarded, icon, iconButton, input, keptDetails, loadLocal, matches, mb, message, modal, radio,
-  saveLocal, searchText, searchTool, section, selectList, setTip, shaRow, sortControl, t, tn, toast, ui, uploadFile, valueList,
+  $, api, attachTip, box, card, cardHead, checkbox, closeModal, collator, confirmDialog, copyText, dialogStep, el, emptyCard, field, filterControl, fmt,
+  fmtSize, formError, icon, iconButton, input, keptDetails, loadLocal, matches, mb, message, modal, radio,
+  saveLocal, searchText, searchTool, section, selectList, setTip, shaRow, sortControl, stepAnswer, t, tn, toast, ui, uploadFile, valueList,
   warnBox,
 } from "./core.js";
 import {installable, installBlocker} from "./devices.js";
@@ -140,7 +140,8 @@ function firmwareDevice(entry) {
  *  from Shelly; a check stores it when it provides the file). */
 async function openFirmwareChangelog(f) {
   const title = `${t("Changelog")} – ${f.type} ${f.version}`;
-  await guarded(title, "changelog", async () => modal(title, changelogNodes(await api(`api/firmware/${encodeURIComponent(f.name)}/changelog`)), undefined, "changelog"));
+  const data = await stepAnswer(title, "changelog", () => api(`api/firmware/${encodeURIComponent(f.name)}/changelog`));
+  if (data) modal(title, changelogNodes(data), undefined, "changelog");
 }
 const IMPORTED_TIP = t("Imported with a firmware store – not confirmed by the Shelly update server yet");
 const devicesText = names => tn(names.length, "1 device", "{n} devices");
@@ -256,9 +257,11 @@ function openUpload() {
     const status = el("p", t("Uploading {name} …", {name: file.name}), "hint");
     modal(title, [status], [], "upload");
     const progress = (sent, total) => { status.textContent = `${t("Uploading {name} …", {name: file.name})} ${Math.floor(sent * 100 / total)} %`; };
+    const open = dialogStep();
     let r;
-    try { r = await uploadFile(file, undefined, progress); } catch (e) { form(); error.show(e.message); return; }
-    uploadConfirm(r);
+    try { r = await uploadFile(file, undefined, progress); } catch (e) { if (open()) { form(); error.show(e.message); } return; }
+    // Closed during the upload: the staged file is discarded
+    if (open()) uploadConfirm(r); else api("api/firmware/upload/cancel", {token: r.token}).catch(() => {});
   }}], "upload");
   form();
 }

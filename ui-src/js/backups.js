@@ -4,15 +4,15 @@
 // confirmation, progress, result). The server reads, stores and writes (manager_backups);
 // the page shows its lists and the state of its two jobs (run of several devices, restore).
 import {
-  $, ackGate, api, box, card, cardHead, cell, checkbox, checkLine, closeModal, collator, confirmDialog, copyText, deviceChoice, devUrl, diffTable, el,
-  empty, emptyCard,
+  $, ackGate, api, box, card, cardHead, cell, checkbox, checkLine, closeModal, collator, confirmDialog, copyText, deviceChoice, devUrl,
+  dialogStep, diffTable, el, empty, emptyCard,
   filePassword, filterControl, fmt, fmtSize, formError, gateButton, guarded, icon, iconButton, input, matches, message,
-  field, messageBody, modal, modalOpen, modelGen, passwordCopy, radio, searchText, searchTool, section, setTip, startDownload, t, tn,
+  field, messageBody, modal, modalOpen, modelGen, passwordCopy, radio, searchText, searchTool, section, setTip, stepAnswer, t, tn,
   awaitDownload,
   selectList, toast, ui, uploadFile, valueList, warnBox,
 } from "./core.js";
 import {blockerText} from "./devices.js";
-import {render} from "./main.js";
+import {load, render} from "./main.js";
 import {areaChoice} from "./overview.js";
 import {RUN_KIND, openDefaultRun, openSetDefaultConfig, runProgress, runSummary} from "./default-config.js";
 import {serverText} from "./server-texts.js";
@@ -106,7 +106,8 @@ function backupRow(d, b, back) {
   const when = fmt(b.at);
   const keep = iconButton("pin", b.kept ? t("Kept – click to let it be removed automatically again") : t("Keep – never remove this backup automatically"),
     async () => {
-      try { await api(`api/backups/${b.id}/keep`, {kept: !b.kept}); await back(); }
+      const open = dialogStep();   // a dialog opened or closed meanwhile stays as it is
+      try { await api(`api/backups/${encodeURIComponent(b.id)}/keep`, {kept: !b.kept}); if (open()) await back(); else load(true); }
       catch (e) { toast(e.message, true); }
     }, "bk-keep" + (b.kept ? " on" : ""));
   keep.setAttribute("aria-pressed", String(!!b.kept));
@@ -258,8 +259,8 @@ export function renderBackups() {
  *  same rows as in the tab, "Import backup" and "Back up now". */
 export async function openDeviceBackups(deviceId) {
   const title = t("Backups");
-  let v;
-  try { v = await api("api/backups"); } catch (e) { message(title, e.message, "error", "backup"); return; }
+  const v = await stepAnswer(title, "backup", () => api("api/backups"));
+  if (!v) return;
   ui.backups = v;
   const d = v.devices.find(x => x.id === deviceId);
   if (!d) { message(title, t("The device is no longer listed."), "error", "backup"); return; }
@@ -296,7 +297,7 @@ function hiddenKey(b, buttonText) {
   const row = box("div", "bk-pwrow", masked, show);
   show.onclick = async () => {
     show.disabled = true;
-    try { row.replaceChildren(...keyCopy((await api(`api/backups/${b.id}/key`, {})).key, t("Key of the backup"))); }
+    try { row.replaceChildren(...keyCopy((await api(`api/backups/${encodeURIComponent(b.id)}/key`, {})).key, t("Key of the backup"))); }
     catch (e) { show.disabled = false; toast(e.message, true); }
   };
   return row;
@@ -331,8 +332,8 @@ function openKey(d, b, back) {
  *  "Download" after "I understand"; with stored keys the key can be shown here too. */
 async function openDownload(d, b, back) {
   const title = t("Download backup");
-  let x;
-  try { x = await api(`api/backups/${b.id}/download`, {}); } catch (e) { message(title, e.message, "error", "download"); return; }
+  const x = await stepAnswer(title, "download", () => api(`api/backups/${encodeURIComponent(b.id)}/download`, {}));
+  if (!x) return;
   if (x.kind === "native") { nativeDownload(d, b, x, back); return; }
   const prepared = Date.now();
   const [out, copy] = passwordCopy(x.password, t("Password of the file"), "bk-pw");
@@ -345,19 +346,17 @@ async function openDownload(d, b, back) {
         t("Scripts and webhook addresses in a backup can contain secrets (tokens, keys). Keep the file and the password apart.")])),
     savedLabel],
   [{text: t("Cancel"), cancel: true, action: back},
-    {text: t("Download"), kind: "primary", action: () => fetchFile(title, x, prepared, back, true)}], "download");
+    {text: t("Download"), kind: "primary", action: () => fetchFile(title, x, prepared, back)}], "download");
   ackGate(saved);
 }
 /** The Download button of a prepared download x: the server refuses an expired download; a
- *  download through a link cannot show that answer, so the dialog checks the time itself. follow
- *  (the file of an app backup): "Preparing the download …", then the sending text until the server
- *  has sent the file, a refusal or a broken transfer from its status route as an error (awaitDownload);
- *  a device backup starts it only. */
-async function fetchFile(title, x, prepared, back, follow = false) {
+ *  download through a link cannot show that answer, so the dialog checks the time itself. Then
+ *  "Preparing the download …" and the sending text until the server has sent the file, or a refusal
+ *  or a broken transfer from its status route as an error (awaitDownload; app and device backups). */
+async function fetchFile(title, x, prepared, back) {
   if (Date.now() - prepared > x.expires_in * 1000) { message(title, t("Download expired – please start it again."), "error", "download"); return; }
   const href = `api/backups/download/${encodeURIComponent(x.token)}`, buttons = [{text: t("Close"), cancel: true, action: back}];
-  if (!follow) startDownload(href, x.filename);
-  else if (!await awaitDownload(href, x.filename, {title, titleIcon: "download", waiting: t("Preparing the download …"), buttons})) return;
+  if (!await awaitDownload(href, x.filename, {title, titleIcon: "download", waiting: t("Preparing the download …"), buttons})) return;
   modal(title, [messageBody(t("Your browser downloads {file} in a moment.", {file: x.filename}), "success")], buttons, "download");
 }
 /** Download of a device backup (see openDownload). */
@@ -397,15 +396,19 @@ function openImport(d, back) {
     modal(title, content, [{text: t("Cancel"), cancel: true, action: back}, {text: t("Check file"), kind: "primary", action: async () => {
       const f = file.files[0];
       modal(title, [el("p", t("Checking {name} …", {name: f.name}), "hint")], [], "upload");
+      const open = dialogStep();
       let token = null;
+      // The staged file is dropped after an error and when the dialog was closed meanwhile (nothing opens then)
+      const drop = () => { if (token) api("api/backups/import/cancel", {token}).catch(() => {}); };
       try {
         const staged = await uploadFile(f, `${devUrl(d)}/backups/import`);
         token = staged.token; sealed = !staged.native; sync();
-        importSummary(d, f.name, token, await api("api/backups/import/check", {token, password: staged.native ? "" : pw.value}), back);
+        const checked = open() ? await api("api/backups/import/check", {token, password: staged.native ? "" : pw.value}) : null;
+        if (open()) importSummary(d, f.name, token, checked, back); else drop();
       } catch (e) {
         // Refused (wrong password, no backup file): back to this step with file, password and the error
-        if (token) api("api/backups/import/cancel", {token}).catch(() => {});
-        form(); error.show(e.message);
+        drop();
+        if (open()) { form(); error.show(e.message); }
       }
     }}], "upload");
     // "Check file" needs a file and, unless it is a device backup (.zip), its password
@@ -483,7 +486,7 @@ function deleteBackup(d, b, back) {
   confirmDialog({title: t("Delete backup?"), icon: "delete", button: t("Delete"), back,
     content: [el("p", t("The backup of {name} from {time} ({reason}, {size}) is deleted. It cannot be brought back.",
       {name: d.name, time: fmt(b.at), reason: reasonLabel(b.reason), size: fmtSize(b.size)}))],
-    action: async () => { await api(`api/backups/${b.id}/delete`, {confirm: true}); await back(); }});
+    action: async () => { await api(`api/backups/${encodeURIComponent(b.id)}/delete`, {confirm: true}); await back(); }});
 }
 
 // ---------------------------------------------------------------- "Back up now"
@@ -542,7 +545,9 @@ function backupOne(d, back) {
   modal(title, [section(t("Backup type"), type.node)], [{text: t("Cancel"), cancel: true, action: back},
     {text: t("Back up"), kind: "primary", action: async () => {
     if (!type.native()) { appBackupOne(d, back); return; }
-    await guarded(t("Back up now"), "backup", async () => { await api("api/backups/run", {devices: [d.id], type: "native"}); openRun(back); });
+    await guarded(t("Back up now"), "backup", async () => {
+      await api("api/backups/run", {devices: [d.id], type: "native", confirm: true}); openRun(back);
+    });
   }}], "backup");
 }
 /** App backup of one device: progress line, then a success message (or the error). */
@@ -580,7 +585,9 @@ function openBackupNow() {
     const ids = pick.all.checked ? "all" : (areas && areas.radio.checked ? areas.devices() : pick.ticked()).map(d => d.id);
     const native = type.native();
     if (!native && Array.isArray(ids) && ids.length === 1) { appBackupOne(devs.find(d => d.id === ids[0]), toTab); return; }
-    await guarded(title, "backup", async () => { await api("api/backups/run", {devices: ids, type: native ? "native" : "app"}); openRun(); });
+    // Device backups restart the devices: the chosen type (with its yellow note) and this button confirm it
+    const body = native ? {devices: ids, type: "native", confirm: true} : {devices: ids, type: "app"};
+    await guarded(title, "backup", async () => { await api("api/backups/run", body); openRun(); });
   }}], "backup");
   const count = () => pick.all.checked ? devs.length : areas && areas.radio.checked ? areas.devices().length : pick.ticked().length;
   const go = gateButton(() => count() > 0, type.node, modes);
@@ -668,7 +675,12 @@ async function runResult(job, results, list, back) {
   const stored = results.filter(r => r.result === "stored").length, native = results.filter(r => r.kind === "native");
   let keys = [];
   if (job.keys) {
-    try { keys = (await api("api/backups/run/keys", {})).keys; } catch (e) {
+    const open = dialogStep();
+    try {
+      keys = (await api("api/backups/run/keys", {})).keys;
+      if (!open()) return;   // closed meanwhile: the keys stay on the server, the bar of the tab leads back here
+    } catch (e) {
+      if (!open()) return;
       // No keys waiting (confirmed elsewhere, or the app restarted): nothing to try again
       if (e.status === 409) { modal(title, [messageBody(e.message, "warning")], [{text: t("Close"), cancel: true, action: back}], "backup"); return; }
       modal(title, [messageBody(t("The keys of the device backups could not be fetched: {error}", {error: e.message}), "error"),
@@ -755,10 +767,14 @@ function partBlock(p, gen, checked) {
 /** Dialog "Restore backup?" – step 1: the device is read and compared with the backup;
  *  the parts to restore are chosen. Nothing is changed. */
 /** Step 1 of a restore: the comparison or check list of the server (null after an error,
- *  which the dialog then shows). */
+ *  which the dialog then shows, or when the dialog was closed or cancelled meanwhile). */
 async function readPreview(title, b, back) {
-  try { return await api(`api/backups/${b.id}/preview`, {}); } catch (e) {
-    modal(title, [messageBody(e.message, "error")], [{text: t("Close"), cancel: true, action: back}], "backup");
+  const open = dialogStep();
+  try {
+    const r = await api(`api/backups/${encodeURIComponent(b.id)}/preview`, {});
+    return open() ? r : null;
+  } catch (e) {
+    if (open()) modal(title, [messageBody(e.message, "error")], [{text: t("Close"), cancel: true, action: back}], "backup");
     return null;
   }
 }
@@ -832,8 +848,10 @@ async function openNativeRestore(d, b, back, target = d.id && !d.removed ? d.id 
   const title = t("Restore device backup?"), closeOnly = [{text: t("Close"), cancel: true, action: back}];
   modal(title, [deviceHead(d), box("ul", "prechk", checkLine("run", t("Device reachable"), t("Checking the device …")))],
     [{text: t("Cancel"), cancel: true, action: back}], "backup");
+  const open = dialogStep();
   let r = null, failed = null;
-  try { r = await api(`api/backups/${b.id}/preview`, target ? {target} : {}); } catch (e) { failed = e.message; }
+  try { r = await api(`api/backups/${encodeURIComponent(b.id)}/preview`, target ? {target} : {}); } catch (e) { failed = e.message; }
+  if (!open()) return;   // closed or cancelled meanwhile
   // The own device refused (busy, certificate, another device at its address): the answer names why and still offers the choice
   if (r && r.refusal) failed = r.refusal;
   if (failed !== null && !r && !known) { modal(title, [messageBody(failed, "error")], closeOnly, "backup"); return; }
@@ -886,7 +904,7 @@ async function openNativeRestore(d, b, back, target = d.id && !d.removed ? d.id 
   modal(title, content, [{text: t("Cancel"), cancel: true, action: back}, {text: t("Restore"), kind: "danger", action: async () => {
     try {
       const body = {confirm: true, erase_acknowledged: true, target: r.device.id, ...(r.key_stored ? {} : {key: key.value.trim()})};
-      await api(`api/backups/${b.id}/restore`, body);
+      await api(`api/backups/${encodeURIComponent(b.id)}/restore`, body);
       key.value = "";
       openRestoreProgress(back, title);
     } catch (e) { error.show(e.message); }
@@ -916,7 +934,7 @@ function restoreConfirm(d, b, chosen, all, gen, back, previous) {
     net ? sureLabel : null].filter(Boolean),
   [{text: t("Back"), action: previous}, {text: t("Restore"), kind: "danger", action: async () => {
     try {
-      await api(`api/backups/${b.id}/restore`, {parts: [...picked], confirm: true, network_acknowledged: net && sure.checked});
+      await api(`api/backups/${encodeURIComponent(b.id)}/restore`, {parts: [...picked], confirm: true, network_acknowledged: net && sure.checked});
       openRestoreProgress(back);
     } catch (e) { modal(title, [messageBody(e.message, "error")], [{text: t("Close"), cancel: true, action: back}], "backup"); }
   }}], "backup");

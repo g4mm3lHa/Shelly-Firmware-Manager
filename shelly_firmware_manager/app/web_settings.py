@@ -10,7 +10,7 @@ import app_options
 from aiohttp import web
 from events import ENTRY_ID_RE, user_from
 from shelly import ShellyError
-from web_base import DEVICE_ID_RE, Handlers, confirmed_body, guarded, json_body
+from web_base import DEVICE_ID_RE, Handlers, confirmed_body, guarded, json_body, unconfirmed
 
 log = logging.getLogger("sfm.ui")
 
@@ -65,8 +65,14 @@ class SettingsRoutes(Handlers):
 
     async def options_save(self, request: web.Request) -> web.StreamResponse:
         """Save changed app options, then restart the app – not when only options that apply
-        without a restart changed (app_options.NO_RESTART, e.g. the base colour)."""
-        changed = await guarded(self.mgr.save_options(await json_body(request), user_from(request.headers)))
+        without a restart changed (app_options.NO_RESTART, e.g. the base colour). A save that
+        deletes stored keys or passwords (app_options.deletes_secrets) needs "confirm": true
+        next to the options, else 400 and nothing is saved."""
+        changes = await json_body(request)
+        confirmed = changes.pop("confirm", None) is True
+        if not confirmed and app_options.deletes_secrets(self.mgr.options, changes):
+            raise unconfirmed()
+        changed = await guarded(self.mgr.save_options(changes, user_from(request.headers)))
         restart = app_options.needs_restart(changed)
         if restart:
 

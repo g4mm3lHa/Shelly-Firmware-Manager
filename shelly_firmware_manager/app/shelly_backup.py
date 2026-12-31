@@ -44,7 +44,7 @@ import re
 import time
 import zipfile
 import zlib
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import AsyncIterator, Callable, Collection, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Any
@@ -175,6 +175,17 @@ RESTART_FIRST_S = 5  # wait before the first request to a device that was told t
 RESTART_POLL_S = 3  # pause between the requests while it restarts
 
 RESTART_WAIT_S = 120  # longest wait for a restarted device
+
+# Longest time a restore of an app backup may take to read the device and write the chosen
+# parts, and again for the restart and the reading afterwards: far above a slow device (each
+# request has its own time limit, but their number depends on the backup)
+RESTORE_S = 600
+
+# A restore beyond RESTORE_S: before anything was written, while it writes (the rest is not
+# written, what was written is read back) and while the result is read (nothing confirmed)
+RESTORE_SLOW_READ = "The device could not be read within 10 minutes – nothing was restored"
+RESTORE_SLOW_WRITE = "The device did not take the settings within 10 minutes – the restore was stopped"
+RESTORE_SLOW_VERIFY = "The device could not be read again within 10 minutes"
 
 Row = dict[str, Any]
 
@@ -820,7 +831,8 @@ async def _stop_script(target: Target, script_id: int) -> None:
 
 async def _write_scripts(target: Target, rows: list[Row], errors: dict[str, str]) -> bool:
     """Make the scripts equal to the backup: remove, create, write code and the start
-    at boot. Written scripts stay stopped – _start_scripts starts what ran in the backup."""
+    at boot. Written scripts stay stopped – _start_scripts starts what ran in the backup.
+    The row of a completely written script is marked "written" (see _unwritten)."""
     for row in sorted(rows, key=lambda r: r["state"] != "extra"):  # removing first frees the places
         with _noted(errors, row["key"]):
             script_id = row["id"]
@@ -840,12 +852,23 @@ async def _write_scripts(target: Target, rows: list[Row], errors: dict[str, str]
                     await target.rpc("Script.PutCode", {"id": script_id, "code": chunk, "append": number > 0})
             config = {"name": item["name"], "enable": item.get("enable") is True}
             await target.rpc("Script.SetConfig", {"id": script_id, "config": config})
+            row["written"] = True
     return False
 
 
-async def _start_scripts(target: Target, backup: dict[str, Any], errors: dict[str, str]) -> int:
+def _unwritten(rows: list[Row]) -> set[str]:
+    """Names of the scripts of the backup that _write_scripts did not write completely:
+    interrupted in the middle of the code, refused or not reached."""
+    return {str(row["key"]) for row in rows if row["state"] != "extra" and not row.get("written")}
+
+
+async def _start_scripts(
+    target: Target, backup: dict[str, Any], errors: dict[str, str], unwritten: Collection[str] = ()
+) -> int:
     """Start the scripts that ran when the backup was made (after the restart, which
-    stops every script that does not start at boot). Returns how many of them run."""
+    stops every script that does not start at boot), except those named in unwritten (a
+    stopped restore: their code is incomplete or not the one of the backup). Returns how
+    many scripts that ran in the backup run now."""
     listed = {row.get("name"): row for row in await _listed(target, "Script.List", "scripts", MAX_SCRIPTS)}
     running = 0
     for script in backup.get("scripts") or []:
@@ -853,6 +876,8 @@ async def _start_scripts(target: Target, backup: dict[str, Any], errors: dict[st
         if not script.get("running") or current is None:
             continue
         if current.get("running") is not True:
+            if script.get("name") in unwritten:
+                continue
             try:
                 await target.rpc("Script.Start", {"id": current.get("id")})
             except STOP_ERRORS:
@@ -978,6 +1003,20 @@ async def _restart(target: Target) -> bool:
     return False
 
 
+@contextlib.asynccontextmanager
+async def _until(deadline: float, message: str) -> AsyncIterator[None]:
+    """Stop the block at deadline (time of the event loop) with ShellyError(message); the
+    TimeoutError of a single request inside it is raised unchanged."""
+    limit = asyncio.timeout_at(deadline)
+    try:
+        async with limit:
+            yield
+    except TimeoutError:
+        if not limit.expired():
+            raise
+        raise ShellyError(message) from None
+
+
 async def restore(
     target: Target, backup: dict[str, Any], parts: Sequence[str], step: Callable[[str], None]
 ) -> dict[str, Any]:
@@ -985,7 +1024,9 @@ async def restore(
 
     Order: the parts as listed in GEN2_PARTS / GEN1_PARTS, a restart if the device
     asks for one, the scripts that ran in the backup are started, then everything is
-    read again and compared. step is called with the part or step that begins.
+    read again and compared. step is called with the part or step that begins. If the
+    writing was stopped (lost), only scripts that were completely written or already equal
+    are started; an interrupted one stays stopped and counts as open.
 
     Returns {"parts": [{"part", "total", "open", "skipped"}], "restart", "running",
     "confirmed", "lost"}: total = differences found before writing; open = what is
@@ -994,31 +1035,43 @@ async def restore(
     False; running = scripts running (None if the scripts were not restored);
     confirmed False if the device could not be read again – then nothing counts as
     applied; lost = the error after which the device stopped answering while it was
-    written. Raises if the device cannot be read at the start or rejects the password."""
+    written, or RESTORE_SLOW_WRITE / RESTORE_SLOW_VERIFY. Reading and writing share one
+    limit (RESTORE_S), the restart and the reading afterwards have the same again. Raises if
+    the device cannot be read at the start (also not in time) or rejects the password."""
     order = GEN2_PARTS if target.gen >= 2 else GEN1_PARTS
     chosen = [part for part in order if part in parts]
-    before = compare(target.gen, backup, await read(target))
+    clock = asyncio.get_running_loop().time
+    deadline = clock() + RESTORE_S
+    async with _until(deadline, RESTORE_SLOW_READ):
+        current = await read(target)
+    before = compare(target.gen, backup, current)
     errors: dict[str, dict[str, str]] = {part: {} for part in chosen}
     restart = False
     lost: str | None = None
     for part in chosen:
         step(part)
         try:
-            restart |= await _write(target, part, before[part]["rows"], errors[part])
-        except (TimeoutError, aiohttp.ClientError, OSError) as err:
+            async with _until(deadline, RESTORE_SLOW_WRITE):
+                restart |= await _write(target, part, before[part]["rows"], errors[part])
+        except STOP_ERRORS:
+            raise
+        except (TimeoutError, ShellyError, aiohttp.ClientError, OSError) as err:
             lost = error_text(err) or type(err).__name__
             break
     restarted: bool | None = None
     running: int | None = None
     after: dict[str, dict[str, list[Row]]] | None = None
     try:
-        if restart and lost is None:
-            step(STEP_RESTART)
-            restarted = await _restart(target)
-        step(STEP_VERIFY)
-        if PART_SCRIPTS in chosen:
-            running = await _start_scripts(target, backup, errors[PART_SCRIPTS])
-        after = compare(target.gen, backup, await read(target))
+        async with _until(clock() + RESTORE_S, RESTORE_SLOW_VERIFY):
+            if restart and lost is None:
+                step(STEP_RESTART)
+                restarted = await _restart(target)
+            step(STEP_VERIFY)
+            if PART_SCRIPTS in chosen:
+                unwritten = _unwritten(before[PART_SCRIPTS]["rows"]) if lost is not None else set()
+                running = await _start_scripts(target, backup, errors[PART_SCRIPTS], unwritten)
+            current = await read(target)
+        after = compare(target.gen, backup, current)
     except STOP_ERRORS:
         raise
     except (TimeoutError, ShellyError, aiohttp.ClientError, OSError) as err:
@@ -1032,6 +1085,9 @@ async def restore(
         else:
             still = [{"key": row["key"], "error": refused.pop(row["key"], None)} for row in after[part]["rows"]]
             still += [{"key": key, "error": error} for key, error in refused.items()]  # e.g. a script not started
+            if part == PART_SCRIPTS and lost is not None:  # also one that reads as equal, but was left stopped
+                named = {entry["key"] for entry in still}
+                still += [{"key": key, "error": None} for key in sorted(_unwritten(rows) - named)]
         results.append({"part": part, "total": len(rows), "open": still, "skipped": before[part]["skipped"]})
     return {"parts": results, "restart": restarted, "running": running, "confirmed": after is not None, "lost": lost}
 
@@ -1098,6 +1154,9 @@ NATIVE_NOT_SENT = "not_sent"  # the command did not reach the device: nothing wa
 # Texts of the two outcomes that are not confirmed (log entry; the dialog has its own)
 NATIVE_NO_RESTART = "No restart of the device was detected after the restore command"
 NATIVE_UNSENT = "The restore command did not reach the device – nothing was restored"
+
+# A device backup larger than NATIVE_MAX: read from the device, or in an imported file
+NATIVE_TOO_LARGE = "The device backup is too large for this app"
 
 # A device backup that is not encrypted holds the Wi-Fi password and other secrets in
 # clear: it is never stored, offered or uploaded (dialog, log)
@@ -1260,7 +1319,8 @@ def _starting(err: AuthError, restarted: bool, refused: bool) -> bool:
     challenge came from the process before the restart, or the clock of the starting device
     jumped. True – ask again in the next round – unless the sign-in block of the device
     (AuthBlockedError, HTTP 429) answered, the restart was already seen (its uptime was read
-    with these credentials) or the round before was refused as well (refused): then it is a
+    with these credentials) or an earlier round since the last accepted sign-in was refused as
+    well (refused; rounds without an answer in between do not count): then it is a
     refused password, and the wait ends with it. So at most two more refused attempts reach
     the device; certificate errors never come here (they end the wait at once)."""
     return not isinstance(err, AuthBlockedError) and not restarted and not refused
@@ -1308,7 +1368,7 @@ async def native_create(target: Target, step: Callable[[str], None]) -> tuple[by
     started = time.monotonic()
     step(NATIVE_WAIT)
     await asyncio.sleep(RESTART_FIRST_S)
-    answered = refused = False  # refused: the round before was a refused sign-in
+    answered = refused = False  # refused: an earlier round was a refused sign-in (see _starting)
     while time.monotonic() - started < NATIVE_WAIT_S:
         try:
             created, error, uptime = await _backup_status(target)
@@ -1359,7 +1419,7 @@ async def native_download(target: Target) -> bytes:
             raise ShellyError("Invalid backup data from the device")
         blob += part
         if len(blob) + left > NATIVE_MAX:
-            raise ShellyError("The device backup is too large for this app")
+            raise ShellyError(NATIVE_TOO_LARGE)
         if not left:
             break
     else:
@@ -1588,7 +1648,7 @@ async def default_config_create(
         pass  # the device may restart before its answer arrives
     started = time.monotonic()
     await asyncio.sleep(RESTART_FIRST_S)
-    answered = refused = False  # refused: the round before was a refused sign-in
+    answered = refused = False  # refused: an earlier round was a refused sign-in (see _starting)
     while time.monotonic() - started < NATIVE_WAIT_S:
         try:
             view, uptime = await _default_status(target)

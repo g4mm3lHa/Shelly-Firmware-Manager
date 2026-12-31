@@ -145,6 +145,8 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
 - Phone tiles: "Ignored" label wrap and truncated names accepted.
 
 ## Action icons
+
+- A disabled icon of a device menu entry shows its reason on a tap on phones (approved 2026-12-31).
 - Power-on action = lightning, green if every output is "Restore last state" or "Match
   input" (Gen1 "Restore last mode" or "Switch"; mixed green values stay green), yellow if
   any output has another value (never red; 3.13.1, mockups `3.13.1`, approved
@@ -692,9 +694,10 @@ as the UI change). Read when you change the Devices tab, its action icons, devic
   configuration", "Repeat the password"), its password ("Password of the default
   configuration") or, while stored, the row "Password: Stored in this app · used
   automatically" with the small button "Enter the password instead" (shows the field; a typed
-  password wins and is stored after success); hint whether this app stores it and "Password lost: only holding the button
-  on the device itself for 30 seconds removes the default configuration – it returns the device
-  to its true factory settings." (13a); yellow box (restart now, outputs follow the power-on
+  password wins and is stored after success); hint whether this app stores it and "Password lost: only a reset to the true
+  factory settings on the device itself removes the default configuration. How this reset works
+  depends on the model – see its manual, for example holding the button for 30 seconds."
+  (13a, approved 2026-12-31); yellow box (restart now, outputs follow the power-on
   action; factory reset keeps the setup incl. Wi-Fi access data, remove it before passing the
   device on); required tick; buttons "Remove …" (left, only while set), Cancel, blue "Set as
   default" / "Replace" (enabled with the tick and the password; different passwords: error line

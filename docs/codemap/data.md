@@ -40,6 +40,10 @@ device) discards the offer and its file, the device shows the error; also discar
 from the app: device ID -> event, set when it ended), `progress`,
 `installing`, `install_steps` (running step of an installation; `second_pass`: second pass of a two-step update; `signin_refused`: a sign-in refused after the update command, no further signed request), `reloading`, `device_checks`, `downloads`, `_provisions` / `_provision_waiters` / `_fetching`, `_upload` / `_import` / `_export` / `_backup_store_export` / `_backup_store_import` / `_backup_download` / `_backup_import` (`Pending`), `_scan_user` / `_check_users` / `_verifying` /
 `_fresh` (running checks only), `_run_keys` (keys of the device backups of the last run, kept in memory until the result dialog confirms them as saved: `run/clear` with `keys_saved`; fetched again until then, gone after an app restart), `_restore_key` (key of a running restore of a device backup), `_ha_cache` / `_ha_drop` / `_ha_reading` (answers of Home Assistant reused by single checks for `HA_CACHE_S`, see `ManagerCore._ha_cached`).
+`installed_at` (epoch seconds: the last confirmed installation, update or downgrade; type checked at load, not
+in the API state; read by schedules of device backups). Option `ha_install_event` (default off, saved without a
+restart). Activity log: kind `install` event `ignored` (`trigger` `ha_event`, `skipped`, `result`, `user`; a
+warning, no device); kind `device` action `forgotten` has `reason` when a check dropped the device.
 
 Firmware entry (`state.firmware[<file name>]`): `type`, `gen`, `version`, `sha256`,
 `size`, `downloaded`, `https` (downloads), `source` (`download|upload|import`; `import`: every

@@ -801,12 +801,18 @@ async def test_get_errors(session, answer, error, text):
      r"^Device reports: badforged line\[31m \(code -103\)$"),
     (200, {"id": 1, "error": {"code": -104, "message": "-104: Timed out"}}, shelly.ShellyError,
      r"^Device reports: Timed out \(code -104\)$"),
+    (404, None, shelly.UnsupportedError, r"Not supported by this device \(Foo.Bar\)"),
+    (404, {"code": 404, "message": "No handler for Foo.Bar"}, shelly.UnsupportedError,
+     r"Not supported by this device \(Foo.Bar\)"),
+    (404, {"id": 1, "error": {"code": -105, "message": "No such script"}}, shelly.DeviceError,
+     r"^Device reports: No such script \(code -105\)$"),
     (500, None, shelly.ShellyError, r"rejected the request \(HTTP 500\)"),
     (200, None, shelly.ShellyError, "Invalid response"),
 ])
 async def test_rpc_errors(session, status, answer, error, text):
     """RPC errors carry the device's message with its code, not the raw error object (also
-    with an HTTP error status); a missing handler means the device lacks the feature."""
+    with an HTTP error status); a missing handler – also an HTTP 404 without an RPC error
+    object – means the device lacks the feature."""
     response = web.json_response(answer, status=status) if answer else web.Response(status=status, text="oops")
     async with FakeDevice(routes={"/rpc": response}) as dev:
         with pytest.raises(error, match=text):

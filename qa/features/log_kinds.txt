@@ -593,6 +593,28 @@ div.log key=000000000018
 | Attic: installation mystery · – → –
 | demo
 ## entry
+div.log key=0000000000b0
+  span.num.sub
+    "09:16"
+  span.tag
+    "Installation"
+  div.log-body
+    span.tag.sev-warning
+      "Warning"
+    div
+      div
+        "Home Assistant install event ignored · No device has an update that can be installed now"
+  span.user
+    "Home Assistant"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 09:16
+| Installation
+| Warning
+| Home Assistant install event ignored · No device has an update that can be installed now
+| Home Assistant
+## entry
 div.log key=000000000019
   span.num.sub
     "09:12"
@@ -1581,6 +1603,28 @@ div.log key=00000000003d
 | Success
 | Old plug: removed from the list
 | demo
+## entry
+div.log key=0000000000b1
+  span.num.sub
+    "04:58"
+  span.tag
+    "Device"
+  div.log-body
+    span.tag.sev-success
+      "Success"
+    div
+      div
+        "New plug: removed from the list – never reached, no longer in Home Assistant"
+  span.user
+    "Schedule"
+  button.icon.red.log-del aria=Delete entry
+    svg.svg
+-- text
+| 04:58
+| Device
+| Success
+| New plug: removed from the list – never reached, no longer in Home Assistant
+| Schedule
 ## entry
 div.log key=00000000003e
   span.num.sub
@@ -3425,6 +3469,33 @@ div.log-m key=000000000018
 | demo
 | Attic: installation mystery · – → –
 ## entry
+div.log-m key=0000000000b0
+  div.log-head
+    span.num.sub
+      "09:16"
+    span.tag
+      "Installation"
+    span.tag.sev-warning
+      "Warning"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  div.log-sum
+    div.first
+      span
+        "Home Assistant install event ignored"
+      span.user
+        "Home Assistant"
+    div
+      "No device has an update that can be installed now"
+-- text
+| 09:16
+| Installation
+| Warning
+| Home Assistant install event ignored
+| Home Assistant
+| No device has an update that can be installed now
+## entry
 div.log-m key=000000000019
   div.log-head
     span.num.sub
@@ -4663,6 +4734,30 @@ div.log-m key=00000000003d
 | Success
 | Old plug: removed from the list
 | demo
+## entry
+div.log-m key=0000000000b1
+  div.log-head
+    span.num.sub
+      "04:58"
+    span.tag
+      "Device"
+    span.tag.sev-success
+      "Success"
+    span.spacer
+    button.icon.red.log-del aria=Delete entry
+      svg.svg
+  div.log-sum
+    div.first
+      span
+        "New plug: removed from the list – never reached, no longer in Home Assistant"
+      span.user
+        "Schedule"
+-- text
+| 04:58
+| Device
+| Success
+| New plug: removed from the list – never reached, no longer in Home Assistant
+| Schedule
 ## entry
 div.log-m key=00000000003e
   div.log-head

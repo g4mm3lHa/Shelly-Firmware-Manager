@@ -28,8 +28,9 @@ as the UI change). Read when you change the Settings tab, the firmware store or 
 - **Default configurations (3.15.0, PLAN.md points 12, 13a, 15, mockups `3.15.0-native-backup/7`, `11`):**
   ticking "Manage default configurations" opens "Manage default configurations?" (what the
   Devices tab offers, yellow box: the setup incl. Wi-Fi access data stays on the Shelly after a
-  factory reset, own password, without it only holding the device button for 30 seconds
-  removes it; tick "Also store these passwords in this app (encrypted, like the device
+  factory reset, own password, without it only a reset to the true factory settings on the
+  device itself removes it; how this works depends on the model – see its manual, for example
+  holding the button for 30 seconds (approved 2026-12-31); tick "Also store these passwords in this app (encrypted, like the device
   passwords)" – sets "Store passwords of default configurations"; hint that this setting can be
   changed any time; Cancel / blue "Turn on"). Unticking it unticks and greys out "Store
   passwords …"; while passwords are stored (saved value) it opens "Stop managing default
@@ -291,10 +292,17 @@ as the UI change). Read when you change the Settings tab, the firmware store or 
   (X and Escape do nothing, "Close" is greyed out) until its result or an error is shown.
 - **Start from the Settings card (approved 2026-12-19):** the select starts with "Choose action" (it leaves the list
   after the first choice); nothing is preset. New value, Devices and the hints show once a setting is chosen; the
-  switch radios start unticked and the devices show once a value is chosen; NTP needs a server in the field. "Continue"
+  switch radios start unticked and the devices show once a value is chosen; NTP needs a server in the field: the devices show once a server is
+  typed (approved 2026-12-31). Devices removed from Home Assistant are not listed; ticks the user changed are
+  kept while typing and after "Back". "Continue"
   is enabled once a setting, a value and at least one device are chosen. From a popup setting and value stay preset.
 - **Card "Home Assistant"** between "Backups" and "Logs": ticks "Sensors in Home Assistant" and "Device list in the
-  update sensor" (greyed out while the first is unticked; no popup; both apply without a restart). Under the first the
+  update sensor" (greyed out while the first is unticked; no popup; both apply without a restart).
+  Third tick "Start installations with an event" (approved 2026-12-31): greyed out like the second (its
+  tick is kept); ticking it opens "Start installations with an event?" (icon chip, one sentence, the
+  risk tick, "Applies only after saving.", Cancel / red "Enable", enabled with the tick). Cancel, X and
+  Escape untick it; no popup when it only returns to the saved value. Its help names what is left
+  out: beta versions, downgrades, battery devices, devices whose last installation failed. Under the first the
   three entities (`sensor.shelly_firmware_manager_updates`, `sensor.shelly_firmware_manager_last_check`,
   `binary_sensor.shelly_firmware_manager_busy`) and "Every Home Assistant user sees them, and Home Assistant records
   their history. Applies without a restart; turning it off removes them."; under the second "The device names then also

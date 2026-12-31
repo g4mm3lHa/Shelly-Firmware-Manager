@@ -511,20 +511,42 @@ const dlg = $("dlg");
 let opener = null;   // where the focus was when the dialog opened: {root, mark} (see keepFocus)
 let dismiss = null;  // action of the cancel button of the shown step (X and Escape), null: close
 let held = false;    // the shown step closes only through closeModal (hold of its cancel button)
+let steps = 0;       // counts the steps: every modal(), every cancel and every request started for a step (stepAnswer)
+/** Test for a request whose answer changes the dialog: true while the dialog is still at the step it shows now (no
+ *  other step, not cancelled, not closed; without a dialog: none was opened meanwhile). */
+export function dialogStep() {
+  const at = steps, open = dlg.open;
+  return () => at === steps && dlg.open === open;
+}
+/** Answer of request() for the next step of the dialog; of several started ones only the last counts. Resolves to
+ *  undefined when it failed (the error is shown) or when the dialog was closed, cancelled or replaced meanwhile. */
+export async function stepAnswer(title, titleIcon, request) {
+  steps++;
+  const open = dialogStep();
+  try {
+    const answer = await request();
+    return open() ? answer : undefined;
+  } catch (e) {
+    if (open()) message(title, e.message, "error", titleIcon);
+    return undefined;
+  }
+}
 /** Open (or replace the content of) the dialog. titleIcon: optional icon name before
  *  the title; its colour comes from the class ti-<name> (style.css). */
 export function modal(title, content, buttons = [{text: t("Close")}], titleIcon) {
+  steps++;
   const head = $("dlg-title");
   head.replaceChildren(el("span", title));
   if (titleIcon) { const i = icon(titleIcon); i.classList.add("ti", "ti-" + titleIcon); head.prepend(i); }
   $("dlg-body").replaceChildren(...content);
   const cancel = buttons.find(b => b.cancel) || {};
   dismiss = cancel.action || null; held = !!cancel.hold;
-  $("dlg-btns").replaceChildren(...buttons.map(({text, kind, action}) => {
+  $("dlg-btns").replaceChildren(...buttons.map(({text, kind, action, cancel: leaves}) => {
     const b = el("button", text, kind || "");
     b.onclick = async () => {
       if (!action) { closeModal(); return; }
       for (const x of $("dlg-btns").children) x.disabled = true;
+      if (leaves) steps++;   // cancelled: an answer still on its way no longer counts
       await action();
     };
     return b;
@@ -570,6 +592,7 @@ async function dismissDialog() {
   const run = dismiss;
   if (!run) { closeModal(); return; }
   for (const x of $("dlg-btns").children) x.disabled = true;
+  steps++;
   await run();
 }
 $("dlg-x").onclick = dismissDialog;
@@ -655,21 +678,14 @@ export const reloadAfter = (request, title) => request.then(() => load(true)).ca
 /** Show the reading dialog (text: what is read from the Shelly); returns a test whether it is still open (a dialog
  *  closed or replaced meanwhile must not reopen when the answer arrives). */
 export function reading(title, text, titleIcon) {
-  const wait = el("p", text, "hint");
-  modal(title, [wait], [{text: t("Cancel")}], titleIcon);
-  return () => wait.isConnected && modalOpen();
+  modal(title, [el("p", text, "hint")], [{text: t("Cancel")}], titleIcon);
+  return dialogStep();
 }
 /** The reading dialog while request() runs. Resolves to the answer, or to undefined when the request failed (the
  *  error replaces the dialog) or the dialog was closed or replaced meanwhile. */
 export async function readFirst(title, text, request, titleIcon) {
-  const open = reading(title, text, titleIcon);
-  try {
-    const answer = await request();
-    return open() ? answer : undefined;
-  } catch (e) {
-    if (open()) message(title, e.message, "error", titleIcon);
-    return undefined;
-  }
+  reading(title, text, titleIcon);
+  return stepAnswer(title, titleIcon, request);
 }
 // Result per device of a step over several devices: icon and tone
 const RESULT_ICONS = {ok: ["check", "msg-success"], error: ["close", "msg-error"], skipped: ["alert", "msg-warning"]};
@@ -713,7 +729,7 @@ export function filePassword(placeholder) {
   return input("text", {className: "mono", placeholder, autocomplete: "off", spellcheck: false, maxLength: 64});
 }
 /** Download through a link: the browser streams the file to disk, it is never held in memory. */
-export function startDownload(href, filename) {
+function startDownload(href, filename) {
   const a = el("a"); a.href = href; a.download = filename;
   document.body.append(a); a.click(); a.remove();
 }
@@ -740,14 +756,14 @@ export async function awaitDownload(href, filename, {title, titleIcon, waiting, 
   const text = el("span", waiting), note = box("div", "progress", el("span", null, "spinner"), text);
   note.setAttribute("role", "status");
   modal(title, [note], buttons, titleIcon);
-  const started = Date.now(), sending = t("Your browser downloads the file …");
+  const open = dialogStep(), started = Date.now(), sending = t("Your browser downloads the file …");
   let answered = started, interrupted = 0;  // interrupted: since when the state "interrupted" is answered
   for (;;) {
     await new Promise(resolve => setTimeout(resolve, DOWNLOAD_POLL_MS));
-    if (!note.isConnected) return false;
+    if (!open()) return false;
     let x = null;  // a failed request or an answer without a state is asked again (see DOWNLOAD_LOST_MS)
     try { const a = await api(`${href}/status`); if (a?.state) { x = a; answered = Date.now(); } } catch { /* asked again */ }
-    if (!note.isConnected) return false;
+    if (!open()) return false;
     if (x?.state === "done") return true;
     if (x?.state === "sending" && text.textContent !== sending) text.textContent = sending;
     if (x?.state === "interrupted") interrupted ||= Date.now(); else if (x) interrupted = 0;

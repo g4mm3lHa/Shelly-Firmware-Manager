@@ -114,6 +114,11 @@ PASSWORD_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # noqa: S105 – characte
 
 TYPE_RE = re.compile(r"[A-Za-z0-9._-]{1,64}")  # firmware ID of an entry
 
+# Firmware version of an entry: only the characters of Shelly's version names ("1.4.4",
+# "1.5.0-beta2", Gen1 "20230913-112003/v1.14.0-gcb84623", older ones with "@"); it must also
+# hold a version number (shelly.parse_version)
+VERSION_TEXT_RE = re.compile(r"[A-Za-z0-9._/@+-]{1,64}")
+
 SHA_RE = re.compile(r"[0-9a-f]{64}")
 
 PATH_PART_RE = re.compile(r"[^A-Za-z0-9._+-]")  # characters replaced in archive names
@@ -352,6 +357,17 @@ def _clean_changelog(value: object) -> dict[str, Any] | None:
     return {"date": clip(date, 32) if isinstance(date, str) else None, "entries": entries}
 
 
+def _is_version(value: object) -> bool:
+    """True for a text that has the form of a Shelly firmware version (VERSION_TEXT_RE)."""
+    if not isinstance(value, str) or not VERSION_TEXT_RE.fullmatch(value):
+        return False
+    try:
+        shelly.parse_version(value)
+    except shelly.ShellyError:
+        return False
+    return True
+
+
 def _clean_entry(raw: object) -> dict[str, Any]:
     """Validate one manifest entry; returns the cleaned entry or raises TransferError."""
     if not isinstance(raw, dict):
@@ -381,7 +397,7 @@ def _clean_entry(raw: object) -> dict[str, Any]:
         raise TransferError("Damaged manifest: invalid firmware ID")
     if not isinstance(gen, int) or isinstance(gen, bool) or not 1 <= gen <= 9:
         raise TransferError("Damaged manifest: invalid generation")
-    if not isinstance(version, str) or not version.strip() or len(version) > 64:
+    if not _is_version(version):
         raise TransferError("Damaged manifest: invalid version")
     downloaded = raw.get("downloaded")
     source = raw.get("source")

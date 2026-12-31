@@ -47,6 +47,7 @@ async def test_checked_devices_name_their_status_section_and_blockers(mgr):
         ("reloading", "reloading", "reloading", "reloading"),
         ("restoring", "restoring", "restoring", "restoring"),
         ("restarting", "restarting", "restarting", "restarting"),
+        ("setting", "setting", "setting", "setting"),
         ("ignored", "ignored", None, None),
         ("download_base", "download_base", None, None),
         ("planned", "planned", None, None),
@@ -67,6 +68,8 @@ async def test_work_on_the_device_or_the_app_blocks_with_its_code(mgr, work, ins
         mgr.activity[A] = work
     elif work == "restarting":
         mgr.restarting[A] = asyncio.Event()
+    elif work == "setting":
+        mgr.setting_actions[A] = 1
     elif work == "reloading":
         mgr.reloading.add(A)
     elif work == "restoring":
@@ -320,3 +323,19 @@ async def test_setting_blocker_per_setting(mgr):
     mgr.restarting[A] = asyncio.Event()
     assert set(view(mgr, A)["setting_blocker"].values()) == {"restarting"}
     assert view(mgr, B)["setting_blocker"]["ntp"] is None
+
+
+async def test_removed_device_is_left_out_of_a_setting_for_multiple_devices(mgr, monkeypatch):
+    """A device removed from Home Assistant is not possible for any setting and skipped with
+    that reason, although it still answers; its own settings dialog stays possible."""
+    await mgr.scan()
+    mgr.devices[A].update(removed=5, eco=False)
+    assert set(view(mgr, A)["setting_blocker"].values()) == {"removed"} and view(mgr, A)["edit_blocker"] is None
+    written = []
+
+    async def write(*args):
+        written.append(args)
+
+    monkeypatch.setattr(shelly, "write_settings", write)
+    [result] = await mgr.set_settings("eco", True, [A], confirm=True, user="u")
+    assert (result["result"], result["message"]) == ("skipped", "removed from Home Assistant") and written == []

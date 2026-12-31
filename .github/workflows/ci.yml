@@ -18,7 +18,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       # Actions are pinned to a commit (the comment names its release); the check tools
-      # to the versions the checks were last run with. Update both on purpose only.
+      # and their dependencies by version and hash. Update both on purpose only.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -26,7 +26,7 @@ jobs:
       # pytest-asyncio runs the async tests here; tools/dev/asyncio_shim.py stands in for
       # it only where it cannot be installed (offline workspace)
       - name: Install the check tools
-        run: pip install ruff==0.16.9 mypy==2.3.1 pytest==9.1.1 pytest-asyncio==1.5.0
+        run: pip install --require-hashes --only-binary=:all: -r tools/dev/requirements-ci.txt
       - name: Run tools/dev/check.sh
         run: tools/dev/check.sh
 

@@ -5,14 +5,17 @@
 # Check for a newer image on every revision of the app.
 FROM python:3.12.16-alpine3.24@sha256:c5ba3deef00c7758561a0f03c26f44f10589263d40e732b8748e0d1f38f6dd89 AS deps
 ENV PYTHONDONTWRITEBYTECODE=1 PIP_DISABLE_PIP_VERSION_CHECK=1
-# Dependencies are installed offline from the bundled wheels, verified by hash. No bytecode
-# here (it is compiled in the final image) and one fixed time for every file and folder:
-# the same packages then give the same image layer in every build, and an update of the
-# app does not download them again.
+# Dependencies are installed offline from the bundled wheels, verified by hash, and compiled
+# here, so their bytecode is part of the same layer. Every file and folder gets one fixed
+# time: the same packages then give the same image layer in every build, and an update of
+# the app does not download them again. The time is set twice: before the compilation
+# (the bytecode records the time of its source) and after it (the new files and folders).
 COPY requirements.txt /tmp/requirements.txt
 COPY wheels /tmp/wheels
 RUN pip install --no-cache-dir --no-compile --no-index --find-links /tmp/wheels --require-hashes \
         --target /deps -r /tmp/requirements.txt \
+    && find /deps -exec touch -h -d "2026-01-01 00:00:00" {} + \
+    && python3 -m compileall -q /deps \
     && find /deps -exec touch -h -d "2026-01-01 00:00:00" {} +
 
 # Same pinned base image for the runtime
@@ -31,12 +34,13 @@ RUN rm -rf /usr/local/bin/pip /usr/local/bin/pip3 /usr/local/bin/pip3.12 \
         /usr/local/lib/python3.12/site-packages/distutils-precedence.pth \
         /usr/local/lib/python3.12/site-packages/wheel /usr/local/lib/python3.12/site-packages/wheel-*.dist-info
 COPY app /app
-# Bytecode of the packages and the app is compiled once here, so a start does not compile
-# them again (nothing is written at runtime: PYTHONDONTWRITEBYTECODE). A file that fails
-# to compile fails the build. The base image ships the standard library without bytecode:
-# importing the entry point once (bytecode writing switched on for this command only)
-# writes it for exactly the modules a start loads, which saves most of the start time.
-RUN python3 -m compileall -q /deps /app \
+# Bytecode of the app is compiled once here (the one of the packages comes with their
+# layer), so a start does not compile anything again (nothing is written at runtime:
+# PYTHONDONTWRITEBYTECODE). A file that fails to compile fails the build. The base image
+# ships the standard library without bytecode: importing the entry point once (bytecode
+# writing switched on for this command only) writes it for exactly the modules a start
+# loads, which saves most of the start time.
+RUN python3 -m compileall -q /app \
     && cd /app && PYTHONDONTWRITEBYTECODE= python3 -c "import main"
 WORKDIR /app
 # Container health: with the Watchdog switch of the app page on, the Supervisor

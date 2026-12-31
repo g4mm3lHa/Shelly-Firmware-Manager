@@ -1,6 +1,6 @@
 """Sensors of the app in Home Assistant: the states built by ha_sensors (pure functions),
-the rows main.sensor_states prepares from the manager, the check started by the event of
-Home Assistant (Checks.check_from_ha) and the wake-ups of the sensor loop (sensors_changed).
+the rows main.sensor_states prepares from the manager, the check and the installations
+started by the events of Home Assistant (Checks.check_from_ha, Installs.install_from_ha) and the wake-ups of the sensor loop (sensors_changed).
 
 The requests to Home Assistant themselves are tested in test_ha_api.py."""
 
@@ -14,6 +14,7 @@ import main
 import manager
 import manager_checks
 import manager_core
+import manager_installs
 import pytest
 import shelly_net
 from conftest import OPTIONS, A, B, C
@@ -224,3 +225,134 @@ def test_details_are_stored_as_given(details):
         manager_core.app_options.with_defaults(dict(OPTIONS)), {"ha_sensors": False, "ha_sensor_details": details}
     )
     assert new["ha_sensor_details"] is details and changed == (["ha_sensor_details"] if details else [])
+
+
+# ---------------------------------------------------------------- Install event
+
+
+def install_events(m):
+    """Activity log entries of ignored install events of Home Assistant."""
+    return [e for e in m.events.entries if e["kind"] == "install" and e.get("trigger") == "ha_event"]
+
+
+@pytest.fixture
+async def ready(mgr, net):
+    """A checked manager with both options on (A and C have an update that is ready), the
+    installations replaced: calls = (device ID, SHA-256, user), results per device ID
+    (default: installed) and the notifications sent."""
+    await mgr.scan()
+    mgr.options = {**mgr.options, "ha_sensors": True, "ha_install_event": True}
+    mgr.calls, mgr.results, mgr.notes = [], {}, []
+
+    async def install(device_id, sha, approved_by, **_kwargs):
+        assert device_id in mgr.notify_muted  # one notification for all of them
+        mgr.calls.append((device_id, sha, approved_by))
+        result = mgr.results.get(device_id, True)
+        if isinstance(result, Exception):
+            raise result
+        return result
+
+    async def notify(*args):
+        mgr.notes.append(args)
+        return True
+
+    mgr.install, mgr.notify = install, notify
+    return mgr
+
+
+async def test_install_event_installs_the_counted_updates(ready):
+    """The event installs exactly the devices the update sensor counts whose file is ready,
+    each with the SHA-256 of its file, as "Home Assistant"; one notification with the sum."""
+    m = ready
+    counted = main.sensor_states(m)[ha_sensors.SENSOR_UPDATES]["state"]
+    assert m.install_from_ha() is True
+    await m.ha_install
+    assert sorted(m.calls) == [(i, m.devices[i]["sha256"], ha_sensors.HA_USER) for i in (A, C)]
+    assert counted == str(len(m.calls)) and not m.notify_muted and not install_events(m)
+    assert m.notes == [(manager_installs.NOTIFY_TITLE_HA, "2 of 2 installed.", "sfm_ha_install")]
+
+
+async def test_install_event_notification_names_the_failures(ready, caplog):
+    """A failed, an unexpectedly ended and a not started installation do not stop the others."""
+    m = ready
+    m.results = {A: False, C: RuntimeError("bug")}
+    m.devices[A].update(status=manager_core.STATUS_ERROR, message="No answer")
+    m.ha_install_at = None
+    await m._install_for_ha([(A, "s"), (C, "s")])
+    text = m.notes[0][1].splitlines()
+    assert text[0] == "0 of 2 installed." and "Kitchen" in text[1] and "No answer" in text[1]
+    assert "Garage" in text[2] and text[2].endswith("not started") and "unexpected error" in caplog.text
+
+
+@pytest.mark.parametrize("change", [
+    {"beta": True},
+    {"status": manager_core.STATUS_ERROR, "install_failed": True},  # a retry needs the user
+    {"status": manager_core.STATUS_ERROR, "store_fallback": True},  # so does a risk
+    {"status": manager_core.STATUS_AVAILABLE, "file": None},  # nothing provided yet
+    {"status": manager_core.STATUS_ASLEEP},
+    {"battery": True},  # awake at its last check, but it sleeps again soon
+    {"status": manager_core.STATUS_UNCLEAR, "updated": True},
+    {"planned": {"at": 1}},
+    {"ignored": True},
+    {"removed": True},
+    {"address_issue": "home_assistant", "status": manager_core.STATUS_ERROR, "file": None},
+])
+async def test_install_event_leaves_unfit_devices_out(ready, change):
+    """Never a beta version, a retry, a risky stored version, a scheduled installation, a
+    battery device or a device without a provided file."""
+    ready.devices[A].update(change)
+    assert [device_id for device_id, _sha in ready._ha_targets()] == [C]
+
+
+async def test_install_event_respects_the_hold_and_the_gen1_option(ready, monkeypatch):
+    """A version held back by offer_after_days is not counted, so not installed; Gen1 only
+    while Gen1 updates are enabled."""
+    monkeypatch.setattr(ready, "held_version", lambda device_id: "1.5.0" if device_id == A else None)
+    assert [i for i, _sha in ready._ha_targets()] == [C]
+    ready.devices[C]["gen"] = 1
+    ready.gen1_enabled = False
+    assert ready._ha_targets() == []
+
+
+async def test_install_event_needs_both_options(ready):
+    """Off (default) or without the sensors: the event does nothing and writes nothing."""
+    for options in ({"ha_install_event": False}, {"ha_sensors": False}, {"ha_install_event": "yes"}):
+        kept, ready.options = ready.options, {**ready.options, **options}
+        assert ready.install_from_ha() is False and not install_events(ready) and ready.ha_install is None
+        ready.options = kept
+
+
+async def test_install_event_cooldown_and_running_work(ready, caplog):
+    """Within the cooldown and while work runs the event is ignored: one activity log entry per
+    window, the app log always. Its cooldown is its own: the check event is not blocked by it."""
+    m = ready
+    assert m.install_from_ha() is True
+    await m.ha_install
+    for _ in range(3):
+        assert m.install_from_ha() is False
+    entries = install_events(m)
+    assert len(entries) == 1 and entries[0]["severity"] == "warning" and entries[0]["event"] == "ignored"
+    assert entries[0]["skipped"] == manager_installs.HA_INSTALL_COOLDOWN and entries[0]["user"] == ha_sensors.HA_USER
+    assert entries[0]["result"] == f"Ignored: {manager_installs.HA_INSTALL_COOLDOWN}"
+    assert sum("Install event of Home Assistant ignored" in r.getMessage() for r in caplog.records) == 3
+    assert len(m.calls) == 2 and m.ha_check_at is None
+    m.ha_install_at = m.ha_install_discard_at = time.monotonic() - ha_sensors.COOLDOWN_S
+    m.reserve_check()
+    assert m.install_from_ha() is False
+    assert install_events(m)[-1]["skipped"] == m.block_text(manager_core.BLOCK_SCANNING)
+    m._end_check()
+
+
+async def test_install_event_without_a_fitting_device(ready):
+    """Nothing to install: one log entry and no cooldown; without a usable download base URL
+    the entry names that reason."""
+    m = ready
+    for device_id in (A, C):
+        m.devices[device_id].update(status=manager_core.STATUS_CURRENT, file=None)
+    assert m.install_from_ha() is False and m.install_from_ha() is False
+    assert [e["skipped"] for e in install_events(m)] == [manager_installs.HA_NO_DEVICE]
+    assert m.ha_install_at is None and m.ha_install is None and not m.notes
+    m.ha_install_discard_at = None
+    m.download_base = ""
+    assert m.install_from_ha() is False
+    assert install_events(m)[-1]["skipped"] == manager_core.DOWNLOAD_BASE_MESSAGES["missing"]

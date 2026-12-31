@@ -3,8 +3,9 @@
 // the backups (card "Backups"), the cards "Device Passwords" and "Device Settings" (multiple
 // devices) and the choice of the action icons of the Devices tab (card "Display").
 import {
-  $, ackGate, api, attachTip, box, card, checkbox, closeModal, el, field, filePassword, fmt, fmtSize, formError, guarded, icon, iconButton, input,
-  labelTip, mb, message, messageBody, modal, passwordCopy, section, selectList, awaitDownload, t, tn, toast, ui, uploadFile, valueList, warnBox,
+  $, ackGate, api, attachTip, box, card, checkbox, closeModal, dialogStep, el, field, filePassword, fmt, fmtSize, formError, guarded, icon,
+  iconButton, input, labelTip, mb, message, messageBody, modal, passwordCopy, section, selectList, stepAnswer, awaitDownload, t, tn, toast, ui,
+  uploadFile, valueList, warnBox,
 } from "./core.js";
 import {autoLanguage, setLanguage, storeLanguage} from "./i18n.js";
 import {languageChoice, LANGUAGES} from "./lang.js";
@@ -13,6 +14,7 @@ import {openActionChooser} from "./devices.js";
 import {downgradeWarning} from "./install.js";
 import {connectionRow} from "./diagnosis.js";
 import {keyList} from "./backups.js";
+import {resetHow} from "./default-config.js";
 
 // ---------------------------------------------------------------- App settings
 // All app options, grouped into cards in this order (Title Case card heads). Saving
@@ -42,6 +44,7 @@ export const OPTION_FIELDS = [
   ["default_config_passwords_store", "Store passwords of default configurations", "bool", "Stores the password of every default configuration set in this app encrypted, like the device passwords: replacing and removing then need no input. Needs “Manage default configurations”. Off by default", "Backups"],
   ["ha_sensors", "Sensors in Home Assistant", "bool", "Shows the number of available updates, the time of the last check and whether the app is working as three entities in Home Assistant – for dashboards and automations. An automation can also start a check with the event “shelly_firmware_manager_check” (at most every 15 minutes). Never an IP address, MAC address or device ID. Off by default", "Home Assistant"],
   ["ha_sensor_details", "Device list in the update sensor", "bool", "Adds the devices with an available update to the update sensor: name, installed and available version. Only with “Sensors in Home Assistant”. Off by default", "Home Assistant"],
+  ["ha_install_event", "Start installations with an event", "bool", "The event “shelly_firmware_manager_install” installs all updates of the section “Updates Available” whose file is ready, without asking again (at most every 15 minutes). Never a beta version or a downgrade; battery devices and devices whose last installation failed are left out. Only with “Sensors in Home Assistant”. Off by default", "Home Assistant"],
   ["log_entry_limit", "Max. log size (entries)", "number", "100–3000", "Logs"],
   ["log_retention_days", "Log retention (days)", "number", "1–365", "Logs"],
   ["max_parallel_installs", "Max. parallel installations", "number", "1–20; further approvals wait", "Advanced"],
@@ -57,10 +60,12 @@ const BLOCKS_BEFORE = {import_max_mb: "firmware", backup_keys_store: "backups"};
 // shown untranslated under the option
 const HA_ENTITIES = ["sensor.shelly_firmware_manager_updates", "sensor.shelly_firmware_manager_last_check",
   "binary_sensor.shelly_firmware_manager_busy"];
+// Event of the option "Start installations with an event" (server: ha_sensors.INSTALL_EVENT)
+const INSTALL_EVENT = "shelly_firmware_manager_install";
 /** Entity ID as a code element that may break only after "." or "_": a word break
  *  opportunity (wbr) follows each of these characters, built as DOM nodes. */
 function entityCode(id) {
-  const parts = id.split(/(?<=[._])/);
+  const parts = id.match(/[^._]+[._]?/g);
   return box("code", null, ...parts.flatMap((part, i) => i < parts.length - 1 ? [part, el("wbr")] : [part]));
 }
 /** Line under "Sensors in Home Assistant": the entity IDs (monospace) and who sees them. */
@@ -207,7 +212,8 @@ export function renderSettings() {
         control.disabled = !settingsInputs.default_config_manage.checked;
         control.addEventListener("change", e => confirmDefaultPasswords(control, e.isTrusted));
       }
-      if (key === "ha_sensor_details") {   // greyed out while the sensors are off in the form (its tick is kept)
+      if (key === "ha_install_event") control.addEventListener("change", () => confirmInstallEvent(control));
+      if (key === "ha_sensor_details" || key === "ha_install_event") {   // greyed out while the sensors are off in the form (tick kept)
         const sensors = settingsInputs.ha_sensors;
         control.disabled = !sensors.checked; sensors.addEventListener("change", () => { control.disabled = !sensors.checked; });
       }
@@ -281,6 +287,21 @@ function confirmDowngrades(control) {
     [{text: t("Cancel"), cancel: true, action: untick}, {text: t("Enable"), kind: "danger", action: closeModal}], "history");
   ackGate(ack);
 }
+/** Popup when "Start installations with an event" is ticked: what the event installs; the red
+ *  "Enable" needs the tick that names the risk. Cancel, the X and Escape take the tick back.
+ *  Applies only after saving. */
+function confirmInstallEvent(control) {
+  if (!control.checked || ui.options.ha_install_event) return;   // off, or back to the saved value: nothing to confirm
+  const [ack, ackLabel] = checkbox(
+    t("Any Home Assistant automation or script can then start installations without asking again. Only stable updates from “Updates Available” are installed."),
+  );
+  const untick = () => { control.checked = false; control.dispatchEvent(new Event("change", {bubbles: true})); closeModal(); };
+  modal(t("Start installations with an event?"), [
+    el("p", t("The event “{event}” then installs every update whose file is ready. The devices restart during the installation.", {event: INSTALL_EVENT})),
+    ackLabel, el("p", t("Applies only after saving."), "hint")],
+  [{text: t("Cancel"), cancel: true, action: untick}, {text: t("Enable"), kind: "danger", action: closeModal}], "chip");
+  ackGate(ack);
+}
 /** Popup when "Store keys of device backups" is switched: on – what storing means (blue
  *  "Store keys"); off – the stored keys are deleted with the save and the schedules of device
  *  backups are paused (red "Delete keys"). Cancel, the X and Escape take the change back.
@@ -331,7 +352,8 @@ function confirmDefaults(control) {
     if (!(o.default_config_passwords_store && o.default_config_manage)) return;
     modal(t("Stop managing default configurations?"), [
       el("p", t("The default configurations stay on the Shellys and are still shown. The stored passwords of all default configurations will be deleted when you save the settings.")),
-      warnBox([t("Without its password only holding the button on the device itself for 30 seconds removes a default configuration.")], true)],
+      warnBox([t("Without its password only a reset to the true factory settings on the device itself removes a default configuration.") + " " + resetHow()],
+        true)],
     [{text: t("Cancel"), cancel: true, action: undo}, {text: t("Delete passwords"), kind: "danger", action: closeModal}], "fileCog");
     return;
   }
@@ -339,7 +361,8 @@ function confirmDefaults(control) {
   modal(t("Manage default configurations?"), [
     el("p", t("From now on the Devices tab offers “Default configuration” for every Shelly that supports it (firmware 2.2.0 and later).")),
     warnBox([t("A default configuration stays on the Shelly: after a factory reset the device comes back with that setup, including the Wi-Fi access data."),
-      t("It is protected by its own password. Without that password only holding the button on the device itself for 30 seconds removes the default configuration.")]),
+      t("It is protected by its own password. Without that password only a reset to the true factory settings on the device itself removes it.")
+        + " " + resetHow()]),
     tickLabel, el("p", t("Can be changed at any time with the setting “Store passwords of default configurations”."), "hint")],
   [{text: t("Cancel"), cancel: true, action: undo}, {text: t("Turn on"), kind: "primary", action: () => {
     store.checked = tick.checked; store.dispatchEvent(new Event("change", {bubbles: true})); closeModal();
@@ -367,7 +390,8 @@ function confirmDefaultPasswords(control, byUser) {
   }
   modal(t("Stop storing passwords?"), [
     el("p", t("The stored passwords of all default configurations will be deleted when you save the settings. Replacing or removing a default configuration then asks for its password again.")),
-    warnBox([t("Without its password only holding the button on the device itself for 30 seconds removes a default configuration.")], true)],
+    warnBox([t("Without its password only a reset to the true factory settings on the device itself removes a default configuration.") + " " + resetHow()],
+      true)],
   [{text: t("Cancel"), cancel: true, action: undo}, {text: t("Delete passwords"), kind: "danger", action: closeModal}], "fileCog");
 }
 // Columns of the Settings tab: the cards fill independent stacks from left to right (card
@@ -438,7 +462,7 @@ function optionChanges() {
 // Options that apply without a restart of the app (server: app_options.NO_RESTART): a save
 // that changes only these keeps the app running and the page open
 const NO_RESTART = new Set(["base_color", "backup_keys_store", "backup_native_parallel", "default_config_manage", "default_config_passwords_store",
-  "ha_sensors", "ha_sensor_details"]);
+  "ha_sensors", "ha_sensor_details", "ha_install_event"]);
 // Waiting for the restart after "Save settings": poll interval, time after which any
 // answer reloads the page (restart not noticed), poll interval after that time (ms)
 const RESTART_POLL = 500, RESTART_GIVE_UP = 60000, RESTART_SLOW_POLL = 2000;
@@ -457,7 +481,8 @@ function saveOptions(next) {
   const note = restart ? el("p", t("The app restarts to apply the settings; this page reconnects automatically."), "hint") : null;
   modal(t("Save settings?"), [el("p", t("Changed: ") + names.join(", ")), port, note].filter(Boolean),
     [{text: t("Cancel")}, {text: restart ? t("Save & restart") : t("Save"), kind: "primary", action: () => guarded(t("Save settings?"), undefined, async () => {
-      const r = await api("api/settings", changes);
+      // Options switched off (some delete stored keys or passwords, see their popups) are confirmed on the server too
+      const r = await api("api/settings", Object.values(changes).includes(false) ? {...changes, confirm: true} : changes);
       if (!r.changed.length) { message(t("Settings"), t("Nothing changed.")); return; }
       ui.options = {...ui.options, ...changes};   // saved: the form no longer counts as changed (also while the app restarts)
       if (!r.restarting) {
@@ -625,8 +650,8 @@ const TRANSFERS = {
  *  export offers the stored keys of its device backups. */
 async function exportDialog(kind) {
   const k = TRANSFERS[kind], title = k.exportTitle;
-  let x;
-  try { x = await api(`${k.api}/export`, {}); } catch (e) { message(title, e.message, "error", "exportIcon"); return; }
+  const x = await stepAnswer(title, "exportIcon", () => api(`${k.api}/export`, {}));
+  if (!x) return;
   const prepared = Date.now();
   const [out, copy] = passwordCopy(x.password, t("Export password"), "mono");
   const [ack, ackLabel] = checkbox(t("I have saved the password"));
@@ -689,19 +714,23 @@ export function importDialog(kind, welcome) {
   }}], "importIcon");
   form();
 }
-/** Upload and check; shows the summary, or refused(error) (the staged file is discarded). */
+/** Upload and check; shows the summary, or refused(error). The staged file is discarded after an
+ *  error and when the dialog was closed meanwhile (nothing opens then). */
 async function checkImport(k, f, password, refused, welcome) {
   const status = el("p", t("Uploading {name} ({size}) …", {name: f.name, size: mb(f.size)}), "hint");
   modal(k.importTitle, [status], [], "importIcon");
+  const open = dialogStep();
   let token = null;
+  const discard = () => { if (token) api(`${k.api}/import/cancel`, {token}).catch(() => {}); };
   try {
     token = (await uploadFile(f, `${k.api}/import`, (sent, total) => {
       status.textContent = sent < total ? t("Uploading {name} … {percent} %", {name: f.name, percent: Math.floor(sent * 100 / total)}) : t("Checking {name} …", {name: f.name});
     })).token;
-    k.summary(k, token, f, await api(`${k.api}/import/check`, {token, password}), welcome);
+    const checked = open() ? await api(`${k.api}/import/check`, {token, password}) : null;
+    if (open()) k.summary(k, token, f, checked, welcome); else discard();
   } catch (e) {
-    if (token) api(`${k.api}/import/cancel`, {token}).catch(() => {});
-    refused(e.message);
+    discard();
+    if (open()) refused(e.message);
   }
 }
 /** Import step 2 of both kinds: the checked content, the trust tick and the import button

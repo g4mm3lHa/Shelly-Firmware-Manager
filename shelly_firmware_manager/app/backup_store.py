@@ -61,6 +61,7 @@ import json
 import logging
 import re
 import secrets
+import threading
 import time
 import zlib
 from collections import deque
@@ -130,6 +131,11 @@ SCRYPT = {"n": 2**15, "r": 8, "p": 1}
 
 SCRYPT_MAXMEM = 64 * 1024 * 1024  # bytes; memory limit of the key derivation
 
+# Key derivations at the same time in the whole app (each needs 32 MiB for about 0.1 s): further
+# ones wait for their turn in their worker thread
+DERIVE_PARALLEL = 2
+_DERIVE_SLOTS = threading.BoundedSemaphore(DERIVE_PARALLEL)
+
 SALT_BYTES = 16  # random salt of a password key
 
 SALT_RE = re.compile(rf"[0-9a-f]{{{SALT_BYTES * 2}}}")  # salt as the header of a file names it
@@ -173,8 +179,10 @@ def normalize_mac(value: object) -> str | None:
 
 def derive_key(password: str, salt: bytes) -> bytes:
     """Key of a password (downloaded or exported backup, store or backup export): scrypt
-    with the fixed cost SCRYPT (about 0.1 s)."""
-    return hashlib.scrypt(password.encode(), salt=salt, maxmem=SCRYPT_MAXMEM, dklen=KEY_BYTES, **SCRYPT)
+    with the fixed cost SCRYPT (about 0.1 s), at most DERIVE_PARALLEL at a time. Blocks:
+    runs in a worker thread."""
+    with _DERIVE_SLOTS:
+        return hashlib.scrypt(password.encode(), salt=salt, maxmem=SCRYPT_MAXMEM, dklen=KEY_BYTES, **SCRYPT)
 
 
 def password_header(salt: bytes) -> dict[str, Any]:
@@ -367,13 +375,16 @@ def clean_imported(meta: dict[str, Any], data: dict[str, Any]) -> dict[str, Any]
     """clean_meta for a backup from outside (an imported file or backup export): the
     digest is computed from the content, never taken from the file (a wrong one would
     let a schedule take changed settings for unchanged), a time more than
-    MAX_AHEAD_S after now is refused (it would stay the newest backup for good), and so is
+    MAX_AHEAD_S after now is refused (it would stay the newest backup for good), and so are
+    a device backup larger than one read from a device (shelly_backup.NATIVE_MAX) and
     the content of an app backup that is not shaped like one (shelly_backup.well_formed)."""
     clean = clean_meta(meta)
     if clean["at"] > time.time() + MAX_AHEAD_S:
         raise BackupError("Damaged backup file: its time lies in the future")
     if clean["kind"] == KIND_NATIVE:
         archive = native_archive(data)
+        if len(archive) > shelly_backup.NATIVE_MAX:
+            raise BackupError(shelly_backup.NATIVE_TOO_LARGE)
         if shelly_backup.native_refused(archive, f"{clean.get('device') or '?'}: import"):
             raise BackupError(shelly_backup.NATIVE_PLAIN)
         clean["digest"] = native_digest(archive)

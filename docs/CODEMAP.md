@@ -73,5 +73,5 @@ UI checks: `qa/features/<area>.py` (runner `qa/ui_features.py`), `qa/ui_test.py`
 `docs/codemap/tests.md`.
 
 App definition besides `config.yaml`: `apparmor.txt`, `README.md` / `DOCS.md` (app store),
-`translations/<lang>.yaml` (hint field `settings` in eight languages). Check flow: `tools/dev/check.sh [tests|ui|full|build]`; rules of
+`translations/<lang>.yaml` (hint field `settings` in eight languages). Check flow: `tools/dev/check.sh [tests|changed [REF]|ui|full|build]`; rules of
 ruff, mypy and pytest in `pyproject.toml`.

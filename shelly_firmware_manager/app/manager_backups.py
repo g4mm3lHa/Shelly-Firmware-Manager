@@ -818,7 +818,9 @@ class Backups(DeviceSettings):
         fails as a whole: (result as _backup_result plus "kind", the key that the run keeps until
         its result dialog confirms it as saved, or None).
         Whether the device can do one is asked anew (one of BACKUP_PARALLEL reads at a time);
-        a device that cannot gets an app backup without a restart (result "fallback" with
+        a device that cannot, or that no longer knows the method at its turn
+        (shelly_backup.MethodGoneError: it was not restarted), gets an app backup without a
+        restart (result "fallback" with
         FALLBACK_*, severity warning – always stored, never skipped as unchanged); fallback_to
         is called with that FALLBACK_* before its app backup starts, and step is then never
         called for the device (no step of a device backup is shown for it). The device
@@ -838,26 +840,29 @@ class Backups(DeviceSettings):
                 async with slots:
                     supported = await self._native_now(device_id, dev)
                 fallback = None if supported else FALLBACK_UNSUPPORTED
-            if fallback is not None:
-                if fallback_to is not None:
-                    fallback_to(fallback)
-                async with slots, self._run_limit(dev, reason, note, user):
-                    self._run_guard(device_id, dev)  # again: the device may have waited for its turn
-                    entry = await self._backup(device_id, dev, reason, note, user, log_entry=False)
-                result.update(
-                    result=RESULT_STORED, kind=backup_store.KIND_APP, fallback=fallback, severity="warning",
-                    size=(entry or {}).get("size"), parts=(entry or {}).get("parts"),
-                )  # fmt: skip
-                return result, None
-            async with native_slots:
-                self._native_guard(device_id, dev)  # again, right before the restart: it may have waited long
-                if keys_required and not self.keys_stored:
-                    raise ShellyError(NO_KEYS_TEXT)
-                async with self._run_limit(dev, reason, note, user):
-                    entry, key = await self._native_backup(
-                        device_id, dev, reason, note, user, False, step or (lambda _name: None), keys_required
-                    )
-            result.update(result=RESULT_STORED, kind=backup_store.KIND_NATIVE, size=entry["size"])
+            if fallback is None:
+                try:
+                    async with native_slots:
+                        self._native_guard(device_id, dev)  # again, right before the restart: it may have waited long
+                        if keys_required and not self.keys_stored:
+                            raise ShellyError(NO_KEYS_TEXT)
+                        async with self._run_limit(dev, reason, note, user):
+                            native, key = await self._native_backup(
+                                device_id, dev, reason, note, user, False, step or (lambda _name: None), keys_required
+                            )
+                    result.update(result=RESULT_STORED, kind=backup_store.KIND_NATIVE, size=native["size"])
+                    return result, key
+                except shelly_backup.MethodGoneError:
+                    fallback = FALLBACK_UNSUPPORTED  # nothing was changed on the device, no restart
+            if fallback_to is not None:
+                fallback_to(fallback)
+            async with slots, self._run_limit(dev, reason, note, user):
+                self._run_guard(device_id, dev)  # again: the device may have waited for its turn
+                entry = await self._backup(device_id, dev, reason, note, user, log_entry=False)
+            result.update(
+                result=RESULT_STORED, kind=backup_store.KIND_APP, fallback=fallback, severity="warning",
+                size=(entry or {}).get("size"), parts=(entry or {}).get("parts"),
+            )  # fmt: skip
         except (TimeoutError, ShellyError, aiohttp.ClientError, OSError, KeyError, ValueError) as err:
             self._failed_result(result, err, dev)
         return result, key
@@ -1770,9 +1775,9 @@ class Backups(DeviceSettings):
         except ShellyError as err:
             log.warning("Stored password of a default configuration not moved: %s", err)
 
-    def forget_device(self, device_id: str, confirm: object = False, user: str = "unknown") -> None:
-        """See DeviceSettings.forget_device; the stored password of its default configuration goes with it."""
-        super().forget_device(device_id, confirm, user)
+    def _forgotten_device(self, device_id: str, name: str, user: str) -> None:
+        """See DeviceSettings._forgotten_device: the stored password of its default configuration goes with it."""
+        super()._forgotten_device(device_id, name, user)
         self._forget_default_password(device_id)
 
     # ------------------------------------------------------------------------------------------ Restoring

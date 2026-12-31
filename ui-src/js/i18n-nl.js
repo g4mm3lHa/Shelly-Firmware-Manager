@@ -141,6 +141,7 @@ export default {
   "Answers over HTTPS · certificate trusted": "Antwoordt via HTTPS · certificaat vertrouwd",
   "Answers over HTTPS · certificate trusted · {sha}": "Antwoordt via HTTPS · certificaat vertrouwd · {sha}",
   "answers · {s} s": "antwoordt · {s} s",
+  "Any Home Assistant automation or script can then start installations without asking again. Only stable updates from “Updates Available” are installed.": "Elke automatisering of elk script in Home Assistant kan dan zonder opnieuw te vragen installaties starten. Alleen stabiele updates uit “Updates beschikbaar” worden geïnstalleerd.",
   "Anyone able to read along in your network at that moment can copy the key.": "Wie op dat moment in je netwerk kan meelezen, kan de sleutel kopiëren.",
   "Anyone who can read the data of this app can decrypt the keys, and with a backup file read the whole device backup, including the Wi-Fi password.": "Wie de gegevens van deze app kan lezen, kan de sleutels ontsleutelen en met een back-upbestand de hele apparaatback-up lezen, inclusief het wifi-wachtwoord.",
   "Anyone who can read the data of this app can decrypt the stored passwords.":
@@ -652,6 +653,7 @@ export default {
   "Host name {host} could not be resolved ({error})": "Hostnaam {host} kon niet worden omgezet ({error})",
   "Host port": "Hostpoort",
   "host, e.g. updates.shelly.cloud": "host, bijv. updates.shelly.cloud",
+  "How this reset works depends on the model – see its manual, for example holding the button for 30 seconds.": "Hoe deze reset werkt, hangt af van het model – zie de handleiding, bijvoorbeeld de knop 30 seconden ingedrukt houden.",
   "HTTP only": "Alleen HTTP",
   "HTTPS": "HTTPS",
   "HTTPS certificate": "HTTPS-certificaat",
@@ -785,8 +787,7 @@ export default {
     "Hij valt altijd terug op zijn fabriekscertificaat. HTTPS blijft aan; je bevestigt het fabriekscertificaat in “Dit certificaat vertrouwen?”.",
   "It is not backed up any more, cannot be ignored and “Install at” is not possible. “Check now” only tests whether it still answers.": "Er wordt geen back-up meer van gemaakt, het kan niet worden genegeerd en “Installeren om” is niet mogelijk. “Nu controleren” test alleen of het nog antwoordt.",
   "It is not stored in this app.": "Het wordt niet in deze app opgeslagen.",
-  "It is protected by its own password. Without that password only holding the button on the device itself for 30 seconds removes the default configuration.":
-    "Ze is beveiligd met een eigen wachtwoord. Zonder dat wachtwoord verwijdert alleen het 30 seconden ingedrukt houden van de knop op het apparaat zelf de standaardconfiguratie.",
+  "It is protected by its own password. Without that password only a reset to the true factory settings on the device itself removes it.": "Ze is beveiligd met een eigen wachtwoord. Zonder dat wachtwoord verwijdert alleen een reset naar de echte fabrieksinstellingen op het apparaat zelf haar.",
   "It is stored encrypted in this app (setting “Store passwords of default configurations”).":
     "Het wordt versleuteld in deze app opgeslagen (instelling “Wachtwoorden van standaardconfiguraties opslaan”).",
   "It is stored encrypted in this app (setting “Store passwords of default configurations”). Devices that are replaced use their stored password.":
@@ -1074,8 +1075,7 @@ export default {
   "Password (user “{user}”)": "Wachtwoord (gebruiker “{user}”)",
   "Password accepted, the setup fits": "Wachtwoord geaccepteerd, de inrichting past",
   "Password changed and verified.": "Wachtwoord gewijzigd en geverifieerd.",
-  "Password lost: only holding the button on the device itself for 30 seconds removes the default configuration – it returns the device to its true factory settings.":
-    "Wachtwoord kwijt: alleen het 30 seconden ingedrukt houden van de knop op het apparaat zelf verwijdert de standaardconfiguratie – dat zet het apparaat terug naar de echte fabrieksinstellingen.",
+  "Password lost: only a reset to the true factory settings on the device itself removes the default configuration.": "Wachtwoord kwijt: alleen een reset naar de echte fabrieksinstellingen op het apparaat zelf verwijdert de standaardconfiguratie.",
   "Password must have 1–{limit} characters": "Het wachtwoord moet 1–{limit} tekens hebben",
   "Password must not contain control characters": "Het wachtwoord mag geen besturingstekens bevatten",
   "password not stored in this app": "wachtwoord niet in deze app opgeslagen",
@@ -1160,6 +1160,7 @@ export default {
   "Remove …": "Verwijderen …",
   "Removed": "Verwijderd",
   "Removed fields": "Verwijderde velden",
+  "removed from Home Assistant": "uit Home Assistant verwijderd",
   "Removed from Home Assistant / the Shelly integration and no longer reachable. “Check now” only tests whether it answers again.": "Uit Home Assistant / de Shelly-integratie verwijderd en niet meer bereikbaar. “Nu controleren” test alleen of het weer antwoordt.",
   "Removed from Home Assistant / the Shelly integration, but still reachable at its last address.": "Uit Home Assistant / de Shelly-integratie verwijderd, maar nog bereikbaar op het laatste adres.",
   "Removed from Home Assistant / the Shelly integration. “Check now” only tests whether it still answers.": "Uit Home Assistant / de Shelly-integratie verwijderd. “Nu controleren” test alleen of het nog antwoordt.",
@@ -1362,6 +1363,8 @@ export default {
   "Source": "Bron",
   "Space on the device": "Ruimte op het apparaat",
   "Start": "Starten",
+  "Start installations with an event": "Installaties starten met een gebeurtenis",
+  "Start installations with an event?": "Installaties starten met een gebeurtenis?",
   "Start test": "Test starten",
   "Start the first check": "Eerste controle starten",
   "starting": "starten",
@@ -1486,6 +1489,9 @@ export default {
     "De standaardconfiguraties blijven op de Shellys en worden nog steeds getoond. De opgeslagen wachtwoorden van alle standaardconfiguraties worden verwijderd wanneer je de instellingen opslaat.",
   "The device backup belongs to another model ({model}) – nothing was restored":
     "De apparaatback-up hoort bij een ander model ({model}) – er is niets teruggezet",
+  "The device backup is too large for this app": "De apparaatback-up is te groot voor deze app",
+  "The device could not be read again within 10 minutes": "Het apparaat kon niet binnen 10 minuten opnieuw worden uitgelezen",
+  "The device could not be read within 10 minutes – nothing was restored": "Het apparaat kon niet binnen 10 minuten worden uitgelezen – er is niets teruggezet",
   "The device could not fetch {url} (Shelly code {codes})": "Het apparaat kon {url} niet ophalen (Shelly-code {codes})",
   "The device could not store the default configuration ({error})": "Het apparaat kon de standaardconfiguratie niet opslaan ({error})",
   "The device creates a complete backup itself (also cloud connection, Bluetooth pairings, Matter, energy counters). The device restarts once – relays and automations are interrupted for a moment. Needs firmware 2.2.0 or later (Gen 3, Gen 4 and current Gen 2).": "Het apparaat maakt zelf een volledige back-up (ook cloudverbinding, Bluetooth-koppelingen, Matter, energietellers). Het apparaat herstart één keer – relais en automatiseringen worden kort onderbroken. Vereist firmware 2.2.0 of nieuwer (Gen 3, Gen 4 en actuele Gen 2).",
@@ -1497,6 +1503,7 @@ export default {
   "The device did not finish within 10 minutes – nothing was stored": "Het apparaat was niet binnen 10 minuten klaar – er is niets opgeslagen",
   "The device did not take the device backup within 10 minutes – nothing was restored":
     "Het apparaat heeft de apparaatback-up niet binnen 10 minuten aangenomen – er is niets teruggezet",
+  "The device did not take the settings within 10 minutes – the restore was stopped": "Het apparaat heeft de instellingen niet binnen 10 minuten aangenomen – het terugzetten is gestopt",
   "The device does not list device backups (firmware older than 2.2.0, or a model without them).":
     "Het apparaat meldt geen apparaatback-ups (firmware ouder dan 2.2.0, of een model zonder).",
   "The device fetches the test address …": "Het apparaat haalt het testadres op …",
@@ -1536,6 +1543,8 @@ export default {
   "The download server is reachable for the Shellys. Installations can start.": "De downloadserver is bereikbaar voor de Shelly’s. Installaties kunnen starten.",
   "The download server is switched off in Home Assistant. Enter a port to switch it on.": "De downloadserver is in Home Assistant uitgeschakeld. Vul een poort in om hem in te schakelen.",
   "The entry is removed from the activity log for good.": "Het item wordt definitief uit het activiteitenlog verwijderd.",
+  "The event “shelly_firmware_manager_install” installs all updates of the section “Updates Available” whose file is ready, without asking again (at most every 15 minutes). Never a beta version or a downgrade; battery devices and devices whose last installation failed are left out. Only with “Sensors in Home Assistant”. Off by default": "De gebeurtenis “shelly_firmware_manager_install” installeert zonder opnieuw te vragen alle updates van de sectie “Updates beschikbaar” waarvan het bestand klaarstaat (hooguit elke 15 minuten). Nooit een bètaversie of een downgrade; apparaten op batterijen en apparaten waarvan de laatste installatie is mislukt, worden overgeslagen. Alleen met “Sensoren in Home Assistant”. Standaard uit",
+  "The event “{event}” then installs every update whose file is ready. The devices restart during the installation.": "De gebeurtenis “{event}” installeert dan elke update waarvan het bestand klaarstaat. De apparaten herstarten tijdens de installatie.",
   "The export carries device backups but not their keys. Without its key a device backup cannot be restored after an import.":
     "De export bevat de apparaatback-ups, maar niet hun sleutels. Zonder sleutel kan een apparaatback-up na een import niet worden hersteld.",
   "The export is being created – your browser downloads it in a moment. Damaged backups are left out (see the log).":
@@ -1679,7 +1688,9 @@ export default {
   "The Shelly rejected the password": "De Shelly heeft het wachtwoord geweigerd",
   "The Shelly rejected the stored current password – nothing was changed": "De Shelly heeft het opgeslagen huidige wachtwoord geweigerd – er is niets gewijzigd",
   "The Shelly rejected the user name or password": "De Shelly heeft de gebruikersnaam of het wachtwoord geweigerd",
-  "The Shelly reports an update error: {error}. Check that {url} is reachable from the Shelly (LAN IP address of Home Assistant, port 8098)": "De Shelly meldt een updatefout: {error}. Controleer of {url} bereikbaar is vanaf de Shelly (LAN-IP-adres van Home Assistant, poort 8098)",
+  "The Shelly reports an update error: {error}. A Shelly also reports a failed connection to the download server like this. Check that {url} is reachable from the Shelly (IP of Home Assistant, port from the Network section).": "De Shelly meldt een updatefout: {error}. Zo meldt een Shelly ook een mislukte verbinding met de downloadserver. Controleer of {url} bereikbaar is vanaf de Shelly (IP van Home Assistant, poort uit de sectie Netwerk).",
+  "The Shelly reports an update error: {error}. A Shelly also reports a failed connection to the download server like this. Check that {url} is reachable from the Shelly (LAN IP address of Home Assistant, port {port}).": "De Shelly meldt een updatefout: {error}. Zo meldt een Shelly ook een mislukte verbinding met de downloadserver. Controleer of {url} bereikbaar is vanaf de Shelly (LAN-IP-adres van Home Assistant, poort {port}).",
+  "The Shelly reports an update error: {error}. A Shelly also reports a failed connection to the download server like this. {diagnosis}.": "De Shelly meldt een updatefout: {error}. Zo meldt een Shelly ook een mislukte verbinding met de downloadserver. {diagnosis}.",
   "The Shelly reports an update error: {error}. It downloaded the firmware but rejected it – the installed version may be too old for a direct update to {version}: install an intermediate version first (web interface of the Shelly or upload in the Firmware tab)": "De Shelly meldt een updatefout: {error}. Hij heeft de firmware gedownload maar geweigerd – de geïnstalleerde versie is mogelijk te oud voor een directe update naar {version}: installeer eerst een tussenversie (webinterface van de Shelly of uploaden op het tabblad “Firmware”)",
   "The Shelly reports the user name “{name}” instead of the one sent": "De Shelly meldt de gebruikersnaam “{name}” in plaats van de verzonden naam",
   "The Shelly reports {version} instead of the target version {target}": "De Shelly meldt {version} in plaats van de doelversie {target}",
@@ -1872,8 +1883,7 @@ export default {
   "With backup": "Met back-up",
   "Without area": "Zonder gebied",
   "Without its key the file cannot be restored on a device.": "Zonder sleutel kan het bestand op geen enkel apparaat worden teruggezet.",
-  "Without its password only holding the button on the device itself for 30 seconds removes a default configuration.":
-    "Zonder het wachtwoord verwijdert alleen het 30 seconden ingedrukt houden van de knop op het apparaat zelf een standaardconfiguratie.",
+  "Without its password only a reset to the true factory settings on the device itself removes a default configuration.": "Zonder het wachtwoord verwijdert alleen een reset naar de echte fabrieksinstellingen op het apparaat zelf een standaardconfiguratie.",
   "Without the key (“Show key”) the file cannot be restored on a device.": "Zonder de sleutel (“Sleutel tonen”) kan het bestand op geen enkel apparaat worden teruggezet.",
   "Working on {count} …": "Bezig met {count} …",
   "Write this change to {name}?": "Deze wijziging naar {name} schrijven?",
@@ -1913,6 +1923,8 @@ export default {
   "{ip} · from Home Assistant, new address": "{ip} · van Home Assistant, nieuw adres",
   "{label}: not available for this device": "{label}: niet beschikbaar voor dit apparaat",
   "{listed} of {total} Shellys listed": "{listed} van {total} Shelly’s vermeld",
+  "{message} Connection test with this Shelly failed: {error}": "{message} De verbindingstest met deze Shelly is mislukt: {error}",
+  "{message} Connection test with this Shelly passed ({seconds} s) – the download server is reachable from it now": "{message} De verbindingstest met deze Shelly is geslaagd ({seconds} s) – de downloadserver is nu vanaf deze Shelly bereikbaar",
   "{min} to {max} characters, letters without umlauts or accents, digits and common symbols only. Sent to the Shelly only – this app does not store it.": "{min} tot {max} tekens: alleen letters zonder umlauts of accenten, cijfers en gangbare symbolen. Wordt alleen naar de Shelly gestuurd – deze app slaat het niet op.",
   "{m} min": "{m} min",
   "{names} ran before the update and do not run now.": "{names} draaiden vóór de update en draaien nu niet.",

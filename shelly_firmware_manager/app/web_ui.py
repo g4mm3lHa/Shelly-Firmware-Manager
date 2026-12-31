@@ -27,8 +27,9 @@ Protection layers:
 5. Device-side password changes, deleting stored firmware and downgrades need
    explicit confirmation flags (confirm + acknowledged), a beta installation (also a
    scheduled one) the flag beta_acknowledged; deleting log entries, a schedule or a
-   backup, "Run now", cancelling a scheduled installation and restoring a backup the
-   flag confirm, restoring network settings also network_acknowledged, trusting a
+   backup, "Run now", cancelling a scheduled installation, restoring a backup, a run of
+   device backups, restarting or renaming a Shelly and switching off the storage of keys
+   or passwords the flag confirm, restoring network settings also network_acknowledged, trusting a
    device certificate confirm and the reviewed SHA-256 (a changed certificate and
    "Trust all" also acknowledged), switching a device that turned HTTPS off back to
    HTTP confirm and acknowledged, setting up, replacing or removing the HTTPS
