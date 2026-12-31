@@ -11,6 +11,9 @@ import {t} from "./i18n.js";
 // Keep in sync with the server (tests/test_i18n.py checks the fixed texts).
 // The first matching text is used: one that a more general text would match too stands before it.
 const SERVER_TEXTS = [
+  // Result of the connection test after a failed download, appended to the message of the installation
+  "{message} Connection test with this Shelly passed ({seconds} s) – the download server is reachable from it now",
+  "{message} Connection test with this Shelly failed: {error}",
   // Checks and status of a device
   "Battery device asleep – wake it up (e.g. press its button) and check it again. Last attempt: {error}",
   "Gen1 updates are disabled in the settings",
@@ -64,6 +67,9 @@ const SERVER_TEXTS = [
   "The device backup belongs to another model ({model}) – nothing was restored",
   "The device did not take the device backup within 10 minutes – nothing was restored",
   "The app stopped during the restore – check the device",
+  "The device could not be read within 10 minutes – nothing was restored",
+  "The device did not take the settings within 10 minutes – the restore was stopped",
+  "The device could not be read again within 10 minutes",
   "the device did not come back within 2 minutes",
   // Limits of reading a device for a backup
   "The device did not finish within 10 minutes – nothing was stored",
@@ -73,6 +79,7 @@ const SERVER_TEXTS = [
   "A script on the device is larger than a backup holds ({size} KB)",
   "The scripts on the device are larger than a backup holds ({size} KB)",
   "The device delivered its backup in too many parts – nothing was stored",
+  "The device backup is too large for this app",
   // Default configurations
   "Default configurations are not managed – switch on “Manage default configurations” (Settings → Backups)",
   "This Shelly cannot keep a default configuration",
@@ -115,7 +122,9 @@ const SERVER_TEXTS = [
   "The device did not answer within 2 minutes after its restart – nothing was installed",
   "Firmware file was modified",
   "The Shelly reports an update error: {error}. It downloaded the firmware but rejected it – the installed version may be too old for a direct update to {version}: install an intermediate version first (web interface of the Shelly or upload in the Firmware tab)",
-  "The Shelly reports an update error: {error}. Check that {url} is reachable from the Shelly (LAN IP address of Home Assistant, port 8098)",
+  "The Shelly reports an update error: {error}. A Shelly also reports a failed connection to the download server like this. Check that {url} is reachable from the Shelly (LAN IP address of Home Assistant, port {port}).",
+  "The Shelly reports an update error: {error}. A Shelly also reports a failed connection to the download server like this. Check that {url} is reachable from the Shelly (IP of Home Assistant, port from the Network section).",
+  "The Shelly reports an update error: {error}. A Shelly also reports a failed connection to the download server like this. {diagnosis}.",
   "The update stopped at {progress} %: no progress from the Shelly for {seconds} s",
   "The update stopped: no progress from the Shelly for {seconds} s",
   "The Shelly applied the update but did not restart within {seconds} s",
@@ -238,6 +247,7 @@ const SERVER_TEXTS = [
   "Unknown device",
   // One setting on multiple devices
   "Unknown setting",
+  "removed from Home Assistant",
   "The access point can only be turned off on multiple devices",
   "not supported by this device",
   "Bluetooth runs automatically – no switch",
@@ -271,7 +281,7 @@ const SERVER_TEXTS = [
 ];
 
 // Placeholders that hold a text of the server (translated as well)
-const NESTED = new Set(["offer", "error", "diagnosis"]);
+const NESTED = new Set(["message", "offer", "error", "diagnosis"]);
 // Deepest nesting followed (e.g. a beta offer that is an intermediate version)
 const MAX_DEPTH = 3;
 

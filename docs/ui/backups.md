@@ -160,7 +160,8 @@ as the UI change). Read when you change the Backups tab, a backup dialog or the 
 - **Download:** the device's own ZIP; dialog with value list (type Device backup
   (native)), yellow box (device key, not an app password; without the key no restore),
   with stored keys a section "Key of the backup" (hidden, "Show key"); "Download" only after
-  the tick "I understand"; it starts the download only (no "Preparing" step). Such a file can be
+  the tick "I understand"; the download is followed in the dialog with the same steps and errors as for an app
+  backup (approved 2026-12-31). Such a file can be
   imported again with "Import backup" (see Import).
 - **Restore:** title "Restore device backup?"; section "Restore to" (select): the backup's
   own device preselected while it is listed (marked "(device of the backup)"), else
@@ -186,7 +187,7 @@ as the UI change). Read when you change the Backups tab, a backup dialog or the 
   but the device did not answer again." when it never answered) and not restored (red "…not
   restored – the restore command did not reach the device.", line "Restore").
 
-## "Set default config": default configurations of several devices (3.16.0, mockups `3.16.0` sheets 24-30, approved 2026-12-19; own button approved 2026-12-19)
+## "Set default config": default configurations of multiple devices (3.16.0, mockups `3.16.0` sheets 24-30, approved 2026-12-19; own button approved 2026-12-19)
 - **Button:** "Set default config" (MDI file-cog) in the toolbar right of "Back up now" (`#bk-config`), only while
   "Manage default configurations" is on. Greyed out with the reason like "Back up now" (`backup_blocker`); while a run
   of any kind exists (running, or its result not looked at yet) it opens that run (progress or result), as "Back up now"

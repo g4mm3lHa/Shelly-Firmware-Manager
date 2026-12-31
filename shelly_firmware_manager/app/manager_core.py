@@ -77,6 +77,10 @@ Device = dict[str, Any]
 
 FirmwareMeta = dict[str, Any]
 
+# Key of a provide task (Checks._shared_provide): firmware ID, version, SHA-256 of the offered
+# file (from its URL; the URL itself when it names none)
+ProvideKey = tuple[str, str, str]
+
 # Device status – shown like this in the UI
 STATUS_CURRENT = "up-to-date"
 
@@ -267,7 +271,7 @@ def _text(value: object) -> bool:
 # Fields of a stored device entry that the lists compare, sort or compute with, and the
 # check a stored value (not None) must pass. A value of another type (a state file edited by
 # hand or damaged otherwise) is dropped at the start with a warning (_check_device_fields):
-# the next check of the device sets it again
+# the next check of the device sets it again (the times of installations: the next installation)
 DEVICE_FIELD_CHECKS: dict[str, Callable[[object], bool]] = {
     "name": _text,
     "type": _text,
@@ -276,6 +280,7 @@ DEVICE_FIELD_CHECKS: dict[str, Callable[[object], bool]] = {
     "last_check": usable_time,
     "last_success": usable_time,
     "last_update": usable_time,
+    "installed_at": usable_time,  # time of the last confirmed installation
 }
 
 # Fields of a store entry (FirmwareMeta) that identify its firmware: a store
@@ -836,6 +841,38 @@ class Pending:
         self.payload, self._token, self._on_drop, self._timer, self._uses = None, "", None, None, 0
 
 
+def battery_sensor(entity: object) -> TypeGuard[dict[str, Any]]:
+    """True for an entry of Home Assistant's entity registry that is a battery sensor of a
+    Shelly device: platform shelly, a sensor, unique ID "<mac>-<component>-battery" and a
+    device ID (see ManagerCore._read_battery_devices)."""
+    if not isinstance(entity, dict) or entity.get("platform") != "shelly":
+        return False
+    unique_id = entity.get("unique_id")
+    return (
+        isinstance(unique_id, str)
+        and unique_id.endswith("-battery")
+        and str(entity.get("entity_id") or "").startswith("sensor.")
+        and isinstance(entity.get("device_id"), str)
+    )
+
+
+def _only_battery_sensors(value: dict[str, Any]) -> dict[str, Any] | None:
+    """object_hook of json.loads for the entity registry: an entry (an object with
+    entity_id and unique_id) that is no battery_sensor becomes None as soon as it is read,
+    every other object stays. The registry holds every entity of Home Assistant (thousands),
+    the app needs a few of them."""
+    if "entity_id" in value and "unique_id" in value and not battery_sensor(value):
+        return None
+    return value
+
+
+# List requests whose answer is reduced while it is read (json.loads object_hook): entries the
+# hook turns into None are left out of the answer (HaConnection.request)
+HA_REQUEST_HOOKS: dict[str, Callable[[dict[str, Any]], dict[str, Any] | None]] = {
+    "config/entity_registry/list": _only_battery_sensors,
+}
+
+
 class HaConnection:
     """One Core WebSocket connection to Home Assistant (through the Supervisor proxy) for
     the list requests of one check (see ManagerCore._ha_reads).
@@ -864,7 +901,8 @@ class HaConnection:
 
     async def request(self, request: str, **params: str) -> list[Any]:
         """Answer of one list request (params are added to it); anything but a
-        successful list answer is a ShellyError (or the timeout / connection error)."""
+        successful list answer is a ShellyError (or the timeout / connection error).
+        The answer to a request of HA_REQUEST_HOOKS holds only the entries its hook keeps."""
         async with self._lock:
             if self.finished:  # the scope has ended: one request on a socket of its own
                 single = HaConnection(self._session, self._token, None)
@@ -880,7 +918,9 @@ class HaConnection:
         if not answer.get("success"):
             raise ShellyError(clip(answer.get("error")))
         result = answer.get("result")
-        return result if isinstance(result, list) else []
+        if not isinstance(result, list):
+            return []
+        return [entry for entry in result if entry is not None] if request in HA_REQUEST_HOOKS else result
 
     async def close(self) -> None:
         """End of the scope: the socket is closed (after the request that is running)
@@ -928,7 +968,7 @@ class HaConnection:
             name = HA_REQUEST_NAMES.get(request, request)
             raise ShellyError(f"Home Assistant did not answer the {name} request ({msg.type.name})")
         try:
-            data = json.loads(msg.data)
+            data = json.loads(msg.data, object_hook=HA_REQUEST_HOOKS.get(request))
         except ValueError:
             raise ShellyError("Unreadable answer of Home Assistant") from None
         if not isinstance(data, dict):
@@ -1066,6 +1106,8 @@ class ManagerCore:
         self.password_actions: dict[str, int] = {}  # device IDs: running password actions (count)
         # device IDs: running writes of settings (count; DeviceSettings.change_settings), see device_busy
         self.setting_actions: dict[str, int] = {}
+        # Set when the last write of the device ends; exists only while a check waits (settings_end)
+        self._settings_ended: dict[str, asyncio.Event] = {}
         self._trusting: set[str] = set()  # device IDs whose certificate is being trusted (read again)
         self._duplicate_of: dict[str, str] = {}  # second registry entry of a Shelly -> kept ID (last read)
         # Device whose backup is being restored (one at a time): nothing else touches it meanwhile
@@ -1098,12 +1140,12 @@ class ManagerCore:
         self._rechecks: set[str] = set()
         self._backup_download = Pending()  # prepared download of one backup
         self._backup_import = Pending()  # staged backup file of an import
-        # (firmware ID, version) -> running provide task (single flight)
-        self._provisions: dict[tuple[str, str], asyncio.Future[tuple[str, str, int]]] = {}
-        # (firmware ID, version) -> devices waiting for that provide task (full and
+        # Offered file (ProvideKey) -> running provide task (single flight)
+        self._provisions: dict[ProvideKey, asyncio.Future[tuple[str, str, int]]] = {}
+        # Offered file (ProvideKey) -> devices waiting for that provide task (full and
         # single-device checks alike); all of them show "downloading" while it downloads
-        self._provision_waiters: dict[tuple[str, str], set[str]] = {}
-        self._fetching: set[tuple[str, str]] = set()  # provide tasks that are downloading right now
+        self._provision_waiters: dict[ProvideKey, set[str]] = {}
+        self._fetching: set[ProvideKey] = set()  # provide tasks that are downloading right now
         # Answers of Home Assistant reused by single checks (see _ha_cached; memory only):
         # key ("devices", "batteries", "areas") -> (time.monotonic when its request
         # started, answer); the timer that drops it after HA_CACHE_S; the read running
@@ -1561,24 +1603,13 @@ class ManagerCore:
         """HA device IDs with a battery sensor of the Shelly integration (entity
         registry: platform shelly, unique ID "<mac>-<component>-battery" – Gen1
         device_0, Gen2+ devicepower:0; Home Assistant removes it for externally
-        powered devices). Home Assistant does not hand out the sleep period of its
+        powered devices; see battery_sensor). Home Assistant does not hand out the sleep period of its
         config entry over the API, so this sensor is the only hint of a battery
         device that never answered the app. Only this set is kept, not the entity
-        registry. Raises like _ha_list."""
+        registry; its other entries are dropped while the answer is read
+        (HA_REQUEST_HOOKS). Raises like _ha_list."""
         entities = await self._ha_list("config/entity_registry/list")
-        found = set()
-        for entity in entities:
-            if not isinstance(entity, dict) or entity.get("platform") != "shelly":
-                continue
-            unique_id, device_id = entity.get("unique_id"), entity.get("device_id")
-            if (
-                isinstance(unique_id, str)
-                and unique_id.endswith("-battery")
-                and str(entity.get("entity_id") or "").startswith("sensor.")
-                and isinstance(device_id, str)
-            ):
-                found.add(device_id)
-        return frozenset(found)
+        return frozenset(entity["device_id"] for entity in entities if battery_sensor(entity))
 
     async def _ha_setup_state(self) -> tuple[list[Any], list[Any]]:
         """Config entries of the Shelly integration (config_entries/get; ignored
@@ -1910,7 +1941,8 @@ class ManagerCore:
         kind "all": only while nothing else runs (scan_blocker: no single-device check,
         installation, Reload Device Info, restore, store or backup import or run of a schedule). kind
         "device": not during the full check or a store or backup import, and not for a device that is
-        being checked, installed, reloaded, restored or restarted from the app – other devices
+        being checked, installed, reloaded, restored or restarted from the app or whose settings
+        are being written (setting_actions) – other devices
         may be checked or installed at the same time; while a schedule runs only
         single-device checks start. Raises ShellyError otherwise."""
         if kind != "device":
@@ -1945,6 +1977,8 @@ class ManagerCore:
             raise ShellyError(BLOCKER_TEXTS[BLOCK_INSTALLING])
         if device_id in self.restarting:
             raise ShellyError(BLOCKER_TEXTS[BLOCK_RESTARTING])
+        if device_id in self.setting_actions:
+            raise ShellyError(BLOCKER_TEXTS[BLOCK_SETTING])
         self.device_checks[device_id] = "queued"
         self.activity[device_id] = ACTIVITY_WAITING
         self.keep_section(device_id)
@@ -2051,6 +2085,12 @@ class ManagerCore:
             limit = None if job is not None and job["id"] == device_id and not job["finished"] else RESTART_END_S
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(ended.wait(), limit)
+
+    async def settings_end(self, device_id: str) -> None:
+        """Wait until no write of the settings of the device runs (setting_actions): the full
+        check reads the device only then. No limit: every write ends, its requests have limits."""
+        while device_id in self.setting_actions:
+            await self._settings_ended.setdefault(device_id, asyncio.Event()).wait()
 
     def edit_blocker(self, device_id: str) -> str | None:
         """Why the settings of the device cannot be read or changed now (BLOCK_* code;

@@ -45,6 +45,7 @@ BOOLS = (
     "default_config_passwords_store",
     "ha_sensors",
     "ha_sensor_details",
+    "ha_install_event",
 )
 # Options with a fixed list of values; the first value is the default
 CHOICES = {
@@ -57,7 +58,8 @@ CHOICES = {
 # the stored keys at once, see Backups.options_saved). A save that changes only these stores
 # them and keeps the app running. Switching off the password storage of default configurations
 # (or their management) deletes the stored passwords at once as well. The sensors in Home
-# Assistant follow their two options at once (main.run_ha_sensors, main.run_ha_events).
+# Assistant follow their two options at once (main.run_ha_sensors, main.run_ha_events), the
+# install event is judged when it arrives (Installs.install_from_ha).
 NO_RESTART = frozenset(
     {
         "base_color",
@@ -67,6 +69,7 @@ NO_RESTART = frozenset(
         "default_config_passwords_store",
         "ha_sensors",
         "ha_sensor_details",
+        "ha_install_event",
     }
 )
 DEFAULTS = {
@@ -92,6 +95,9 @@ DEFAULTS = {
     # while the sensors are on (stored as given either way)
     "ha_sensors": False,
     "ha_sensor_details": False,
+    # An event of Home Assistant installs the stable updates that are ready: off; effective only
+    # while the sensors are on, like the device list
+    "ha_install_event": False,
     "restrict_downloads_to_devices": True,
     "max_parallel_installs": 5,
     **{key: values[0] for key, values in CHOICES.items()},
@@ -228,6 +234,22 @@ def needs_restart(changed: list[str]) -> bool:
     """True if a save of these changed keys must restart the app (any key outside NO_RESTART,
     including "host_port"); an empty list needs none."""
     return any(key not in NO_RESTART for key in changed)
+
+
+def deletes_secrets(options: dict[str, Any], changes: dict[str, Any]) -> bool:
+    """True if a save of these changes deletes stored secrets at once (see NO_RESTART): the
+    keys of device backups ("backup_keys_store" switched off) or the passwords of default
+    configurations (stored only while both of their options are on, one of them switched off).
+    Such a save needs the confirmation of the user."""
+    current = with_defaults(options)
+
+    def off(key: str) -> bool:
+        """The option is on now and switched off by the changes."""
+        return current.get(key) is True and changes.get(key) is False
+
+    passwords = ("default_config_manage", "default_config_passwords_store")
+    kept = all(current.get(key) is True for key in passwords)
+    return off("backup_keys_store") or (kept and any(off(key) for key in passwords))
 
 
 def _validate(key: str, value: Any) -> Any:

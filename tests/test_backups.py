@@ -13,9 +13,11 @@ import json
 import os
 import re
 import secrets
+import threading
 import time
 import zipfile
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 
 import backup_store
 import data_paths
@@ -735,6 +737,116 @@ async def test_restore_reports_a_device_that_stops_answering(one):
     with pytest.raises(AuthError):
         one.rpc = lambda *_a: (_ for _ in ()).throw(AuthError("The Shelly rejected the password"))
         await shelly_backup.restore(target_of(one), backup, ["settings"], lambda _s: None)
+
+
+@pytest.mark.parametrize("phase", ["read", "write", "verify"])
+async def test_restore_has_an_overall_time_limit(one, monkeypatch, phase):
+    """A device that answers every request, but ever so slowly: before anything is written the
+    restore ends with an error; while it is written the rest is left out and the result read
+    back; while the result is read nothing counts as confirmed."""
+    backup = await shelly_backup.read(target_of(one))
+    one.config["switch:0"]["initial_state"] = "on"
+    one.config["wifi"]["sta"]["ssid"] = "Guest"
+    monkeypatch.setattr(shelly_backup, "RESTORE_S", 0.2)
+    real, slow = one.rpc, {"read": "Shelly.GetConfig", "write": "WiFi.SetConfig", "verify": "Shelly.GetConfig"}[phase]
+    seen = []
+
+    async def rpc(method, params=None):
+        seen.append(method)
+        if method == slow and (phase != "verify" or "WiFi.SetConfig" in seen):
+            await asyncio.sleep(5)
+        return await real(method, params)
+
+    one.rpc = rpc
+    if phase == "read":
+        with pytest.raises(ShellyError, match=f"^{shelly_backup.RESTORE_SLOW_READ}$"):
+            await shelly_backup.restore(target_of(one), backup, ["settings", "network"], lambda _s: None)
+        assert not any(method.endswith("SetConfig") for method in seen)
+        return
+    result = await shelly_backup.restore(target_of(one), backup, ["settings", "network"], lambda _s: None)
+    settings, network = result["parts"]
+    assert one.config["switch:0"]["initial_state"] == "off" and result["restart"] is None
+    if phase == "write":
+        assert result["lost"] == shelly_backup.RESTORE_SLOW_WRITE and result["confirmed"] is True
+        assert settings["open"] == [] and [o["key"] for o in network["open"]] == ["wifi · sta.ssid"]
+    else:
+        assert result["lost"] == shelly_backup.RESTORE_SLOW_VERIFY and result["confirmed"] is False
+
+
+@pytest.mark.parametrize("stop", ["deadline", "lost", "answer"])
+async def test_stopped_restore_starts_only_completely_written_scripts(one, monkeypatch, stop):
+    """A restore stopped while it writes a script (time limit, no answer to a part of the code or to
+    the last request of the script): the scripts written before and the equal ones start, the
+    interrupted one and those not reached stay stopped and are listed as open."""
+    long_code = "let x = 'a';\n" * 400
+    for number, name in enumerate(("done.js", "long.js", "next.js"), 5):
+        one.scripts[number] = {"name": name, "enable": False, "running": True, "code": long_code + name}
+    backup = await shelly_backup.read(target_of(one))
+    for number in (5, 6, 7):
+        one.scripts[number].update(code="old", running=number == 6)  # the interrupted one ran its old code
+    one.scripts[1]["running"] = False  # equal to the backup, stopped
+    monkeypatch.setattr(shelly_backup, "RESTORE_S", 0.3)
+    real, started = one.rpc, []
+
+    async def rpc(method, params=None):
+        if method == "Script.Start":
+            started.append(params["id"])
+        interrupted = method == ("Script.SetConfig" if stop == "answer" else "Script.PutCode") and params["id"] == 6
+        if interrupted and stop == "answer":
+            await real(method, params)  # applied, only the answer is missing
+        if interrupted and (stop == "answer" or params["append"]):
+            if stop == "deadline":
+                await asyncio.sleep(5)
+            raise TimeoutError()
+        return await real(method, params)
+
+    one.rpc = rpc
+    result = await shelly_backup.restore(target_of(one), backup, ["scripts"], lambda _s: None)
+    assert result["lost"] == (shelly_backup.RESTORE_SLOW_WRITE if stop == "deadline" else "TimeoutError")
+    assert result["confirmed"] is True and sorted(started) == [1, 5] and result["running"] == 2
+    assert [one.scripts[i]["running"] for i in (1, 5, 6, 7)] == [True, True, False, False]
+    assert one.scripts[5]["code"] == long_code + "done.js" and one.scripts[7]["code"] == "old"
+    assert (one.scripts[6]["code"] == long_code + "long.js") is (stop == "answer")
+    part = result["parts"][0]
+    assert part["total"] == 3 and sorted(o["key"] for o in part["open"]) == ["long.js", "next.js"]
+
+
+async def test_timeout_of_one_request_is_not_the_time_limit_of_the_restore(one):
+    """A single request without an answer stays a lost connection (TimeoutError)."""
+    backup = await shelly_backup.read(target_of(one))
+    one.config["switch:0"]["initial_state"] = "on"
+    real = one.rpc
+
+    async def rpc(method, params=None):
+        if method == "Switch.SetConfig":
+            raise TimeoutError()
+        return await real(method, params)
+
+    one.rpc = rpc
+    result = await shelly_backup.restore(target_of(one), backup, ["settings"], lambda _s: None)
+    assert result["lost"] == "TimeoutError" and result["confirmed"] is True
+
+
+def test_key_derivations_are_limited(monkeypatch):
+    """At most DERIVE_PARALLEL passwords are derived at the same time (32 MiB each); every
+    one gets its turn, also after a failed one."""
+    lock, running, most = threading.Lock(), [0], [0]
+
+    def scrypt(_password, **_params):
+        with lock:
+            running[0] += 1
+            most[0] = max(most[0], running[0])
+        time.sleep(0.02)
+        with lock:
+            running[0] -= 1
+        if _password == b"bad":
+            raise ValueError("bad")
+        return b"k" * backup_store.KEY_BYTES
+
+    monkeypatch.setattr(backup_store.hashlib, "scrypt", scrypt)
+    with ThreadPoolExecutor(8) as pool:
+        jobs = [pool.submit(backup_store.derive_key, "bad" if n % 4 == 0 else "good", b"s" * 16) for n in range(12)]
+    assert sum(job.exception() is None for job in jobs) == 9 and most[0] == backup_store.DERIVE_PARALLEL
 
 
 def failing(device, method, error):

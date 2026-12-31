@@ -3,7 +3,19 @@
 
 from types import SimpleNamespace
 
-from features.base import FEATURES, FULL, IDLE, MISSING, OVERFLOW_JS, check, menu_items, open_page, pick_filter
+from features.base import (
+    FEATURES,
+    FULL,
+    IDLE,
+    MISSING,
+    OVERFLOW_JS,
+    check,
+    menu_items,
+    open_page,
+    pick_filter,
+    tip_text,
+    wait_until,
+)
 from features.devices import (
     _action_popups,
     _battery,
@@ -29,20 +41,41 @@ from features.devices import (
 from features.firmware_tab import _downgrade, _firmware_delete_and_upload, _firmware_tab, _sorting_and_downgrade
 from features.logs import _logs
 
+# Browser storage: only "Downgrade" chosen in "Action icons" (devices.js)
+DOWNGRADE_ICON = """localStorage.setItem("shelly-firmware-manager:actionIcons", JSON.stringify({order: ["downgrade"], hidden: []}));"""
 
-def firmware_store(browser, out):
+
+def _reason_on_tap(c):
+    """Phones: a tap on a greyed-out action icon (Downgrade without a stored older version) shows its reason."""
+    row = c.f.locator("#dev-cards tr", has_text="Hall").first
+    row.locator("td.c-details summary").click()
+    icon = row.locator(".act-strip.labeled button", has_text="Downgrade")
+    icon.scroll_into_view_if_needed()
+    icon.tap(force=True)   # disabled: Playwright would wait for it to be usable
+    wait_until(lambda: tip_text(c.f))
+    tip = tip_text(c.f) or ""
+    check(f"{c.case}: tap on the greyed-out Downgrade icon shows the reason", icon.is_disabled() and tip.startswith("Downgrade\n")
+          and "No older version" in tip, tip)
+
+
+def firmware_store(browser, out, phone):
     """Device list, downgrade, Firmware tab and Logs tab – one helper per area (the last
-    case changes the demo state). Quick: a phone (embedded) and a desktop viewport;
-    --full adds 430 px dark and 1440 px light."""
+    case changes the demo state). Two suites run at the same time, each with its own demos:
+    phone True the phone viewports (360 px embedded, --full also 430 px dark) and the soft
+    edges of the table, False the desktop ones (1440 px dark, --full also light)."""
     cases = (((360, "light", True), (430, "dark", False), (1440, "dark", False), (1440, "light", False)) if FULL
              else ((360, "light", True), (1440, "dark", False)))
-    _touch_fade(browser, out)
+    if phone:
+        _touch_fade(browser, out)
     for index, (width, scheme, embedded) in enumerate(cases):
+        if (width <= 700) != phone:
+            continue
         last = index == len(cases) - 1
         case = f"features-{width}-{scheme}{'-embedded' if embedded else ''}"
         entry = "Downgrade"
         if index == 0:   # No stored older version (demo "idle") -> entry disabled, no dialog
-            ctx, page, f, errors = open_page(browser, IDLE, width, scheme, embedded)
+            ctx, page, f, errors = open_page(browser, IDLE, width, scheme, embedded, init=DOWNGRADE_ICON)
+            _reason_on_tap(SimpleNamespace(case=case, f=f))
             items = dict(menu_items(f, "Hall"))
             check(f"{case}: downgrade disabled without a stored older version", items.get(entry) is True, str(items))
             ctx.close()

@@ -61,8 +61,11 @@ const CLIENT = (() => {
   const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join("");
   saveLocal("default-config-client", id); return id;
 })();
-// Password lost: what the Shelly itself offers (the button held for 30 seconds)
-const LOST = () => t("Password lost: only holding the button on the device itself for 30 seconds removes the default configuration – it returns the device to its true factory settings.");
+/** How a Shelly is reset to its true factory settings (each model has its own way; the time is an example). */
+export const resetHow = () => t("How this reset works depends on the model – see its manual, for example holding the button for 30 seconds.");
+// Password lost: what the Shelly itself offers
+const LOST = () => t("Password lost: only a reset to the true factory settings on the device itself removes the default configuration.")
+  + " " + resetHow();
 const STORED = () => t("Stored in this app · used automatically");
 /** Hint below a password field: whether this app keeps it, and the way back without it. */
 function passwordHint(first) {

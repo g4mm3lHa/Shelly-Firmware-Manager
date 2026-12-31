@@ -56,14 +56,16 @@ check, version match, backend tests, optionally the UI checks against the demo s
 ```
 tools/dev/check.sh          # lint + build check + backend tests (seconds)
 tools/dev/check.sh build    # rebuild app/static from ui-src first
+tools/dev/check.sh changed  # while working: only the changed files and their tests
 tools/dev/check.sh ui       # ... + UI quick matrix and feature checks (about two minutes)
-tools/dev/check.sh full     # ... + full UI matrix, all feature viewports and the layout gate
+tools/dev/check.sh full     # ... + full UI matrix, all feature viewports and the layout gate, and the branch coverage of the app modules
 ```
 
 `tools/dev/` also works offline with the bundled wheels (see `tools/dev/README.md`).
 Tool settings (ruff, mypy, pytest) are in `pyproject.toml`, the ESLint rules of the UI
 in `tools/dev/eslint.config.mjs`. The same checks run in the CI workflow on every push
-and pull request, except ESLint, which runs locally only (it needs Node).
+and pull request, except ESLint and the comparison of the built UI files with a new build,
+which run locally only (they need Node).
 
 ## App image
 

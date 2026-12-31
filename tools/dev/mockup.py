@@ -4,7 +4,7 @@
       Scratch copy of the committed repository (git archive HEAD) in DIR; change ui-src there.
   tools/dev/run.sh python3 tools/dev/mockup.py sheet OUT.png LABEL=DIR [LABEL=DIR ...] [options]
       Per variant: rebuild app/static from DIR/ui-src, capture every shot at 1440 px, 412 px and
-      360 px embedded (like the app inside HA), then write ONE labelled contact sheet OUT.png
+      360 px embedded (like the app inside HA; several captures at a time), then write ONE labelled contact sheet OUT.png
       (a row per shot and variant, columns = viewports). Only this sheet needs to be looked at.
 
 Options of "sheet" (capture.py semantics): --shot NAME=STEPS (repeatable; default: the four
@@ -16,6 +16,7 @@ import os
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
@@ -23,6 +24,8 @@ from PIL import Image, ImageDraw, ImageFont
 ROOT = Path(__file__).resolve().parents[2]
 # (capture.py options, file tag, scale of the sheet relative to CSS pixels)
 VIEWPORTS = (("--widths 1440", "1440", 0.7), ("--widths 412", "412", 1.0), ("--widths 360 --embedded", "360-embedded", 1.0))
+# Captures at the same time (each has its own demo and browser)
+CAPTURE_JOBS = 3
 GAP, LABEL_H, BG, FG = 16, 22, (245, 245, 245), (20, 20, 20)
 
 
@@ -43,13 +46,14 @@ def build(copy):
     subprocess.run([sys.executable, "tools/build_ui.py"], cwd=copy, env=env, check=True, capture_output=True)
 
 
-def capture(copy, shots_dir, extra):
-    """Run capture.py of the scratch copy for the three viewports."""
-    for options, _tag, _scale in VIEWPORTS:
-        proc = subprocess.run([sys.executable, str(ROOT / "qa" / "capture.py"), str(shots_dir), "--root", str(copy),
-                               *options.split(), *extra], capture_output=True, text=True)
-        if proc.returncode:  # overflow or page error: show the FAIL lines, the sheet is still made
-            print("\n".join(line for line in proc.stdout.splitlines() if line.startswith("FAIL")) or proc.stderr[-600:])
+def capture(label, copy, shots_dir, options, extra):
+    """Run capture.py on a scratch copy for one viewport (options); returns the lines to show."""
+    proc = subprocess.run([sys.executable, str(ROOT / "qa" / "capture.py"), str(shots_dir), "--root", str(copy),
+                           *options.split(), *extra], capture_output=True, text=True)
+    if not proc.returncode:
+        return []
+    # overflow or page error: show the FAIL lines, the sheet is still made
+    return [f"{label}: {line}" for line in proc.stdout.splitlines() if line.startswith("FAIL")] or [f"{label}: {proc.stderr[-600:]}"]
 
 
 def sheet(out, variants, shot_names, extra):
@@ -57,10 +61,16 @@ def sheet(out, variants, shot_names, extra):
     font = ImageFont.load_default(size=14)
     rows = []  # (label, [images])
     with tempfile.TemporaryDirectory(prefix="sfm-mock-") as tmp:
-        for label, copy in variants:
+        for _label, copy in variants:
             build(copy)
+        with ThreadPoolExecutor(CAPTURE_JOBS) as pool:
+            jobs = [pool.submit(capture, label, copy, Path(tmp) / label, options, extra)
+                    for label, copy in variants for options, _tag, _scale in VIEWPORTS]
+        for job in jobs:  # all done; the lines of each capture in the order of the sheet
+            for line in job.result():
+                print(line)
+        for label, _copy in variants:
             shots = Path(tmp) / label
-            capture(copy, shots, extra)
             for name in shot_names:
                 images = []
                 for _options, tag, scale in VIEWPORTS:

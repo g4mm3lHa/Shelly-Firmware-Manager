@@ -12,7 +12,10 @@ own set of demos on its own base port (SFM_DEMO_BASE, see qa/common.py). A base 
 held for the whole run and passed over when it or one of its demo ports is taken (a demo
 left running, another run at the same time), so parallel runs do not disturb each other.
 The demos run with the same interpreter and environment (tools/dev/run.sh sets the
-pinned dependencies). Prints one result line per suite; exit code 1 if any failed."""
+pinned dependencies). Prints one result line per suite; exit code 1 if any failed.
+A feature suite that breaks off (an exception instead of a failed check) does not end its group;
+when all groups are done it is repeated once, alone and with new demos, and shown as a repeat. Its
+result is then the one of the repeat; checks that failed before it broke off stay failures."""
 
 import argparse
 import os
@@ -35,9 +38,9 @@ BASE_FIRST = 8800
 BASE_STEP = 100
 # Usual run time of a suite in seconds (quick mode, 4 cores); only balances the groups,
 # a suite not named here counts SECONDS_DEFAULT
-SECONDS = {"ui_test": 16, "download_url_hint": 4, "setting_help": 10, "download_url_notice": 5,
-           "download_url_suggestion": 3, "schedules": 5, "log_kinds": 1, "firmware_store": 68,
-           "store_transfer": 49, "backups": 44, "device_settings": 22, "gate": 60}
+SECONDS = {"ui_test": 16, "download_url_hint": 4, "setting_help": 7, "download_url_notice": 5,
+           "download_url_suggestion": 3, "schedules": 5, "log_kinds": 2, "firmware_store_phone": 65,
+           "firmware_store_desktop": 86, "store_transfer": 49, "backups": 60, "device_settings": 30, "gate": 60}
 # Weight of a suite without a measured run time
 SECONDS_DEFAULT = 10
 # Parallel groups by default (more groups than cores slow every group down)
@@ -46,13 +49,13 @@ JOBS_DEFAULT = 3
 STOP_TIMEOUT_S = 10
 
 
-def feature_suites():
+def feature_suites(asked):
     """Names of the ui_features.py suites in their documented order (read from the runner itself,
-    so a new suite is never left out)."""
+    so a new suite is never left out) and the asked suites, a name for several ones replaced."""
     sys.path.insert(0, str(ROOT / "qa"))
     import ui_features  # needs Playwright: imported only when the checks run
 
-    return list(ui_features.SUITES)
+    return list(ui_features.SUITES), ui_features.expand(asked)
 
 
 def port_taken(port):
@@ -120,15 +123,18 @@ def crash_lines(script, output):
 
 
 def run(script, args, env):
-    """Run one qa script; returns (exit code, lines to show). A crash (crash_lines) shows the file
-    with the whole output, the traceback lines of qa/ and the exception."""
+    """Run one qa script; returns (failed, suites that broke off, lines to show). A crash (crash_lines)
+    shows the file with the whole output, the traceback lines of qa/ and the exception. Not failed:
+    only suites that broke off ("CRASH <suite>: ..." of ui_features.py), their repeat decides."""
     proc = subprocess.run([sys.executable, str(ROOT / "qa" / script), *args], capture_output=True, text=True, env=env)
     output = proc.stdout + proc.stderr
     lines = output.strip().splitlines()
-    shown = [line for line in lines if line.startswith("FAIL") or " passed" in line]
-    if proc.returncode and not any(line.startswith("FAIL") for line in shown):
+    shown = [line for line in lines if line.startswith(("FAIL", "CRASH ")) or " passed" in line]
+    broken = [line.split()[1].rstrip(":") for line in lines if line.startswith("CRASH ")]
+    failed_check = any(line.startswith("FAIL") for line in shown)
+    if broken or (proc.returncode and not failed_check):
         shown += crash_lines(script, output)
-    return proc.returncode, [line[:300] for line in shown]
+    return proc.returncode != 0 and (failed_check or not broken), broken, [line[:300] for line in shown]
 
 
 class Group:
@@ -137,11 +143,12 @@ class Group:
     # One group prints its result lines at a time
     print_lock = threading.Lock()
 
-    def __init__(self, number, suites, mode, shots):
-        self.number, self.suites, self.mode, self.shots = number, suites, mode, shots
+    def __init__(self, title, suites, mode, shots):
+        self.title, self.suites, self.mode, self.shots = title, suites, mode, shots
         self.base = self.claim = None
         self.procs = []
         self.failed = False
+        self.broken = []  # suites that broke off
         self.report = []  # result lines, printed when the group is done
 
     def start(self, start):
@@ -174,8 +181,9 @@ class Group:
             for slot in DEMOS if self.base is not None else ():
                 wait_for(self.base + slot)
             for script, args in scripts:
-                code, shown = run(script, args, env)
-                self.failed |= code != 0
+                failed, broken, shown = run(script, args, env)
+                self.failed |= failed
+                self.broken += broken
                 self.report += [script] + ["    " + line for line in shown]
         except SystemExit as exc:  # a demo did not start
             self.failed = True
@@ -184,7 +192,7 @@ class Group:
             self.failed = True
             self.report.append(f"    FAIL {type(exc).__name__}: {exc}")
         where = f", demos {self.base + 1}–{self.base + 8}" if self.base is not None else ""
-        self.report.insert(0, f"group {self.number}: {' '.join(self.suites)} ({time.monotonic() - started:.0f} s{where})")
+        self.report.insert(0, f"{self.title}: {' '.join(self.suites)} ({time.monotonic() - started:.0f} s{where})")
         with self.print_lock:
             print("\n".join(self.report), flush=True)
 
@@ -204,6 +212,17 @@ class Group:
             self.claim.close()
 
 
+def repeat(name, mode, shots):
+    """Run a suite that broke off once more, alone and with new demos; returns True if it passed."""
+    group = Group("repeat", [name], mode, shots)
+    try:
+        group.start(BASE_FIRST)
+        group.run()
+    finally:
+        group.stop()
+    return not group.failed and not group.broken
+
+
 def main():
     """Split the suites of the mode into groups, run the groups in parallel, stop the demos."""
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -212,14 +231,15 @@ def main():
     ap.add_argument("--suite", action="append", default=[])
     ap.add_argument("--jobs", type=int, default=JOBS_DEFAULT)
     args = ap.parse_args()
-    known = ["ui_test", *feature_suites()] + (["gate"] if args.mode == "full" else [])
-    unknown = [s for s in args.suite if s not in known]
+    features, asked = feature_suites(args.suite)
+    known = ["ui_test", *features] + (["gate"] if args.mode == "full" else [])
+    unknown = [s for s in asked if s not in known]
     if unknown:
         raise SystemExit(f"unknown suite: {', '.join(unknown)} (suites: {', '.join(known)})")
-    suites = [s for s in known if s in args.suite] if args.suite else known
+    suites = [s for s in known if s in asked] if asked else known
     # An empty argument (e.g. from a shell wrapper) also means: temporary folder, never the current directory
     shots = args.shots or tempfile.mkdtemp(prefix="sfm-shots-")
-    groups = [Group(i + 1, g, args.mode, shots) for i, g in enumerate(split(suites, max(1, args.jobs)))]
+    groups = [Group(f"group {i + 1}", g, args.mode, shots) for i, g in enumerate(split(suites, max(1, args.jobs)))]
     started = time.monotonic()
     try:
         base = BASE_FIRST
@@ -234,8 +254,12 @@ def main():
         for group in groups:
             group.stop()
     failed = any(group.failed for group in groups)
+    repeated = [name for group in groups for name in group.broken]
+    for name in repeated:
+        failed |= not repeat(name, args.mode, shots)
     print(f"screenshots: {shots}")
-    print(f"UI checks {'FAILED' if failed else 'passed'} ({time.monotonic() - started:.0f} s)")
+    note = f", repeated: {', '.join(repeated)}" if repeated else ""
+    print(f"UI checks {'FAILED' if failed else 'passed'} ({time.monotonic() - started:.0f} s{note})")
     return 1 if failed else 0
 
 

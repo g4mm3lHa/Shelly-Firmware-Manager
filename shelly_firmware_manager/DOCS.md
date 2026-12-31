@@ -90,7 +90,7 @@ Only original Shelly firmware is supported; see [Known limitations](#known-limit
 All options are in the app's **Settings** tab; the app stores them itself. Saving restarts
 the app, except when only **Base colour**, **Store keys of device backups**, **Devices
 backed up at the same time (device backups)**, **Manage default configurations**, **Store
-passwords of default configurations**, **Sensors in Home Assistant** or **Device list in the update sensor** changed. The **Configuration** tab of the app page in Home Assistant only points to the
+passwords of default configurations**, **Sensors in Home Assistant**, **Device list in the update sensor** or **Start installations with an event** changed. The **Configuration** tab of the app page in Home Assistant only points to the
 **Settings** tab: Home Assistant shows no links there, and the one field you see has no
 effect. Its **Network** section shows the host port of the download server; you can
 change it there or with **Host port** in the **Settings** tab.
@@ -116,6 +116,7 @@ change it there or with **Host port** in the **Settings** tab.
 | Store passwords of default configurations | off | on / off | Only with **Manage default configurations** (greyed out otherwise): stores the password of every default configuration you set encrypted in this app; replacing and removing then need no input. Switching it on asks for a confirmation (whoever can read the data of the app can decrypt them); switching it off deletes the stored passwords after a confirmation |
 | Sensors in Home Assistant | off | on / off | Shows the number of available updates, the time of the last check and whether the app is working as three entities in Home Assistant (see [Sensors in Home Assistant](#sensors-in-home-assistant)). Applies without a restart; off removes them |
 | Device list in the update sensor | off | on / off | Only with **Sensors in Home Assistant** (greyed out otherwise): adds name, installed and available version of each device with an update to the update sensor. The names then also appear in Home Assistant and its history |
+| Start installations with an event | off | on / off | Only with **Sensors in Home Assistant** (greyed out otherwise): the event `shelly_firmware_manager_install` installs the stable updates that are ready, without asking again (see [Sensors in Home Assistant](#sensors-in-home-assistant)). Switching it on asks you to accept the risk. Applies without a restart |
 | Max. log size (entries) | 1000 | 100–3000 | Size limit of the activity log |
 | Log retention (days) | 90 | 1–365 | Age limit of the activity log |
 | Max. parallel installations | 5 | 1–20 | How many installations (and password changes) run at the same time; further approvals wait |
@@ -163,9 +164,11 @@ server (choose a device or let the app take the first reachable one). The result
 below the field until the address or the host port changes. On failure the dialog names the error and
 the common causes: a wrong IP address, a changed or switched-off host port, or a
 firewall or separate network (VLAN, guest Wi-Fi) between the Shellys and Home Assistant.
-Save a changed address first; Gen1 devices cannot run the test. A firmware file that a
-Shelly downloaded completely from the download server during an installation counts as
-a passed test as well (no extra traffic; a partial download or a mere size query never
+Save a changed address first; Gen1 devices cannot run the test.
+The app also runs this test itself when a Gen2+ Shelly failed to fetch the firmware: with that
+Shelly, before it reports the failed installation. The message then ends with the result.
+A firmware file that a Shelly downloaded completely from the download server during an
+installation counts as a passed test as well (no extra traffic; a partial download or a mere size query never
 counts); like the test result it is forgotten when the address or the host port changes.
 While neither succeeded, the installation dialog shows a yellow **Download server** line
 with **Test now** (for one Shelly it preselects that Shelly, if it can run the test; you
@@ -268,6 +271,11 @@ address and logs a warning if they do, an error if not. While one is still reach
 its actions and a single check work as usual. **Remove from list** in the row menu
 deletes the device and its stored password from the app after a confirmation; it also
 leaves every schedule (a schedule without devices is switched off).
+
+For a device that never answered the app nothing was read. Once it is no longer in Home Assistant
+(also when it is disabled there), the next check removes it from the list and logs it. A password
+stored for it is deleted, and it leaves every schedule (one without devices is switched off).
+All other removed devices stay until **Remove from list**.
 
 **Not reachable:** the device details of a device that did not answer its last check
 explain the common causes (battery device asleep, another network than Home Assistant,
@@ -782,6 +790,9 @@ if it is the oldest one. The pin marks a backup as **Kept**: it is never removed
 automatically and does not count. The bin deletes a backup after a confirmation. A device removed from Home
 Assistant keeps its backups but gets no new ones.
 
+A backup also holds the call parameters of the Shelly's schedules and the bodies of its webhooks,
+as they are on the device. They can contain tokens or other secrets.
+
 **Restore** reads the device and compares it with the backup. You choose the parts
 (device settings, scripts, schedules, webhooks; Gen1: settings, actions); **Show
 differences** lists what would change, with the names the Shelly uses. A chosen part is
@@ -795,6 +806,14 @@ stored now. A backup can only be restored to the device it was made on (MAC addr
 model), and no backup is stored while another Shelly answers at the device's address; a different firmware version is allowed, settings it does not know are skipped
 and named. Afterwards the app reads the device again and shows per part what was applied;
 the device restarts if a setting needs it.
+
+A restore of an app backup has 10 minutes for reading and writing, and another 10 minutes for
+the restart and reading back. If writing runs out of time, the rest is left out and the device is
+not restarted; the result shows what was applied. After such a stop, or a lost connection, the app
+starts only scripts that were completely written or already equal. A script interrupted while it
+was written stays stopped and is listed as not applied: its code on the device is incomplete, so
+restore again before the device restarts (it may start at boot). The old code is in the backup
+**Before restore**.
 
 The download icon saves one backup as a file (`.sfmb`). The app generates a password,
 shows it once and seals the file with it – without the password the file cannot be
@@ -843,6 +862,11 @@ that was just installed final: the Shelly can then no longer fall back to the pr
 itself. Check the device first, and leave some time between a scheduled installation and a
 schedule with device backups. Restoring a device backup may have the same effect. App backups
 are not affected.
+
+A schedule with device backups therefore leaves out a Shelly with firmware 2.2.2 or later whose
+installation by this app was confirmed less than 30 minutes ago. The log names it, no app backup is
+made instead, and the next run includes it. The 30 minutes are an assumption: Shelly names no time.
+**Back up now** is not affected.
 
 **The key:** without a key a device backup cannot be restored. With **Store keys of
 device backups** off (default) the result dialog shows the key of each device, with a
@@ -960,8 +984,9 @@ While the password of such a device is stored here, its menu entry stays, greyed
 supported by this device"; the password is kept.
 
 A default configuration also holds the Wi-Fi access data: remove it before you pass the device
-on. If the password is lost, only the device itself helps: hold its button for 30 seconds –
-this returns it to its true factory settings and removes the default configuration.
+on. If the password is lost, only a reset to the true factory settings on the device itself
+removes the default configuration. How this reset works depends on the model – see its manual,
+for example holding the button for 30 seconds.
 
 While the device is installed, checked, backed up, restored or restarted, while a run of
 **Back up now** or a schedule runs, or while its certificate needs your review, the dialog is
@@ -1075,6 +1100,8 @@ and offers **Restart now** for exactly these. If Home Assistant uses a Shelly as
 it turns Bluetooth on again; the dialog warns about it. A run of one setting writes one log entry (kind
 **Setting**) that opens to the result of each device; its colour follows the worst result.
 
+Devices removed from Home Assistant are left out of **Device settings**.
+
 **HTTPS certificate** sets up a certificate on each chosen Shelly (Gen2 or later, firmware 2.0 or
 later, not battery devices, reached over HTTP; one that has HTTPS on but is reached over HTTP is listed
 with "replaces its present certificate", one reached over HTTPS is folded as not possible). Every Shelly gets its own key and certificate, the key travels
@@ -1108,7 +1135,7 @@ values stay until Home Assistant restarts. Applies without a restart of the app.
 
 An automation can start a check with the event `shelly_firmware_manager_check`. The app checks
 all devices (log user **Home Assistant**), at most every 15 minutes; an event during that time or
-while the app works is discarded (one log entry per 15 minutes). The event never installs.
+while the app works is discarded (one log entry per 15 minutes). The check event never installs.
 Automations and scripts fire events without an administrator; firing it by hand over
 `POST /api/events` needs one.
 
@@ -1132,6 +1159,39 @@ automation:
       - action: notify.notify
         data:
           message: "Shelly updates available: {{ states('sensor.shelly_firmware_manager_updates') }}"
+```
+
+**Installing with an event:** with **Start installations with an event** on (same card, only with
+**Sensors in Home Assistant**), the event `shelly_firmware_manager_install` installs updates. Its
+data is ignored.
+
+**Risk:** any Home Assistant automation or script can then start installations without asking
+again, and the devices restart. Switching the option on therefore asks you to accept this.
+
+- **What is installed:** the devices counted by `sensor.shelly_firmware_manager_updates` whose file
+  is ready, each bound to the SHA-256 of that file (log user **Home Assistant**).
+- **Left out:** beta versions, downgrades, held-back versions, scheduled installations, battery
+  devices, devices whose last installation failed (until their next check), stored versions offered
+  without the server's answer, and devices whose installation is blocked.
+- **Limits:** at most one start every 15 minutes, counted apart from the check event. The event is
+  ignored while a check, schedule run, import, restore, reload or installation runs.
+- **Result:** each installation is logged as usual, **Back up before every installation** applies, and
+  Home Assistant shows one notification with the sum.
+
+```yaml
+automation:
+  - alias: Install Shelly updates on Sunday night
+    triggers:
+      - trigger: time
+        at: "03:00:00"
+    conditions:
+      - condition: time
+        weekday: [sun]
+      - condition: numeric_state
+        entity_id: sensor.shelly_firmware_manager_updates
+        above: 0
+    actions:
+      - event: shelly_firmware_manager_install
 ```
 
 ## Device passwords
@@ -1337,6 +1397,10 @@ Gen2+ firmware is downloaded over HTTPS only.
 |---|---|
 | Installations are disabled: set the download base URL | Enter the LAN IP of Home Assistant with port 8098 in the Settings tab |
 | The Shelly never requested the firmware / Connection error -14 | The download base URL is wrong or blocked: it must be the IP of Home Assistant, port 8098 must be reachable from the Shelly |
+| The Shelly reports an update error: … A Shelly also reports a failed connection to the download server like this | The Shelly did not fetch the file. Check that the download base URL is reachable from it, on the host port of the app. If the message names rejected addresses, see "Download rejected" below |
+| … Connection test with this Shelly passed (… s) – the download server is reachable from it now | After the failed download the app tested the connection, and it works now. Try the installation again; if it fails again, check the Shelly's Wi-Fi |
+| … Connection test with this Shelly failed: … | The Shelly still cannot reach the download server. Follow the connection test message after the colon (rows "Not reachable (connection test)" and below) |
+| Home Assistant install event ignored (Logs tab) | The entry names the reason: less than 15 minutes since the last start, other work runs, no device has an update that can be installed now, or installations are disabled or blocked. Send the event again later |
 | download_base_url: http(s)://host:port expected, without user name, query or fragment | The address contains a user name, a password, a `?` or a `#` – remove them (see [Download base URL](#download-base-url)) |
 | download_base_url: http(s)://host:port expected | The address has a wrong form, a space, a character that is not allowed in a host name, or a port that is empty, 0 or above 65535 – see [Download base URL](#download-base-url) |
 | download_base_url: the IP address is not in a private network | Enter the LAN IP of Home Assistant; other addresses are refused (see [Download base URL](#download-base-url)) |
@@ -1352,7 +1416,7 @@ Gen2+ firmware is downloaded over HTTPS only.
 | No Shelly of Gen 2 or newer is known yet – run a check first (connection test) | Only Gen2+ Shellys can run the test. Run **Check now** first; Gen1 devices cannot test the connection |
 | Device not reachable (connection test) | The chosen test device did not answer Home Assistant. Choose another device or **Automatic** |
 | Not reachable (device details) | The device did not answer its last check. **Try again** shows whether Home Assistant still knows its address, whether the port is open and whether the device answers; check the device, its network and its address in the Shelly integration |
-| Back up now: "App backup stored (the device cannot do a device backup)" | The device does not list device backups (firmware older than 2.2.0, or a model without them); it got an app backup instead. Update the firmware and try again |
+| Back up now: "App backup stored (the device cannot do a device backup)" | The device does not list device backups (firmware older than 2.2.0, or a model without them); or it stopped offering them during the run; it got an app backup instead. Update the firmware and try again |
 | The device did not come back within 2 minutes (device backup) | The device restarted for its device backup and did not answer again in time; nothing was stored. Check that it is powered and in the Wi-Fi, then try again |
 | The device backup is not encrypted – it was discarded | The device delivered a backup without encryption, which would hold the Wi-Fi password in clear; the app never keeps one. **Import backup** says the same for a `.zip` file that is no encrypted device backup (no manifest, not encrypted, damaged); nothing is stored. A backup counts as encrypted when its manifest says so and every other file in it is encrypted. Try again; if it repeats, report the firmware version and the warning in the app log (it names the files of the backup and whether each one was encrypted, never their content) |
 | No device backup without stored keys (schedule) | **Store keys of device backups** was switched off, so schedules of device backups were paused. Switch it on again, or change the schedule to **App backup**, and save the schedule |
@@ -1364,9 +1428,8 @@ Gen2+ firmware is downloaded over HTTPS only.
 | The device backup belongs to another model (…) – nothing was restored | The Shelly at the address reads the backup as made on another model. A device backup is restored only to its own model; restore an app backup instead or use the device it was made on |
 | The device reads the backup as not encrypted – nothing was restored | The Shelly did not find the encryption the app expects in the file; nothing was changed. Download the backup to keep it and report the firmware version |
 | This Shelly cannot keep a default configuration | The Shelly does not offer this function: Gen1, battery device, firmware older than 2.2.0, or a firmware that dropped it for this model (2.2.2). Nothing was changed and a stored password is kept |
-| not supported by this device (device backup) | The Shelly stopped offering device backups while the backup was waiting to start, e.g. because it updated its firmware meanwhile. Nothing was stored and the device was not restarted. Make an app backup instead |
 | Not enough space on the device: the setup needs …, the default configuration may take up to … (default configuration) | The current setup is larger than the space the Shelly reserves for its default configuration. Nothing was changed and the device was not restarted. Remove scripts or other parts you do not need, then try again |
-| Device reports: … (default configuration, wrong password) | The Shelly refused the password of its default configuration; nothing was changed. Enter the password chosen when it was set (with a stored password: **Enter the password instead**). If it is lost, hold the button on the device for 30 seconds (true factory settings) |
+| Device reports: … (default configuration, wrong password) | The Shelly refused the password of its default configuration; nothing was changed. Enter the password chosen when it was set (with a stored password: **Enter the password instead**). If it is lost, only a reset to the true factory settings on the device itself removes it; how depends on the model – see its manual, for example holding the button for 30 seconds |
 | The device could not store the default configuration (…) | The Shelly restarted but reported an error for its default configuration. Run **Check now** and look at the line **Default configuration** in the device details, then try again |
 | The device restarted but reported no new default configuration | The Shelly restarted, but its status did not confirm a new default configuration. Run **Check now**: the device details show whether one is set and when; then try again if needed |
 | The status of the default configuration is not known yet – check first | The app has not read the status yet, or the last restart did not end in time (the device is then checked again after 10 seconds). Wait for that check or run **Check now**, then open the dialog again |
@@ -1409,7 +1472,7 @@ Gen2+ firmware is downloaded over HTTPS only.
 | The Shelly restarted unexpectedly before the update command (running for n s). Nothing was installed. | The Shelly restarted on its own while the app was waiting for it (power supply, firmware fault, Wi-Fi loss). Check the device and try the installation again |
 | The Shelly must restart before the next update – use Restart & install | The Shelly refused the update command again with "Not committed" (code -109: it has not yet committed its running firmware) although the app had restarted it once, or the installation had already restarted it. Nothing was installed. Click **Install** again: the Install dialog offers **Restart the device first** (ticked) and **Restart & install**. A downgrade refused this way shows the device's answer instead (**Device reports: Not committed (code -109)**): restart the Shelly (**Restart**) and start the downgrade again |
 | The password contains a character the Shelly cannot use: … (access point form) | Use only letters without umlauts or accents, digits and common symbols (printable ASCII) |
-| The device did not answer within 2 minutes after its restart – nothing was installed | **Restart the device first** restarted the Shelly, but it did not come back in time. Check that it is online, then try the installation again |
+| The device did not answer within 2 minutes after its restart – nothing was installed | The Shelly was restarted (**Restart the device first**, or during a downgrade) but did not come back in time. Check that it is online, then try again |
 | No update is held back for this device | **Offer update now** found no held version any more (e.g. the device was checked meanwhile). Reload the page |
 | Weak Wi-Fi signal (−80 dBm or below) in the installation dialog | The Shelly downloads the firmware over Wi-Fi and the download may fail. Improve the reception (access point, antenna position) or install anyway and retry if it fails |
 | The battery device is asleep – wake it up and check it first (Device health) | The device sleeps between wake-ups and cannot be read. Wake it up (e.g. press its button), check it, then open Device details again |
@@ -1459,7 +1522,7 @@ Gen2+ firmware is downloaded over HTTPS only.
 | Device reports: … (code n) | The Shelly refused the request; the text and the code come from the device itself (English). Correct the entry the text names, e.g. an access point password of 8 to 63 characters; the code helps when you report the problem |
 | A Shelly is missing from the list | Open the line "N of M Shellys listed · Why are K missing?" above the list: it names the reason (disabled, not set up or ignored in Home Assistant). Shellys behind a gateway and unsupported kinds are not listed as devices (see the [FAQ](#faq)) |
 | No usable address (tile in the Devices tab) | The host name does not resolve, the IP address is outside the private networks, in the internal network of Home Assistant or an address of this app, or the device has no address. Set an address in the Shelly integration (IP address or a host name that Home Assistant resolves) |
-| … files read from the disk – they could have been changed (Logs tab, warning) | The firmware list was rebuilt from files in the firmware folder after the state was lost. Taken-over Gen2+ files are used only when the Shelly update server offers the same SHA-256. Delete files you do not trust in the Firmware tab; unknown files are listed there and never deleted automatically |
+| … files read from the disk – they could have been changed (Logs tab, warning) | The firmware list was rebuilt from files in the firmware folder after the state was lost. Taken-over Gen2+ files are used only when the Shelly update server offers the same SHA-256. Delete files you do not trust in the Firmware tab; unknown files are listed there and never deleted automatically. Gen1 files read back count as imported; a device that held one shows "check the device again" |
 | Session expired – reload the page | The login of Home Assistant ran out while the page was in the background. The page retries silently for about 30 seconds; if the message stays, reload the page |
 | Device address … is not in a private network | Only devices in a private network are contacted (see [Download base URL](#download-base-url)). Give the Shelly an address there |
 | Device address … belongs to Home Assistant itself or its internal network – check the IP address of the device in the Shelly integration | The Shelly integration names an address of Home Assistant itself: its internal network `172.30.32.0/23` (IPv6 `fd0c:ac1e:2100::/48`) or an address of this app. A Shelly is never there, so the app sends nothing to it. Correct the IP address of the device in the Shelly integration |
@@ -1494,6 +1557,8 @@ Gen2+ firmware is downloaded over HTTPS only.
 | The backup file does not match its entry in the list – nothing was restored | The file of this backup holds another backup (e.g. app data copied back by hand). Nothing was changed on the device; restore another backup |
 | The backup cannot be compared: its content is nested too deeply (Restore backup?) | The backup, usually an imported one, is damaged. It cannot be restored; delete it |
 | The app stopped during the restore – check the device (Logs tab) | The app was stopped or restarted while a backup was restored; the device may be restored in part. Check it and restore again – the state before is stored as **Before restore** |
+| The device could not be read within 10 minutes – nothing was restored | The Shelly answers very slowly. Check its Wi-Fi connection, then restore again |
+| The device did not take the settings within 10 minutes – the restore was stopped / The device could not be read again within 10 minutes (result of a restore) | The Shelly answers very slowly, so the restore is incomplete or unconfirmed. A script interrupted while it was written stays stopped; its old code is in the backup **Before restore**. Check its Wi-Fi and the result on the device, then restore again |
 | The device did not finish within 10 minutes – nothing was stored | The device answered too slowly or without end, in a backup run or in a single backup (also the one before an installation or a restore, which then does not start). Other devices were not held up. Check the device and back it up again |
 | The device did not take the device backup within 10 minutes – nothing was restored | The device answered, but took the upload of the device backup too slowly (e.g. weak Wi-Fi). The upload was stopped before the restore command was sent. Check its Wi-Fi connection and restore again |
 | The device lists more scripts / jobs / hooks than a backup holds, A script on the device is larger than a backup holds, The scripts on the device are larger than a backup holds, The device delivered its backup in too many parts, The device backup is too large for this app | The device reports far more than a Shelly holds (limits: 50 scripts, 200 schedules, 200 webhooks, 256 KB per script, 2 MB of script code, a device backup of at most 2 MB in at most 2048 parts). Nothing was stored; check the device |
@@ -1570,7 +1635,9 @@ Assistant again and the mark disappears, or use **Remove from list** in its row 
 downloads the firmware; the Shellys fetch it from the app on port 8098.
 
 **Does the app install updates on its own?** No. A check only provides the firmware.
-Every installation needs your approval in the installation dialog.
+Every installation needs your approval in the installation dialog. The exception is installations
+started by a Home Assistant event, if you switched that on (see
+[Sensors in Home Assistant](#sensors-in-home-assistant)).
 
 **Does it offer beta firmware?** Only if you switch on **Offer beta firmware** (Gen2+);
 each beta needs an extra confirmation (see [Beta firmware](#beta-firmware)).
@@ -1674,14 +1741,14 @@ in the firmware store and **Allow downgrades** is switched on (see
   device's own file from **Download** cannot be imported back into the app.
 - Default configurations: only on Shellys with firmware 2.2.0 or later that list them, one
   device at a time, always the whole setup (also in **Back up now** for multiple devices). A backup cannot be uploaded as default
-  configuration, and there is no schedule for it. A lost password can only be bypassed with
-  the button on the device (30 seconds, true factory settings).
+  configuration, and there is no schedule for it. A lost password can only be bypassed with a
+  reset to the true factory settings on the device itself (see the manual of the model).
 - Device settings on multiple devices: the access point only off, no name or access point
   data; HTTPS certificates only set up (Gen2 or later, firmware 2.0 or later, not battery
   devices), one device after the other. A device with a Bluetooth proxy in Home Assistant gets
   Bluetooth turned on again there.
-- Sensors in Home Assistant: local only (Supervisor API), three fixed entities; the event
-  starts a check, never an installation.
+- Sensors in Home Assistant: local only (Supervisor API), three fixed entities. The check
+  event starts a check only; the install event installs only the stable updates that are ready.
 - Keep installed versions: the installed version can be stored only while Shelly still
   offers it, so a device that already has an open update has no previous version stored.
 - Offer delay: the age counts from the build date, which can lie a few days before Shelly
@@ -1803,6 +1870,7 @@ devices. The buttons below the section **HTTPS certificate** are:
   replace sends a new certificate over the pinned HTTPS connection. Remove deletes
   certificate and key from the Shelly and restarts it. A Shelly with a factory
   certificate falls back to it and the app asks you to trust it (**Review certificate**);
+  until you trust it, nothing is checked, installed or backed up on that Shelly;
   any other Shelly switches HTTPS off and the app reaches it over HTTP again at once; the
   result says so, and no **Back to HTTP** step follows. The password hint in the dialog
   appears only for a Shelly with a password.
@@ -1838,8 +1906,8 @@ The app connects only to:
 
 - **Your Shellys** (private IP addresses from the Home Assistant device registry, see
   [Download base URL](#download-base-url)) – to read their state, change settings you
-  approve and start installations. The connection test asks one Shelly to fetch a test
-  address from the app's own download server; **Try again** opens a connection to the
+  approve and start installations. The connection test (started by you, or by the app after
+  a failed download) asks one Shelly to fetch a test address from the app's own download server; **Try again** opens a connection to the
   device's web port and asks the device for its identity. For a Shelly reached over
   HTTPS the app also reads the certificate the device presents, to show it to you.
 - **Shelly servers** below `shelly.cloud` – version offers, firmware downloads and the
@@ -1856,8 +1924,9 @@ The app connects only to:
   page) and its host port (read for the **Settings** tab, set when you change **Host
   port**), and the Home Assistant version (only for **Details for a bug ticket**). With
   **Sensors in Home Assistant** on, the app also writes its three entities through the
-  Supervisor to Home Assistant and listens there for the event
-  `shelly_firmware_manager_check` (its data is not read); nothing leaves your system.
+  Supervisor to Home Assistant and listens there for the events
+  `shelly_firmware_manager_check` and `shelly_firmware_manager_install` (their data is not read);
+  nothing leaves your system.
   Before a new host port is set, the app opens a TCP connection to that port on the
   address of the download base URL and closes it at once, to see whether the port is
   in use.
@@ -1898,7 +1967,8 @@ the app. The app does not connect there and nothing about your system is sent.
   protected against cross-site requests.
 - The sensors of **Sensors in Home Assistant** are visible to every Home Assistant user and
   are recorded; they hold no IP address, MAC address or device ID. The event that starts a
-  check cannot install anything.
+  check cannot install anything. The install event works only while **Start installations with an
+  event** is on; then any automation or script can start the installations of the ready stable updates.
 - Every approval is bound to the SHA-256 of the exact file. Downgrades, deleting
   firmware and password changes need a second confirmation.
 - A store or backup import is refused if the seal or any file does not match; each export
@@ -1937,7 +2007,8 @@ the app. The app does not connect there and nothing about your system is sent.
   while its device installs it, including the wait for the second step of a two-step
   update. A provided update that waits for your approval is not served. By default the
   file goes only to the device being updated. It has no login, because Shellys cannot
-  authenticate. The one exception is the connection test you start: a test address with
+  authenticate. The one exception is the connection test, started by you or by the app after a failed
+  download of a Gen2+ Shelly: a test address with
   a random token, valid only during that test, fetched once by the chosen device; it
   returns a short text, never firmware. A connection that stays idle is closed after
   30 seconds. At most 128 connections are open at a time, at most 40 from one address;

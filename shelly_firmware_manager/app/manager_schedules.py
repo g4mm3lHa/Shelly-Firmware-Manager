@@ -28,7 +28,8 @@ installation, Reload Device Info or a store import runs, the run waits up to
 RUN_WAIT_S, then it counts as missed; an automatic check due during a run waits for its
 end the same way (then it is skipped). Left out (and named in the log): removed,
 ignored and battery devices, devices that are installing, being checked or were
-never checked, devices without the switch (Bluetooth: Gen1 too). One log entry per
+never checked, devices without the switch (Bluetooth: Gen1 too); a run of device
+backups also a device installed less than 30 minutes ago (FRESH_INSTALL_S). One log entry per
 run; its counts relate to all chosen devices, left-out ones included ("2 of 3
 restarted · 1 left out"). A Home Assistant notification once per run if a device was
 not reached or refused the action. A backup run stores only devices whose settings
@@ -53,6 +54,7 @@ import time
 from typing import Any
 
 import aiohttp
+import shelly_backup
 import timetable
 from events import worst
 from manager_backups import APP_USER, BACKUP_PARALLEL, NO_KEYS_TEXT, RESULT_STORED
@@ -80,7 +82,7 @@ from manager_core import (
     unexpected_text,
 )
 from manager_installs import Installs
-from shelly import AUTO, UNSUPPORTED, ShellyError, error_text, plain, usable_time
+from shelly import AUTO, UNSUPPORTED, ShellyError, error_text, parse_version, plain, usable_time
 
 log = logging.getLogger("sfm.manager")
 
@@ -103,6 +105,13 @@ NOTIFY_TITLE_PLAN = "Shelly firmware: scheduled installation"
 # Why a scheduled installation does not start while a check found another Shelly at the device's
 # address (other_shelly_found): a check keeps the plan then (the entry stays as it is), at its time it lapses
 PLAN_OTHER_DEVICE = "another Shelly answers at the device's address"
+# A schedule of device backups leaves out a device whose installation was confirmed less
+# than this ago (assumption: Shelly names no time): a new firmware FINAL_ON_RESTART or later can
+# fall back to the version before by itself, which the restart of a device backup ends
+FRESH_INSTALL_S = 30 * 60
+FINAL_ON_RESTART = (2, 2, 2)
+FRESH_INSTALL_TEXT = "installed less than 30 minutes ago – a device backup would make the new firmware final"
+
 SCHEDULE_USER = "Schedule"  # user of a run started by its time (log)
 
 
@@ -525,12 +534,10 @@ class Schedules(Installs):
         finally:
             self._review_plans()
 
-    def forget_device(self, device_id: str, confirm: object = False, user: str = "unknown") -> None:
-        """Remove from list (see DeviceSettings.forget_device); the device is struck
-        from the schedules that name it."""
-        names = self._names()
-        super().forget_device(device_id, confirm, user)
-        self._strike_devices({device_id}, names, user)
+    def _forgotten_device(self, device_id: str, name: str, user: str) -> None:
+        """See DeviceSettings._forgotten_device: the device is struck from the schedules that name it."""
+        super()._forgotten_device(device_id, name, user)
+        self._strike_devices({device_id}, {**self._names(), device_id: name}, user)
 
     def _moved_device(self, old: str, new: str) -> None:
         """A device back in Home Assistant with a new ID (see Checks._readopt_removed):
@@ -773,12 +780,27 @@ class Schedules(Installs):
                 reason = "Bluetooth automatic (firmware 2.0+, no switch)"
             elif setting and dev.get(setting) == UNSUPPORTED:
                 reason = "no Bluetooth switch" if setting == "ble" else "no cloud switch"
+            elif self._native(item) and self._freshly_installed(dev):
+                reason = FRESH_INSTALL_TEXT
             if reason:
                 name = str(dev.get("name") or "?") if dev else "?"
                 left.append({"device": name, "reason": reason})
             else:
                 targets.append(device_id)
         return targets, left
+
+    @staticmethod
+    def _freshly_installed(dev: Device) -> bool:
+        """The installation of this device was confirmed less than FRESH_INSTALL_S ago and a
+        device backup, which restarts it, would make its firmware (FINAL_ON_RESTART or later)
+        final. False for a device that gets an app backup without a restart anyway (battery)
+        and without a known time (installed_at)."""
+        at = dev.get("installed_at")
+        if not usable_time(at) or not 0 <= time.time() - at < FRESH_INSTALL_S:
+            return False
+        if not shelly_backup.native_capable(dev.get("gen"), dev.get("version"), dev.get("battery")):
+            return False
+        return parse_version(dev.get("version"))[:3] >= FINAL_ON_RESTART
 
     async def _act(
         self,

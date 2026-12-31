@@ -53,7 +53,7 @@ async function withLive(d, title, setting, next) {
   const live = await readFirst(title, READING, () => api(`${devUrl(d)}/settings/refresh`, {setting}));
   if (live) next(live);
 }
-/** Send changes; quiet = close the dialog on success unless a restart is required.
+/** Send changes (the name with confirm: true, see editValue); quiet = close the dialog on success unless a restart is required.
  *  error: the formError of the form the changes come from (the error stays there). */
 async function saveSettings(d, title, changes, quiet, error) {
   try {
@@ -75,7 +75,7 @@ function restartOffer(d, title) {
   modal(title, [messageBody(t("Saved. The Shelly reports that a restart is required to apply the change."), "success"),
     el("p", t("The device will be unavailable for a few seconds."), "hint")],
   [{text: t("Close")}, {text: t("Restart now"), kind: "danger", action: () => guarded(title, undefined, async () => {
-    await api(`${devUrl(d)}/restart`, {}); closeModal(); load(true);
+    await api(`${devUrl(d)}/restart`, {confirm: true}); closeModal(); load(true);
   })}]);
 }
 /** Edit the Shelly name (with old -> new confirmation) or the NTP server. */
@@ -92,7 +92,7 @@ export function editValue(d, key) {
       if (typed === old) { message(title, t("Nothing changed.")); return; }
       if (key !== "name") { saveSettings(d, title, {[key]: typed}, true, error); return; }
       modal(title, [el("p", t("Write this change to {name}?", {name: d.name})), valueList([[t("Current"), old || "–"], [t("New"), typed || "–"]])],
-        [{text: t("Cancel")}, {text: t("Apply"), kind: "danger", action: () => saveSettings(d, title, {name: typed}, false)}]);
+        [{text: t("Cancel")}, {text: t("Apply"), kind: "danger", action: () => saveSettings(d, title, {name: typed, confirm: true}, false)}]);
     }}]);
     value.focus();
   });
@@ -247,7 +247,7 @@ export function restartDevice(d) {
   confirmDialog({title, button: t("Restart"),
     content: [featureStrip("restart", t("Restart"), "neutral", null), el("p", t("The device will be unavailable for a few seconds."), "hint")],
     // The device row shows "Restarting …" until the Shelly answers again
-    action: async () => { await api(`${devUrl(d)}/restart`, {}); closeModal(); load(true); }});
+    action: async () => { await api(`${devUrl(d)}/restart`, {confirm: true}); closeModal(); load(true); }});
 }
 // Device password. Storing existing access credentials (this app only) is clearly
 // separated from changing the protection on the device. The password is
@@ -564,11 +564,11 @@ export function bulkSettings(setting = null, value = null) {
   const known = Object.prototype.hasOwnProperty.call(MULTI_LABELS, setting || "");
   multiDialog(known ? setting : null, known ? value : null, null);
 }
-/** The dialog with the choice key (null: "Choose action" first – value, devices and hints follow the choice, the switch
- *  values start unticked and the devices show once a value is chosen), the value and – when coming back from the next
- *  step – the ticked device IDs. */
+/** The dialog for the devices still in Home Assistant, with the choice key (null: "Choose action" first – value,
+ *  devices and hints follow the choice, the switch values start unticked and the devices show once there is a value),
+ *  the value and – when coming back from the next step – the ticked device IDs. */
 function multiDialog(key, value, picked) {
-  const devices = [...((ui.state && ui.state.devices) || [])].sort((a, b) => collator.compare(a.name || "", b.name || ""));
+  const devices = ((ui.state && ui.state.devices) || []).filter(d => !d.removed).sort((a, b) => collator.compare(a.name || "", b.name || ""));
   const fresh = !key, select = selectList([...(fresh ? [["", t("Choose action")]] : []), ...Object.entries(MULTI_LABELS)], key || "");
   select.setAttribute("aria-label", t("Setting"));
   const [on, onLabel] = radio("ds-value", t("Turn on"), value === true, "on");
@@ -586,6 +586,9 @@ function multiDialog(key, value, picked) {
   const switchKey = () => !["ntp", "ap", "https", ""].includes(choice());
   const hasValue = () => choice() === "ntp" ? ntp.value.trim() !== "" : !switchKey() || on.checked || off.checked;
   let rows = [];   // [checkbox, device, step] of the shown choice
+  // Ticks the user changed, by device ID (only those that differ from the default of the row: "go" ticked, "same" not)
+  const changed = new Map();
+  const remember = (d, s, checked) => { if (checked === (s.fit === "go")) changed.delete(d.id); else changed.set(d.id, checked); };
   const chosen = () => rows.filter(([cb]) => cb.checked).map(([, d]) => d);
   const update = () => {
     // Bluetooth off on devices Home Assistant uses as a proxy: it turns Bluetooth on again there
@@ -595,19 +598,24 @@ function multiDialog(key, value, picked) {
       "Home Assistant uses {n} of these Shellys as Bluetooth proxies and turns Bluetooth on again there. To switch it off for good, first set “Bluetooth scanner mode” to “Disabled” in the options of the device in the Shelly integration.")])] : []));
     gateButton(() => !!choice() && hasValue() && chosen().length > 0);
   };
-  // keep: the ticks of devices whose row stays the same are kept (typing the NTP server); else every row starts anew
+  // keep: the ticks the user changed are kept, also while the row of a device changes (typing the NTP server); else
+  // every row starts anew
   const fill = keep => {
-    const k = choice(), v = newValue(), before = keep ? new Map(rows.map(([cb, d, s]) => [d.id, [s.fit, cb.checked]])) : new Map();
+    const k = choice(), v = newValue();
+    if (!keep) changed.clear();
     rows = devices.map(d => {
-      const s = multiStep(d, k, v), old = before.get(d.id);
-      const checked = s.fit !== "no" && (picked ? picked.has(d.id) : old && old[0] === s.fit ? old[1] : s.fit === "go");
+      const s = multiStep(d, k, v);
+      if (picked && s.fit !== "no") remember(d, s, picked.has(d.id));
+      const checked = s.fit !== "no" && (changed.get(d.id) ?? s.fit === "go");
       return [input("checkbox", {checked, disabled: s.fit === "no"}), d, s];
     });
     picked = null;
     const of = fit => rows.filter(([, , s]) => s.fit === fit), go = of("go"), unfit = of("no");
     const all = input("checkbox", {checked: go.length > 0 && go.every(([cb]) => cb.checked), disabled: !go.length});
-    all.onchange = () => { for (const [cb] of go) cb.checked = all.checked; update(); };
-    for (const [cb] of rows) cb.onchange = () => { all.checked = go.length > 0 && go.every(([c]) => c.checked); update(); };
+    all.onchange = () => { for (const [cb, d, s] of go) { cb.checked = all.checked; remember(d, s, cb.checked); } update(); };
+    for (const [cb, d, s] of rows) {
+      cb.onchange = () => { remember(d, s, cb.checked); all.checked = go.length > 0 && go.every(([c]) => c.checked); update(); };
+    }
     const row = ([cb, d, s]) => box("div", "bulk-row" + (s.fit === "no" ? " off" : ""),
       box("label", "check", cb, box("span", "bulk-dev", el("span", d.name || "?", "name"), el("span", s.sub, "sub"))),
       el("span", s.step, s.fit === "go" ? "bulk-step" : "sub"));
@@ -618,18 +626,18 @@ function multiDialog(key, value, picked) {
     update();
   };
   // The parts of the chosen setting: its new value (none for HTTPS), its hints
-  // nothing but the list while no setting is chosen; the devices of a switch once one of its values is chosen
+  // nothing but the list while no setting is chosen; the devices once there is a value (a switch value, an NTP server)
   const layout = () => {
     const k = choice(), https = k === "https", none = !k;
     valueSection.hidden = https || none; switchValue.hidden = k === "ntp" || k === "ap"; ntpValue.hidden = k !== "ntp"; apValue.hidden = k !== "ap";
     httpsText.hidden = httpsNotes.hidden = !https; hint.hidden = https || none;
     hint.textContent = [MULTI_HINTS[k], MULTI_GENERAL].filter(Boolean).join(" ");
-    deviceSection.hidden = none || (switchKey() && !on.checked && !off.checked);
+    deviceSection.hidden = none || !hasValue();
   };
   // "Choose action" leaves the list once a setting is chosen
   select.onchange = () => { if (select.options[0].value === "") select.options[0].remove(); layout(); fill(false); };
   on.onchange = off.onchange = () => { layout(); fill(false); };
-  ntp.oninput = () => fill(true);
+  ntp.oninput = () => { layout(); fill(true); };
   modal(MULTI_TITLE, [section(t("Setting"), select), valueSection, httpsText, deviceSection, hint, proxy, httpsNotes, error.line],
   [{text: t("Cancel")}, {text: t("Continue"), kind: "primary", action: () => {
     const k = choice(), v = newValue(), ticked = chosen();
@@ -679,7 +687,7 @@ function multiResult(key, value, results) {
 /** Restart the devices of the result without a further question (not logged, like a single restart); the dialog
  *  closes and a toast names how many restarts were sent (yellow when some failed). */
 async function restartMany(results) {
-  const answers = await Promise.allSettled(results.map(r => api(`${devUrl(r)}/restart`, {})));
+  const answers = await Promise.allSettled(results.map(r => api(`${devUrl(r)}/restart`, {confirm: true})));
   const failed = answers.filter(a => a.status === "rejected").length, sent = answers.length - failed;
   closeModal(); load(true);
   toast([sent ? tn(sent, "Restart sent to {n} device", "Restart sent to {n} devices") : null,

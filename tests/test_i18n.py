@@ -207,7 +207,10 @@ def _texts_of(node: ast.expr) -> list[str]:
 ERRORS = {"ShellyError", "AuthError", "AuthBlockedError", "AddressError", "HttpsRequiredError", "OtaError",
           "UnsupportedError", "CertificateUntrustedError", "CertificateChangedError", "HttpsGoneError"}
 # Functions whose returned text is a status message or the error of a connection test
-MESSAGE_FUNCTIONS = {"_install_diagnosis", "_ota_error_text", "fetch_error", "ap_refusal"}
+MESSAGE_FUNCTIONS = {"_install_diagnosis", "_rejected_text", "_never_requested_text", "_ota_error_text", "fetch_error",
+                     "ap_refusal"}
+# Functions whose returned text is appended to the message of a failed installation, after one space
+APPENDED_FUNCTIONS = {"_test_after_failure"}
 # Functions whose "error" values (keyword or ["error"]) are the result of a connection test
 RESULT_FUNCTIONS = {"_test_with"}
 # Sources of status messages; the errors of the other modules answer dialogs
@@ -268,6 +271,8 @@ def _sent_texts() -> list[str]:
         manager_installs.SIGNIN_REFUSED_COMPARISON,
         # The update command refused until the Shelly restarts (Restart & install)
         manager_installs.RESTART_BEFORE_UPDATE,
+        # A device that stays silent after its restart before the installation
+        manager_installs.RESTART_NO_ANSWER,
         # Imports: refusal of a file that holds only the part of the other import
         store_transfer.FIRMWARE_ONLY,
         store_transfer.BACKUPS_ONLY,
@@ -329,16 +334,20 @@ def _sent_texts() -> list[str]:
         manager_backups.OTHER_MODEL.format(model="X"),
         manager_backups.RESTORE_STOPPED,
         manager_backups.UPLOAD_SLOW,
+        # The time limit of restoring an app backup (job error, "Connection lost" of the result)
+        shelly_backup.RESTORE_SLOW_READ,
+        shelly_backup.RESTORE_SLOW_WRITE,
+        shelly_backup.RESTORE_SLOW_VERIFY,
         # A device that did not answer again after the restore of its device backup (restart line of the result)
         shelly_backup.NATIVE_GONE,
-        # A device that lost the methods of device backups and default configurations with its firmware
-        shelly_backup.NATIVE_UNSUPPORTED,
+        # A device that lost the methods of default configurations with its firmware
         shelly_backup.DEFAULT_CONFIG_UNSUPPORTED,
         # Limits of reading a device for a backup (detail of a device in the result of a run)
         manager_backups.DEVICE_RUN_SLOW,
         shelly_backup.SCRIPT_TOO_LARGE.format(size="X"),
         shelly_backup.SCRIPTS_TOO_LARGE.format(size="X"),
         shelly_backup.NATIVE_TOO_MANY_PARTS,
+        shelly_backup.NATIVE_TOO_LARGE,
         # A registry address of Home Assistant itself (its internal network or the app's own address)
         shelly_net.home_assistant_text("X"),
         # A file system error while an upload or import is stored (the reason without a path)
@@ -396,6 +405,9 @@ def _sent_texts() -> list[str]:
                 texts += [text for ret in ast.walk(node) if isinstance(ret, ast.Return) and ret.value for text in _texts_of(ret.value)]
             elif isinstance(node, ast.AsyncFunctionDef) and node.name in RESULT_FUNCTIONS:
                 texts += _result_errors(node)
+            elif isinstance(node, ast.AsyncFunctionDef) and node.name in APPENDED_FUNCTIONS:
+                texts += [f"X {text}" for ret in ast.walk(node) if isinstance(ret, ast.Return) and ret.value
+                          for text in _texts_of(ret.value)]
     # Texts that are only values (e.g. "{error}. {hint}", covered by the hints above)
     return [text for text in texts if re.sub(r"[X.\s]", "", text)]
 

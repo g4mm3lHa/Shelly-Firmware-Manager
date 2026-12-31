@@ -17,12 +17,16 @@ Every output starts with a comment holding the SHA-256 of its sources; the test 
 fails if an output is older than its sources (tests/test_build.py).
 
 Usage: python tools/build_ui.py [--check]
-  --check  only verify that the outputs match the sources (no Node needed)
+  --check  write nothing, only verify the outputs: the hash of the sources in the first line,
+           then the whole file against a new build. Without the pinned esbuild (offline, or
+           in the CI, which stays without npm) only the hash is checked; a line says so.
 """
 
 import hashlib
+import os
 import subprocess  # nosec B404  # runs only the pinned local esbuild
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ESBUILD = "esbuild@0.28.2"
@@ -68,9 +72,24 @@ def is_current(name):
     return out.exists() and out.read_text(encoding="utf-8").startswith(header(name))
 
 
-def build(name):
-    """Bundle the modules / minify the styles with esbuild (syntax kept as is: no
-    target lowering)."""
+def esbuild_available(offline=False):
+    """True if npx runs the pinned esbuild; offline: only a copy that is already on this machine.
+    Never in the CI (it stays without npm)."""
+    if os.environ.get("CI"):
+        return False
+    env = {**os.environ, "npm_config_offline": "true"} if offline else None
+    try:
+        result = subprocess.run(  # nosec B603 B607  # fixed arguments, no shell, developer tool
+            ["npx", "--yes", ESBUILD, "--version"], capture_output=True, text=True, env=env
+        )
+    except OSError:  # no Node
+        return False
+    return result.returncode == 0 and result.stdout.strip() == ESBUILD.partition("@")[2]
+
+
+def bundle(name):
+    """Content of an output: the header, then the modules bundled / the styles minified with
+    esbuild (syntax kept as is: no target lowering)."""
     if name == "app.js":
         source = [str(JS_ENTRY), "--bundle", "--format=iife"]
     elif name == "start.js":
@@ -85,7 +104,18 @@ def build(name):
         capture_output=True,
         text=True,
     )
-    (OUT / name).write_text(header(name) + result.stdout, encoding="utf-8")
+    return (header(name) + result.stdout).encode()
+
+
+def altered():
+    """Outputs that differ from a new build of the current sources (needs esbuild)."""
+    with ThreadPoolExecutor() as pool:
+        return [name for name, content in zip(FILES, pool.map(bundle, FILES), strict=True) if (OUT / name).read_bytes() != content]
+
+
+def build(name):
+    """Write one output."""
+    (OUT / name).write_bytes(bundle(name))
     size = sum(path.stat().st_size for path in sources(name))
     print(f"{name}: {size} -> {(OUT / name).stat().st_size} bytes")
 
@@ -96,7 +126,15 @@ def main():
         outdated = [n for n in FILES if not is_current(n)]
         for name in outdated:
             print(f"outdated: app/static/{name} – run tools/build_ui.py")
-        return 1 if outdated else 0
+        if outdated:
+            return 1
+        if not esbuild_available():
+            print(f"content not compared: {ESBUILD} not available, only the hash of the sources was checked")
+            return 0
+        changed = altered()
+        for name in changed:
+            print(f"differs from a new build: app/static/{name} – run tools/build_ui.py")
+        return 1 if changed else 0
     for name in FILES:
         build(name)
     return 0

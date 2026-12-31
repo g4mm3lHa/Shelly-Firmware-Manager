@@ -15,6 +15,7 @@ import aiohttp
 import data_paths
 import device_tls
 import download_server
+import manager
 import manager_core
 import manager_installs
 import pytest
@@ -2059,6 +2060,14 @@ def test_ota_error_text_depends_on_the_download(mgr):
     dev = {"file": "x.zip", "origin": "http://192.168.1.10", "pending_version": "1.7.6"}
     text = mgr._ota_error_text(dev, "error")
     assert "reachable from the Shelly" in text and "rejected it" not in text
+    assert "failed connection to the download server like this" in text
+    assert text.endswith("(IP of Home Assistant, port from the Network section).")  # host port not known
+    mgr.host_port, mgr.host_port_known = 8099, True
+    assert mgr._ota_error_text(dev, "error").endswith("(LAN IP address of Home Assistant, port 8099).")
+    mgr.downloads["x.zip"] = {"served": {}, "rejected": {"172.30.33.1"}}
+    assert mgr._ota_error_text(dev, "error").endswith(
+        "Download rejected: request came from 172.30.33.1, not from the device IP 192.168.1.10. "
+        "Disable the option restrict_downloads_to_devices.")
     mgr.downloads["x.zip"] = {"served": {"192.168.1.10": 1}, "rejected": set()}
     text = mgr._ota_error_text(dev, "error")
     assert "downloaded the firmware but rejected it" in text and "intermediate version" in text
@@ -3032,10 +3041,14 @@ async def test_https_off_after_a_restart_without_a_recorded_removal_is_never_swi
     assert not probes and not [e for e in mgr.events.entries if e.get("action") == "back_to_http"]
 
 
-async def test_device_back_over_https_after_a_restart_drops_the_recorded_removal(mgr, monkeypatch):
-    """The device went down and answers over its pinned HTTPS origin again: its certificate is
-    still there, so the recorded removal is no longer pending."""
+@pytest.mark.parametrize("uptime", [0, 3600])
+async def test_device_back_over_https_after_a_restart_drops_the_recorded_removal(mgr, monkeypatch, uptime):
+    """The device went down, answers over its pinned HTTPS origin again and its running time
+    confirms the restart: its certificate is still there, so the recorded removal is no longer
+    pending. A missed answer without a confirmed restart (weak Wi-Fi) keeps the record."""
     dev = https_off_device(mgr, monkeypatch)
+    monkeypatch.setattr(manager_installs, "RESTART_UPTIME_MARGIN_S", -1)
+    running_for(monkeypatch, uptime)
     answers = iter([aiohttp.ClientConnectionError("down")])
 
     async def device_info(dev_, _auth_for):
@@ -3049,7 +3062,8 @@ async def test_device_back_over_https_after_a_restart_drops_the_recorded_removal
     monkeypatch.setattr(mgr, "_device_info", device_info)
     monkeypatch.setattr(mgr, "_read_presented", presented)
     assert await mgr._back_after_restart(A, dev, time.monotonic(), "alice") is True
-    assert manager_installs.CERT_REMOVAL_PENDING not in dev and dev["origin"] == "https://192.168.1.10:443"
+    assert (manager_installs.CERT_REMOVAL_PENDING in dev) is (uptime == 3600)
+    assert dev["origin"] == "https://192.168.1.10:443"
 
 
 @pytest.mark.parametrize("user, answers_http", [(None, True), ("alice", False)])
@@ -3059,3 +3073,200 @@ async def test_https_off_after_a_restart_needs_the_same_device_and_an_installati
     dev = https_off_device(mgr, monkeypatch, answers_http)
     assert await mgr._back_after_restart(A, dev, time.monotonic(), user) is False
     assert dev["origin"] == "https://192.168.1.10:443" and "tls" in dev
+
+
+# ---------------------------------------------------------------- Connection test after a failed download
+
+OTA_FAILED = [{"event": "ota_error", "msg": "Connection error: -14"}]  # a Shelly without a connection to the app
+TEST_PASSED = "the download server is reachable from it now"
+
+
+@pytest.fixture
+def fetches(mgr, monkeypatch):
+    """shelly.fetch_test of a device that fetches the test address (state["error"]: raised
+    instead); state["running"]/["most"]: tests at the same time, state["count"]: tests so far."""
+    state = {"error": None, "count": 0, "running": 0, "most": 0, "delay": 0}
+
+    async def fetch(_session, origin, url, _auth=None):
+        state["count"] += 1
+        state["running"] += 1
+        state["most"] = max(state["most"], state["running"])
+        try:
+            await asyncio.sleep(state["delay"])
+            if state["error"] is not None:
+                raise state["error"]
+            assert mgr.test_fetched(url.rsplit("/", 1)[1], origin.split("//")[1], True)
+            return {"code": 200, "message": "OK"}
+        finally:
+            state["running"] -= 1
+
+    monkeypatch.setattr(shelly, "fetch_test", fetch)
+    return state
+
+
+async def test_ota_error_without_a_download_runs_a_connection_test(mgr, ota_install, monkeypatch, fetches, caplog):
+    """An ota_error without a counted download: the app tests the connection with the same
+    Shelly before it writes the failure – one sentence in the message, the activity log and the
+    app log; the result is kept and logged like a test of the user (approver)."""
+    ok, dev, _ = await ota_run(mgr, monkeypatch, OTA_FAILED, ["1.4.0"], full=True)
+    assert ok is False and fetches["count"] == 1 and mgr._test is None
+    assert "Connection error: -14" in dev["message"] and dev["message"].endswith(TEST_PASSED)
+    assert "). Connection test with this Shelly passed (" in dev["message"]
+    tested, failed = mgr.events.entries[-2:]
+    assert (tested["kind"], tested["ok"], tested["user"], tested["device"]) == ("connection", True, "u", "Kitchen")
+    assert failed["event"] == "failed" and failed["detail"] == dev["message"]
+    assert mgr.connection_test["ok"] is True and mgr.connection_test["url"] == str(mgr.download_base)
+    lines = [r for r in caplog.records if r.getMessage() == f"Kitchen: installation failed: {dev['message']}"]
+    assert len(lines) == 1 and lines[0].levelname == "WARNING"
+
+
+@pytest.mark.parametrize(("error", "sentence"), [
+    (shelly.ShellyError("Deadline Exceeded (code -104)"), "Connection test with this Shelly failed: "),
+    (TimeoutError(), None),  # the Shelly itself does not answer: nothing is known
+    (RuntimeError("bug"), None),  # an error of the test never hides the failure
+])
+async def test_connection_test_after_a_failure_that_does_not_pass(mgr, ota_install, monkeypatch, fetches, error, sentence):
+    """A failed test names its error; a silent Shelly or an unexpected error adds no sentence
+    and keeps the last result."""
+    fetches["error"] = error
+    ok, dev, _ = await ota_run(mgr, monkeypatch, OTA_FAILED, ["1.4.0"], full=True)
+    assert ok is False and fetches["count"] == 1 and mgr.events.entries[-1]["event"] == "failed"
+    if sentence is None:
+        assert "Connection test" not in dev["message"] and mgr.connection_test is None
+        return
+    assert sentence + mgr.connection_test["error"] in dev["message"] and mgr.connection_test["ok"] is False
+    assert mgr.events.entries[-2]["kind"] == "connection" and mgr.events.entries[-2]["severity"] == "error"
+
+
+@pytest.mark.parametrize("reason", ["downloaded", "sign-in refused", "other error"])
+async def test_no_connection_test_when_it_would_tell_nothing(mgr, ota_install, monkeypatch, fetches, reason):
+    """No test after a counted download, after a refused sign-in (the test is a signed request)
+    or after a failure that is no failed download."""
+    events, versions = OTA_FAILED, ["1.4.0"]
+    if reason == "downloaded":
+        monkeypatch.setattr(mgr, "_downloaded", lambda _dev: True)
+    elif reason == "sign-in refused":
+        monkeypatch.setattr(mgr, "_signin_refused", lambda _id: True)
+    else:
+        events, versions = DONE, ["1.3.0"]
+    ok, dev, _ = await ota_run(mgr, monkeypatch, events, versions, full=True)
+    assert ok is False and fetches["count"] == 0 and "Connection test" not in dev["message"]
+
+
+@pytest.mark.parametrize("gen", [1, 2])
+async def test_firmware_never_requested_runs_a_connection_test(mgr, monkeypatch, quick_install, fetches, gen):
+    """An installation that ends because the Shelly never requested the firmware (version
+    polled, unconfirmed): tested as well, the sentence stands in message and log. Gen1 cannot
+    fetch a test address: no test."""
+    monkeypatch.setattr(manager_installs, "INSTALL_NO_DOWNLOAD_S", 0.05)
+    old, target = ("1.4.0", "1.5.0") if gen == 2 else ("20230101-000000/v1.13.0-gaaaa", "20230913-112003/v1.14.0-gcb84623")
+    dev = install_device(mgr, gen, old, target)
+    dev["sha256"] = "s"
+
+    async def device_info(*_args, **_kwargs):
+        return {"mac": "AA", "build": "b-old", "version": old}
+
+    async def trigger(*_args):
+        return None
+
+    monkeypatch.setattr(shelly_cloud, "file_sha256", lambda *_a: "s")
+    monkeypatch.setattr(shelly, "device_info", device_info)
+    monkeypatch.setattr(shelly, "trigger_update", trigger)
+    monkeypatch.setattr(mgr, "approval_matches", lambda *_a: True)
+    assert await mgr.install(A, "s", "u") is False
+    assert dev["status"] == manager_core.STATUS_UNCLEAR and "never requested the firmware" in dev["message"]
+    assert fetches["count"] == (1 if gen == 2 else 0)
+    assert dev["message"].endswith(TEST_PASSED) is (gen == 2)
+    assert dev["message"] == f"Target version not confirmed. {mgr.events.entries[-1]['detail']}"
+
+
+async def test_connection_tests_run_one_after_the_other(mgr, monkeypatch, fetches):
+    """Tests after two parallel failures and a running test of the user never overlap: the
+    user's comes first; a second one of the user is refused meanwhile."""
+    await mgr.scan()
+    fetches["delay"] = 0.05
+    failure = shelly.OtaError("failed")
+    users = asyncio.create_task(mgr.run_connection_test(A, "alice"))
+    await asyncio.sleep(0.01)
+    after = [asyncio.create_task(mgr._test_after_failure(i, mgr.devices[i], failure, "u")) for i in (A, C)]
+    await asyncio.sleep(0)
+    with pytest.raises(shelly.ShellyError, match="already running"):
+        await mgr.run_connection_test(A, "bob")
+    assert (await users)["ok"] is True
+    assert all(text.endswith(TEST_PASSED) for text in await asyncio.gather(*after))
+    assert fetches["count"] == 3 and fetches["most"] == 1
+    assert [e["user"] for e in mgr.events.entries if e["kind"] == "connection"] == ["alice", "u", "u"]
+
+
+async def test_installation_that_never_started_is_in_the_app_log(mgr, net, updating, monkeypatch, caplog):
+    """A failure before the start (the backup before the installation fails) has no entry in
+    the activity log of its own, but its line in the app log."""
+    await mgr.scan()
+
+    async def no_backup(*_args):
+        raise shelly.ShellyError("No backup stored")
+
+    monkeypatch.setattr(mgr, "backup_before_installation", no_backup)
+    assert await mgr.install(A, mgr.devices[A]["sha256"], "alice") is False
+    assert "Kitchen: installation failed: No backup stored" in caplog.text
+    assert not [e for e in mgr.events.entries if e["kind"] == "install"]
+
+
+# ---------------------------------------------------------------- Confirmed installation, unseen restart
+
+
+async def test_confirmed_installation_ends_the_error_of_the_device(mgr, net, updating):
+    """A confirmed installation drops the markers of an earlier error (the device answered) and
+    keeps its time in installed_at, stored with the state."""
+    await mgr.scan()
+    dev = mgr.devices[A]
+    dev.update(unreachable=True, device_failed=True)
+    before = int(time.time())
+    assert await mgr.install(A, dev["sha256"], "alice") is True
+    assert "unreachable" not in dev and "device_failed" not in dev and mgr.health_blocker(A) is None
+    assert type(dev["installed_at"]) is int and before <= dev["installed_at"] <= time.time()
+    again = manager.Manager(dict(OPTIONS), session=None, token="t")
+    assert again.devices[A]["installed_at"] == dev["installed_at"]
+
+
+@pytest.mark.parametrize("answers", [True, False])
+async def test_not_committed_downgrade_whose_restart_is_never_seen(mgr, monkeypatch, uncommitted, answers):
+    """A downgrade has no "Restart & install": it ends with the device's own answer, or without
+    an answer of the device with the text of a device that did not come back."""
+    monkeypatch.setattr(manager_installs, "RESTART_WAIT_S", 0.2)
+    reads = []
+
+    async def link(*_args, **_kwargs):
+        if uncommitted["restarts"]:
+            reads.append(1)
+            if not answers:
+                raise TimeoutError
+        return {"uptime": 3600, "rssi": None}
+
+    async def unseen(*_args):
+        return False
+
+    monkeypatch.setattr(shelly, "link_status", link)
+    monkeypatch.setattr(mgr, "_restarted_since", unseen)
+    ok, _dev, fake, entry = await run_uncommitted(mgr, monkeypatch, uncommitted, [NOT_COMMITTED], downgrade=True)
+    assert not ok and reads and len(fake.frames) == 1
+    assert entry["detail"] == ("Device reports: Not committed (code -109)" if answers else manager_installs.RESTART_NO_ANSWER)
+
+
+@pytest.mark.parametrize("uptime", [0, 3600])
+async def test_unseen_restart_drops_the_recorded_removal_once_it_is_confirmed(mgr, monkeypatch, uptime):
+    """The restart that shows only in the later wait drops a recorded removal of the
+    certificate too – not before the running time confirms it."""
+    dev = install_device(mgr)
+    dev[manager_installs.CERT_REMOVAL_PENDING] = {"at": 1, "sha256": "ab" * 32}
+    monkeypatch.setattr(manager_installs, "RESTART_POLL_S", 0.01)
+    monkeypatch.setattr(manager_installs, "RESTART_WAIT_S", 0.1)
+    monkeypatch.setattr(manager_installs, "RESTART_UPTIME_MARGIN_S", -1)
+    running_for(monkeypatch, uptime)
+    mgr.install_steps[A] = {"restart_unseen": True, "restart_at": time.monotonic()}
+    if uptime:
+        with pytest.raises(shelly.ShellyError):
+            await mgr._await_unseen_restart(A, dev)
+    else:
+        await mgr._await_unseen_restart(A, dev)
+    assert (manager_installs.CERT_REMOVAL_PENDING in dev) is bool(uptime)

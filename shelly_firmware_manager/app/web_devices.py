@@ -10,7 +10,8 @@ A certificate is trusted only with confirm and the SHA-256 the user reviewed (th
 manager reads the certificate again and refuses another one); a changed certificate and
 "Trust all" also need acknowledged. Setting up, replacing and removing a certificate need
 confirm and acknowledged (the tick of the second step); "replace" must match the device.
-One setting on multiple devices needs confirm (checked by the manager).
+One setting on multiple devices needs confirm (checked by the manager). A restart and a
+new name of a Shelly need confirm.
 
 An installation is bound to the SHA-256 shown to the user and needs the confirmation
 flags (confirm; a downgrade or a store fallback also acknowledged; a beta version
@@ -334,9 +335,12 @@ class DeviceRoutes(Handlers):
         return web.json_response(await guarded(self.mgr.read_protection(device_id)))
 
     async def settings_change(self, request: web.Request) -> web.StreamResponse:
-        """Write validated settings to the Shelly (logged with the HA user)."""
+        """Write validated settings to the Shelly (logged with the HA user). A new name
+        ("name") needs "confirm": true (else 400); other settings do not."""
         device_id = self.device_id_from(request)
         body = await json_body(request)
+        if body.pop("confirm", None) is not True and "name" in body:
+            raise unconfirmed()
         user = user_from(request.headers)
         settings, restart, verified, not_applied = await guarded(self.mgr.change_settings(device_id, body, user))
         return web.json_response(
@@ -344,8 +348,10 @@ class DeviceRoutes(Handlers):
         )
 
     async def restart(self, request: web.Request) -> web.StreamResponse:
-        """Restart the Shelly; the row shows "Restarting" until it answers again."""
+        """Restart the Shelly ({"confirm": true}, else 400); the row shows "Restarting" until
+        it answers again."""
         device_id = self.device_id_from(request)
+        await confirmed_body(request)
         await guarded(self.mgr.restart_watched(device_id))
         self.background(self.mgr.watch_restart(device_id))
         return web.json_response({"started": True})

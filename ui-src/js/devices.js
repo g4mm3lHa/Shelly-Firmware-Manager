@@ -439,7 +439,10 @@ function menuIcon(d, item, c, labeled) {
   node.setAttribute("aria-label", `${text} (${d.name})`); attachTip(node, () => text, !e);
   if (!e) node.setAttribute("aria-disabled", "true");   // keeps hover/focus/tap for the explanation
   else if (e.href) { node.href = e.href; node.target = "_blank"; node.rel = "noopener noreferrer"; }
-  else { node.disabled = !e.enabled; node.onclick = e.run; }
+  else {
+    node.disabled = !e.enabled; node.onclick = e.run;
+    if (node.disabled) node.dataset.tip = text;   // the reason on a tap: a disabled button gets no click (core.js)
+  }
   return node;
 }
 /** Icon strip of the action column: the icons chosen in "Action icons" in their order

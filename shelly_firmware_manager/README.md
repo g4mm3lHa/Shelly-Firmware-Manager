@@ -3,17 +3,20 @@
 Keeps your Shelly devices (Gen1 to Gen4) up to date – locally and under your control.
 The app finds all Shellys of the Shelly integration, checks for new firmware,
 downloads it and serves it to the devices from its own download server in your network.
-Nothing is installed without your approval.
+Nothing is installed without your approval – except installations started by a Home
+Assistant event, if you switched that on.
 
 - All Shellys of the Shelly integration in one list, sorted by what needs your attention,
   with search, filters, Home Assistant areas, a security overview and CSV export.
 - Automatic check on a schedule; Home Assistant notifies you about new updates.
-- Optional sensors in Home Assistant (updates, last check, busy) and an event that starts a check.
+- Optional sensors in Home Assistant (updates, last check, busy) and an event that starts a check;
+  another event can install the ready stable updates (off by default).
 - Shellys only talk to Home Assistant – no internet access needed; a connection test checks it.
-- Every installation is approved by you, bound to the exact file (SHA-256) and verified
-  afterwards; required intermediate versions are offered step by step.
+- Every installation is approved by you (except by that event), bound to the exact file
+  (SHA-256) and verified afterwards; required intermediate versions are offered step by step.
 - Shellys that only accept HTTPS (shipped with firmware 2.0 or newer, or Enhanced
-  Security on): each device certificate is pinned after you confirmed it.
+  Security on): each device certificate is pinned after you confirmed it, and the app can
+  set up, replace or remove one.
 - Install now or at a chosen time (up to 7 days ahead); optional beta firmware (Gen2+).
 - Optional hold-back of brand-new versions for a number of days.
 - The version a device runs is kept, so you can go back to it (downgrade, Gen2 and newer).

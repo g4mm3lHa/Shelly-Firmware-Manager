@@ -305,6 +305,18 @@ def test_store_kind_and_native_import():
             backup_store.native_archive(bad)
 
 
+def test_imported_device_backup_has_the_size_limit_of_the_download(monkeypatch):
+    """A device backup inside a backup file or export may be as large as one read from a
+    device (NATIVE_MAX), not larger."""
+    meta = {"id": "0123456789abcdef", "mac": "AABBCC00000A", "gen": 2, "at": 1_700_000_000, "kind": "native"}
+    archive = native_zip()
+    monkeypatch.setattr(shelly_backup, "NATIVE_MAX", len(archive))
+    assert backup_store.clean_imported(dict(meta), backup_store.native_data(archive))["kind"] == "native"
+    monkeypatch.setattr(shelly_backup, "NATIVE_MAX", len(archive) - 1)
+    with pytest.raises(BackupError, match="too large for this app"):
+        backup_store.clean_imported(dict(meta), backup_store.native_data(archive))
+
+
 # ---------------------------------------------------------------- Manager: backups and keys
 
 
@@ -326,9 +338,10 @@ async def test_detection_at_the_check_and_in_the_state(net, shellys):
 
 async def test_method_lost_during_a_run_is_noted_until_the_device_is_asked_again(net, shellys, monkeypatch):
     """The device loses Sys.CreateBackup between the question of the run and its turn: no
-    restart, "not supported by this device", and the saved record says so (the default
-    configuration keeps its own). The next check asks for the methods again, also with an
-    unchanged version, and from then on once per firmware."""
+    restart, an app backup instead (FALLBACK_UNSUPPORTED, shown without steps of a device
+    backup), and the saved record says so (the default configuration keeps its own). The next
+    check asks for the methods again, also with an unchanged version, and from then on once
+    per firmware."""
     mgr = await native_manager(net, shellys)
     kitchen = fake(shellys, net, A)
     default_config = dict(mgr.devices[A]["default_config"])
@@ -342,7 +355,11 @@ async def test_method_lost_during_a_run_is_noted_until_the_device_is_asked_again
     monkeypatch.setattr(shelly_backup, "native_supported", lost_after_the_question)
     await mgr.run_backups(mgr.reserve_backup_run([A], "native"), "alice")
     result = mgr.backup_job["results"][0]
-    assert result["result"] == manager_backups.RESULT_REFUSED and result["detail"] == shelly_backup.NATIVE_UNSUPPORTED
+    assert result["result"] == manager_backups.RESULT_STORED and result["severity"] == "warning"
+    assert (result["kind"], result["fallback"]) == ("app", manager_backups.FALLBACK_UNSUPPORTED)
+    assert [e["kind"] for e in mgr.backups.of("AABBCC00000A")] == ["app"] and "backup_failed" not in mgr.devices[A]
+    assert mgr.backup_job["fallbacks"] == {A: manager_backups.FALLBACK_UNSUPPORTED} and not mgr.backup_job["steps"]
+    assert mgr.backup_job["keys"] == 0
     assert mgr.native_support(mgr.devices[A]) is False and kitchen.restarts == 0
     assert mgr.devices[A]["default_config"] == default_config
     assert json.loads(data_paths.STATE_FILE.read_text())["devices"][A]["native_backup"]["ok"] is False
@@ -352,6 +369,26 @@ async def test_method_lost_during_a_run_is_noted_until_the_device_is_asked_again
         await mgr.check_device(A)
         assert mgr.devices[A]["version"] == NEW and mgr.native_support(mgr.devices[A]) is True
         assert kitchen.calls.count("Shelly.ListMethods") == lists + 1
+
+
+async def test_app_backup_after_a_lost_method_can_fail_too(net, shellys, monkeypatch):
+    """The app backup made instead of a device backup whose method is gone fails: the device
+    ends "not stored" with that error, the run goes on."""
+    mgr = await native_manager(net, shellys)
+
+    async def gone(*_args):
+        raise shelly_backup.MethodGoneError(shelly_backup.NATIVE_UNSUPPORTED)
+
+    async def fails(_target):
+        raise ShellyError("The device reported no settings")
+
+    monkeypatch.setattr(shelly_backup, "native_create", gone)
+    monkeypatch.setattr(shelly_backup, "read", fails)
+    await mgr.run_backups(mgr.reserve_backup_run([A], "native"), "alice")
+    result = mgr.backup_job["results"][0]
+    assert result["result"] == manager_backups.RESULT_REFUSED and result["detail"] == "The device reported no settings"
+    assert mgr.devices[A]["backup_failed"]["message"] == "The device reported no settings"
+    assert not mgr.backups.entries and A not in mgr.restarting
 
 
 @pytest.mark.parametrize("error", [
@@ -1141,7 +1178,64 @@ async def test_schedules_of_device_backups_need_stored_keys(net, shellys):
     assert "paused" not in app and app["backup_type"] == "app"
 
 
+@pytest.mark.parametrize(("age", "version", "left_out"), [
+    (60, "2.2.2", True), (1790, "2.3.0", True), (60, "2.2.2-beta1", True),
+    (60, "2.2.1", False), (1810, "2.2.2", False), (None, "2.2.2", False), (True, "2.2.2", False), (-60, "2.2.2", False),
+])  # fmt: skip
+async def test_schedule_of_device_backups_leaves_out_a_fresh_installation(net, shellys, age, version, left_out):
+    """A schedule of device backups leaves out a device with firmware 2.2.2 or later whose
+    installation was confirmed less than 30 minutes ago (reason in the log, no app backup
+    instead); an unknown time counts as long ago."""
+    mgr = await native_manager(net, shellys, backup_keys_store=True)
+    mgr.devices[A]["version"] = version
+    if age is not None:
+        mgr.devices[A]["installed_at"] = age if age is True else int(time.time()) - age
+    item = mgr.create_schedule({"name": "Device backup", "action": "backup", "backup_type": "native", "time": "03:30",
+                                "repeat": {"kind": "daily"}, "devices": [A, B], "pause": 0}, "alice")  # fmt: skip
+    mgr.reserve_schedule_run(item["id"])
+    await mgr.run_schedule_now(item["id"], "alice")
+    run = mgr.events.entries[-1]
+    assert fake(shellys, net, A).restarts == (0 if left_out else 1) and fake(shellys, net, B).restarts == 1
+    assert len(mgr.backups.of("AABBCC00000A")) == (0 if left_out else 1)
+    text = "installed less than 30 minutes ago – a device backup would make the new firmware final"
+    assert (text in json.dumps(run, ensure_ascii=False)) is left_out
+
+
+async def test_fresh_installation_keeps_backups_without_a_restart(net, shellys):
+    """The rule for a fresh installation holds for device backups of a schedule only: an app
+    backup schedule, a battery device (app backup without a restart) and "Back up now" are
+    not affected."""
+    mgr = await native_manager(net, shellys, backup_keys_store=True)
+    mgr.devices[A].update(version="2.2.2", installed_at=int(time.time()))
+    item = {"action": "backup", "devices": [A]}
+    assert mgr._targets({**item, "backup_type": "native"})[0] == []
+    assert mgr._targets({**item, "backup_type": "app"}) == ([A], [])
+    assert mgr._targets({"action": "restart", "devices": [A]}) == ([A], [])
+    await mgr.run_backups(mgr.reserve_backup_run([A], "native"), "alice")
+    assert mgr.backup_job["results"][0]["kind"] == "native" and fake(shellys, net, A).restarts == 1
+    mgr.devices[A]["battery"] = True
+    assert mgr._targets({**item, "backup_type": "native"}) == ([A], [])
+
+
 # ---------------------------------------------------------------- API
+
+
+async def test_http_device_backup_run_needs_the_confirmation(net, shellys):
+    """A run of device backups restarts the devices: without {"confirm": true} 400 and
+    nothing starts; app backups need none."""
+    mgr = await native_manager(net, shellys)
+    c = await web_client(mgr)
+    hdr = {"X-CSRF-Token": c.csrf}
+    try:
+        for confirm in ({}, {"confirm": False}, {"confirm": 1}, {"confirm": "true"}):
+            r = await c.post("/api/backups/run", json={"devices": [A], "type": "native", **confirm}, headers=hdr)
+            assert r.status == 400 and await r.text() == "Confirmation incomplete"
+        assert mgr.backup_job is None and fake(shellys, net, A).restarts == 0
+        r = await c.post("/api/backups/run", json={"devices": [A], "type": "app"}, headers=hdr)
+        assert r.status == 200
+        await finished(lambda: mgr.backup_job)
+    finally:
+        await c.close()
 
 
 async def test_http_device_backups_and_keys(net, shellys):
@@ -1150,7 +1244,7 @@ async def test_http_device_backups_and_keys(net, shellys):
     c = await web_client(mgr)
     hdr = {"X-CSRF-Token": c.csrf}
     try:
-        r = await c.post("/api/backups/run", json={"devices": [A], "type": "native"}, headers=hdr)
+        r = await c.post("/api/backups/run", json={"devices": [A], "type": "native", "confirm": True}, headers=hdr)
         assert (await r.json()) == {"started": True, "total": 1}
         await finished(lambda: mgr.backup_job)
         state = await (await c.get("/api/state")).text()

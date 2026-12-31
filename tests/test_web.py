@@ -1130,3 +1130,42 @@ async def test_http_certificates_on_multiple_devices(client, mgr, monkeypatch):
         assert r.status == status and await r.text() == str(error)
         await asyncio.sleep(0)
         assert ("run",) not in calls
+
+
+async def test_restart_and_new_name_need_confirm(client, mgr, monkeypatch):
+    """POST /api/devices/{id}/restart and a new name in /settings need {"confirm": true} (400
+    "Confirmation incomplete" otherwise, nothing reaches the Shelly); other settings do not,
+    and confirm is never sent to the Shelly as a setting."""
+    await mgr.scan()
+    restarts, written = [], []
+
+    async def restart(_session, _gen, origin, _auth=None):
+        restarts.append(origin)
+
+    async def write(_session, _gen, origin, clean, _auth=None):
+        written.append((origin, clean))
+        return False
+
+    async def watch(_device_id):
+        mgr._restart_ended(A)
+
+    monkeypatch.setattr(shelly, "restart", restart)
+    monkeypatch.setattr(shelly, "write_settings", write)
+    monkeypatch.setattr(mgr, "watch_restart", watch)
+    url = f"/api/devices/{A}"
+    for body in ({}, {"confirm": False}, {"confirm": "true"}, {"confirm": 1}):
+        r = await client.post(f"{url}/restart", json=body, headers=hdr(client))
+        assert r.status == 400 and await r.text() == "Confirmation incomplete", body
+        r = await client.post(f"{url}/settings", json={"name": "New", **body}, headers=hdr(client))
+        assert r.status == 400 and await r.text() == "Confirmation incomplete", body
+    assert restarts == [] and written == [] and not mgr.restarting
+    assert (await client.post(f"{url}/restart", json={"confirm": True})).status == 403  # no CSRF token
+    r = await client.post(f"/api/devices/{'f' * 32}/restart", json={"confirm": True}, headers=hdr(client))
+    assert r.status == 404
+    r = await client.post(f"{url}/settings", json={"name": "New", "confirm": True}, headers=hdr(client))
+    assert r.status == 200
+    r = await client.post(f"{url}/settings", json={"eco": True}, headers=hdr(client))
+    assert r.status == 200
+    assert [clean for _origin, clean in written] == [{"name": "New"}, {"eco": True}]
+    r = await client.post(f"{url}/restart", json={"confirm": True}, headers=hdr(client))
+    assert r.status == 200 and await r.json() == {"started": True} and restarts == ["http://192.168.1.10"]

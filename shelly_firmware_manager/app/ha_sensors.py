@@ -3,7 +3,7 @@ of the three entities, built from rows the caller prepares (pure functions, no I
 
 main.run_ha_sensors writes them through the Core API of the Supervisor proxy
 (POST /core/api/states/<entity_id>) and removes them when the option is turned off;
-main.run_ha_events listens for the events CHECK_EVENT and STARTED_EVENT. A sensor never
+main.run_ha_events listens for the events CHECK_EVENT, INSTALL_EVENT and STARTED_EVENT. A sensor never
 holds an IP address, a MAC address, a device ID or a message text: the input rows carry
 only the name, the section, the hold and the two versions of a device."""
 
@@ -19,15 +19,19 @@ SENSOR_BUSY = "binary_sensor.shelly_firmware_manager_busy"
 ENTITIES = (SENSOR_UPDATES, SENSOR_LAST_CHECK, SENSOR_BUSY)
 # Event an automation fires to start a check of all devices (never an installation)
 CHECK_EVENT = "shelly_firmware_manager_check"
+# Event an automation fires to install the updates that are ready (only with the option
+# ha_install_event, see manager_installs.Installs.install_from_ha)
+INSTALL_EVENT = "shelly_firmware_manager_install"
 # Event of Home Assistant after its start: the states written before are gone, so they are written anew
 STARTED_EVENT = "homeassistant_started"
-# Shortest time between two checks started by CHECK_EVENT (seconds)
+# Shortest time between two checks started by CHECK_EVENT, and between two starts of
+# installations by INSTALL_EVENT (seconds; each event has its own cooldown)
 COOLDOWN_S = 900
 # The states are written again after this time (seconds), also when nothing changed
 REFRESH_S = 300
 # Largest size (bytes of the JSON) of the attribute devices of the update sensor
 DETAILS_MAX = 16000
-# User of the activity log entries of checks started by CHECK_EVENT
+# User of the activity log entries of checks and installations started by an event
 HA_USER = "Home Assistant"
 # Longest device name and version text taken into a sensor (characters)
 TEXT_MAX = 64
@@ -82,6 +86,12 @@ def details_list(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return kept
 
 
+def counted_update(row: dict[str, Any]) -> bool:
+    """True if the update sensor counts the device of this row (see build_states): a stable
+    update offered now (section updates, not held). The install event uses the same rule."""
+    return row.get("section") == SECTION_UPDATES and not row.get("held")
+
+
 def build_states(
     devices: list[dict[str, Any]],
     *,
@@ -100,9 +110,9 @@ def build_states(
     failed: that check failed.
     activity: see activity_of. details: the update sensor lists its devices (attribute devices).
 
-    The update sensor counts the stable updates offered now (section updates, not held);
+    The update sensor counts the stable updates offered now (counted_update);
     beta_updates the offered beta versions (not held), errors the devices that need attention."""
-    counted = [row for row in devices if row.get("section") == SECTION_UPDATES and not row.get("held")]
+    counted = [row for row in devices if counted_update(row)]
     updates: dict[str, Any] = {
         "beta_updates": sum(1 for row in devices if row.get("section") == SECTION_BETA and not row.get("held")),
         "errors": sum(1 for row in devices if row.get("section") == SECTION_ATTENTION),

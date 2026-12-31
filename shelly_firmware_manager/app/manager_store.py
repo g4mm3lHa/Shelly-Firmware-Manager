@@ -119,9 +119,10 @@ class FirmwareStore(ManagerCore):
 
     @staticmethod
     def _source(meta: FirmwareMeta) -> str:
-        """Origin of a store entry; entries without the field (3.0.0 candidates) were downloaded."""
-        source = meta.get("source")
-        return source if source in (SOURCE_UPLOAD, SOURCE_IMPORT) else SOURCE_DOWNLOAD
+        """Origin of a store entry; entries without the field (3.0.0 candidates) were
+        downloaded, an unknown label counts as an import (origin not verified)."""
+        source = meta.get("source", SOURCE_DOWNLOAD)
+        return source if source in (SOURCE_UPLOAD, SOURCE_DOWNLOAD) else SOURCE_IMPORT
 
     def _confirm_by_offer(self, name: str, meta: FirmwareMeta) -> None:
         """A manufacturer offer named the SHA-256 of this stored file (over TLS): an
@@ -187,19 +188,23 @@ class FirmwareStore(ManagerCore):
         for name in marked:
             self.firmware[name].update(source=SOURCE_IMPORT, https=None)
             self.firmware[name].pop("sha_checked", None)
-            for dev in self.devices.values():
-                # Every holder: provided, or a failed installation that could be retried
-                if dev.get("file") == name and holds_file(dev):
-                    dev.update(
-                        status=STATUS_AVAILABLE, message=GEN1_MARKED_MESSAGE, file=None, sha256=None, size=None,
-                        source_url=None,
-                    )
-                    dev.pop("install_failed", None)
-                    dev.pop("store_fallback", None)
+            self._take_gen1_import(name)
         if marked:
             log.warning("%d stored Gen1 firmware file(s) marked as imported (origin cannot be verified)", len(marked))
         self.gen1_marking_due = False
         self.save()
+
+    def _take_gen1_import(self, name: str) -> None:
+        """A stored Gen1 file counts as imported now: every device that holds it (provided,
+        or a failed installation that could be retried) loses it until its next check."""
+        for dev in self.devices.values():
+            if dev.get("file") == name and holds_file(dev):
+                dev.update(
+                    status=STATUS_AVAILABLE, message=GEN1_MARKED_MESSAGE, file=None, sha256=None, size=None,
+                    source_url=None,
+                )
+                dev.pop("install_failed", None)
+                dev.pop("store_fallback", None)
 
     async def adopt_files(self) -> None:
         """Read firmware files back from the disk that the store does not list (after
@@ -208,9 +213,12 @@ class FirmwareStore(ManagerCore):
         A file is taken over only if its content matches: the SHA-256 of the file
         must equal its name, and the firmware ID and version come from a device that
         holds exactly this file (state) or from the manifest.json in the archive
-        (Gen2+, stable version, not stored yet). Taken over files carry the marker
+        (Gen2+, stable version, not stored yet; whatever the extension: a download is
+        stored as .bin when its URL names none). Taken over files carry the marker
         adopted: a Gen2+ file is provided only once a manufacturer offer names its
-        SHA-256 (see _stored_firmware), never as store fallback or downgrade. All
+        SHA-256 (see _stored_firmware), never as store fallback or downgrade. A Gen1 file
+        becomes an imported one (no offer names its SHA-256, its origin cannot be
+        verified); a device holding it loses it until its next check. All
         other files stay on disk as unknown files (listed, deleted only manually).
         One warning in the activity log names the files read from the disk – they
         could have been changed – and the new unknown files."""
@@ -222,8 +230,14 @@ class FirmwareStore(ManagerCore):
             meta = await asyncio.to_thread(self._identify_file, name)
             if meta is None:
                 continue
-            self._register_firmware(name, meta["type"], meta["gen"], meta["version"], meta["sha256"], size)
+            gen1 = meta["gen"] < 2
+            self._register_firmware(
+                name, meta["type"], meta["gen"], meta["version"], meta["sha256"], size,
+                source=SOURCE_IMPORT if gen1 else SOURCE_DOWNLOAD,
+            )  # fmt: skip
             self.firmware[name].update(adopted=True, https=None)
+            if gen1:
+                self._take_gen1_import(name)
             unknown.pop(name)
             adopted.append({"type": meta["type"], "version": meta["version"], "sha256": meta["sha256"]})
         self.unknown_files = unknown
@@ -259,9 +273,7 @@ class FirmwareStore(ManagerCore):
             version = dev.get("pending_version")
             if dev.get("file") == name and dev.get("sha256") == sha and dev.get("type") and isinstance(version, str):
                 return {"type": dev["type"], "gen": int(dev.get("gen") or 1), "version": version, "sha256": sha}
-        if not name.endswith(".zip"):
-            return None
-        found = self._read_manifest(path)
+        found = self._read_manifest(path)  # no hints from a file that is no ZIP archive
         fw_type, version = found.get("type"), found.get("version")
         if not fw_type or not version or not STABLE_VERSION_RE.fullmatch(version):
             return None

@@ -15,7 +15,7 @@ as the UI change). Read when you change a dialog, the toolbar, card heads or too
   (new tab, `noopener noreferrer`), `card` / `cardHead` / `empty` / `emptyCard`, `isoDay`
   (YYYY-MM-DD), `labelTip` (tooltip and accessible name), `reloadAfter` (request, reload or
   error message), `reading` / `readFirst` (dialog "Reading … from the Shelly"),
-  `bulkResults` (result rows of a step over several devices; a row text may be nodes, e.g. the SHA-256 of a certificate).
+  `bulkResults` (result rows of a step over multiple devices; a row text may be nodes, e.g. the SHA-256 of a certificate).
 
 ## Dialogs (mockups approved 2026-11-12)
 - Divider lines under the title and over the buttons, titled sections, value lists
@@ -94,7 +94,7 @@ as the UI change). Read when you change a dialog, the toolbar, card heads or too
   one of the last check (Q2, approved 2026-11-29). Without an answer a stored password
   can still be deleted: the dialog then offers only "forget", with the reason in a yellow
   box and the strip "Unknown". Gen1: 1–50 characters (the field takes no more; the server
-  refuses a longer password too – for several devices as a whole while a Gen1 device is
+  refuses a longer password too – for multiple devices as a whole while a Gen1 device is
   chosen, with the dialog's text; F6 a, approved 2026-11-29).
 - **Password dialog, Gen1 user name (issue #26, spec of 2026-11-30):** Gen1 devices get
   the text field "Username" above the password field in the modes "Store existing
@@ -107,6 +107,8 @@ as the UI change). Read when you change a dialog, the toolbar, card heads or too
   or colon; the server's text).
 - Phones (2026-11-19): `#dlg-body` top padding 12 px; warning toast as wide as its
   text, at most the width minus 16 px on each side.
+- An answer that arrives after its dialog step was closed, cancelled or replaced opens nothing
+  (`dialogStep`, `stepAnswer`; approved 2026-12-31).
 
 ## Page head (3.12.0, approved 2026-11-24)
 - No status under the page title: running checks, installations, reloads, restores and

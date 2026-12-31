@@ -1,8 +1,12 @@
 """Feature suite device_settings: one setting on multiple devices and the views around it
 (demo "features" on 8805; every write is answered here, the demo state is not changed):
-- Settings tab: cards "Device Settings" (after "Device Passwords"), "Home Assistant" (two
-  options, the second greyed out while the first is off, the three entities) and the row
-  "Action icons" of the card "Display" (opens the list of the Devices tab).
+- Settings tab: cards "Device Settings" (after "Device Passwords"), "Home Assistant" (three
+  options, the last two greyed out while the first is off, the three entities) and the row
+  "Action icons" of the card "Display" (opens the list of the Devices tab). "Start installations
+  with an event": the popup with its required tick, Escape and Cancel take the tick back, the
+  save sends it; only a save that switches an option off carries "confirm" (answers played).
+- NTP server in the dialog: no devices while the field is empty, a device the user unticked
+  stays unticked while the server is typed (also over "already set") and after "Back".
 - Dialog "Device settings" from the Settings tab: starts with "Choose action" (nothing else
   shown, Continue greyed out), the switch values unticked and the devices shown once a value
   is chosen; tick list with "already …" and the collapsed "n not possible" (sub line "Gen n",
@@ -134,14 +138,15 @@ def _settings_cards(c):
     ids = f.locator(".ha-entities code").all_inner_texts()
     check(f"{case}: card Home Assistant – the three entities", ids == ["sensor.shelly_firmware_manager_updates",
           "sensor.shelly_firmware_manager_last_check", "binary_sensor.shelly_firmware_manager_busy"], str(ids))
-    details = f.locator("#opt-ha_sensor_details")
-    off = details.is_disabled()
+    details, event = f.locator("#opt-ha_sensor_details"), f.locator("#opt-ha_install_event")
+    off = details.is_disabled() and event.is_disabled()
     f.locator("#opt-ha_sensors").check()
-    on = details.is_enabled()
+    on = details.is_enabled() and event.is_enabled()
     ha.scroll_into_view_if_needed()
     _shot(c, "settings-home-assistant", ha)
     f.locator("#opt-ha_sensors").uncheck()
-    check(f"{case}: Device list greyed out while the sensors are off", off and on and details.is_disabled())
+    check(f"{case}: Device list and install event greyed out while the sensors are off", off and on and details.is_disabled()
+          and event.is_disabled())
     check(f"{case}: Home Assistant texts", "Every Home Assistant user sees them, and Home Assistant records their history." in ha.inner_text()
           and "The device names then also appear in Home Assistant and its history." in ha.inner_text(), ha.inner_text()[:300])
     display = f.locator("#view-settings .card", has=f.locator(".card-head h2", has_text="Display")).first
@@ -155,6 +160,72 @@ def _settings_cards(c):
     _shot(c, "settings-action-icons")
     c.page.keyboard.press("Escape")
     check(f"{case}: no overflow (settings)", f.evaluate(OVERFLOW_JS) <= 0)
+
+
+def _install_event(c):
+    """Option "Start installations with an event": the popup (red "Enable" only with its tick; Escape and Cancel take
+    the tick back), the save that sends it, and "confirm" only in a save that switches an option off. The saved options
+    are played here, the demo keeps its own."""
+    case, f, page = c.case, c.f, c.page
+    saved, posted = {}, []
+
+    def settings(route):
+        if route.request.method == "POST":
+            posted.append(route.request.post_data_json)
+            saved.update({k: v for k, v in posted[-1].items() if k != "confirm"})
+            _fulfill(route, json={"changed": list(saved), "restarting": False})
+            return
+        try:
+            _fulfill(route, json={**route.fetch().json(), **saved})
+        except PlaywrightError:
+            pass   # page closed or the request given up
+
+    def save():
+        """Save the form; returns the body of the request."""
+        count = len(posted)
+        f.locator("#settings-form .form-actions-top button.primary").click()
+        wait_until(lambda: dialog(f)["title"] == "Save settings?")
+        f.locator("#dlg-btns button", has_text="Save").click()
+        wait_until(lambda: closed() and len(posted) > count)
+        return posted[-1] if len(posted) > count else {}
+
+    def closed():
+        return not f.evaluate("() => document.getElementById('dlg').open")
+
+    page.route("**/api/settings", settings)
+    f.click("#tab-devices")
+    f.click("#tab-settings")
+    event = f.locator("#opt-ha_install_event")
+    event.wait_for()
+    f.locator("#opt-ha_sensors").check()
+    event.click()
+    wait_until(lambda: not closed())
+    d = dialog(f)
+    check(f"{case}: install event – popup names the event and the risk, Enable needs the tick",
+          d["title"] == "Start installations with an event?" and "“shelly_firmware_manager_install”" in d["body"]
+          and "without asking again" in d["body"] and "Applies only after saving." in d["body"]
+          and d["buttons"] == [["Cancel", False], ["Enable", True]]
+          and "danger" in (f.locator("#dlg-btns button").last.get_attribute("class") or ""), str(d))
+    _shot(c, "settings-install-event")
+    page.keyboard.press("Escape")
+    check(f"{case}: install event – Escape takes the tick back", wait_until(closed) and not event.is_checked())
+    event.click()
+    f.locator("#dlg-btns button", has_text="Cancel").click()
+    check(f"{case}: install event – Cancel takes the tick back", wait_until(closed) and not event.is_checked())
+    event.click()
+    f.locator("#dlg-body input[type=checkbox]").check()
+    f.locator("#dlg-btns button", has_text="Enable").click()
+    check(f"{case}: install event – enabled with the tick", wait_until(closed) and event.is_checked())
+    body = save()
+    check(f"{case}: install event – the save sends it, without confirm", body == {"ha_sensors": True, "ha_install_event": True}, str(body))
+    event.uncheck()
+    event.check()
+    check(f"{case}: install event – back to the saved value: no popup", closed() and event.is_checked())
+    event.uncheck()
+    body = save()
+    check(f"{case}: an option switched off – the save carries confirm", body == {"ha_install_event": False, "confirm": True}, str(body))
+    page.unroute("**/api/settings")
+    f.click("#tab-devices")
 
 
 def _rows(f):
@@ -205,7 +276,9 @@ def _device_settings(c):
     check(f"{case}: rows – fit ones ticked, 'already off' unticked after them", go and all(r[3] for r in go) and same
           and not any(r[3] for r in same) and rows.index(same[0]) > rows.index(go[-1]) and go[0][1].startswith("Gen ")
           and " · now: On" in go[0][1], str(rows[:6]))
-    check(f"{case}: head tick counts the fit devices", head.strip().startswith(f"All devices that fit ({len(go)} of 25)"), head)
+    check(f"{case}: head tick counts the fit devices", head.strip().startswith(f"All devices that fit ({len(go)} of 23)"), head)
+    check(f"{case}: devices removed from Home Assistant are not listed", len(rows) == 23 and not {"Dryer", "Sauna"} & {r[0] for r in rows},
+          str(len(rows)))
     off = f.locator("#dlg-body details.bulk-off")
     summary = off.locator("summary").inner_text()
     check(f"{case}: not possible collapsed with reasons", not off.evaluate("d => d.open") and summary.endswith("not possible"), summary)
@@ -285,20 +358,57 @@ def _device_settings(c):
     restarted = []
 
     def restart(route):
-        restarted.append(route.request.url)
+        restarted.append((route.request.url, route.request.post_data_json))
         _fulfill(route, json={"ok": True})
 
     page.route("**/api/devices/*/restart", restart)
     f.locator("#dlg-btns button", has_text="Restart now").click()
     toast = wait_until(lambda: "Restart sent to 1 device" in f.evaluate(
         "() => [...document.querySelectorAll('.toast')].map(t => t.textContent).join(' | ')"))
-    check(f"{case}: Restart now – exactly the device, dialog closed, toast", toast and len(restarted) == 1 and KITCHEN in restarted[0]
+    check(f"{case}: Restart now – exactly the device with confirm, dialog closed, toast", toast and len(restarted) == 1
+          and KITCHEN in restarted[0][0] and restarted[0][1] == {"confirm": True}
           and not f.evaluate("() => document.getElementById('dlg').open"), str(restarted))
     f.evaluate("() => { document.getElementById('toast').hidden = true; }")   # not in the next screenshots
     page.unroute("**/api/devices/settings")
     page.unroute("**/api/devices/*/restart")
     page.unroute("**/api/state")
     refresh_state(page, f)
+
+
+def _ntp_ticks(c):
+    """NTP server in "Device settings": the devices show once a server is typed; a device the user unticked stays so
+    while the server is typed, also over the server it has already, and after "Back"."""
+    case, f = c.case, c.f
+
+    def ticks():
+        """Hall and Kitchen light: (text on the right, ticked)."""
+        return [(r[2], r[3]) for name in ("Hall", "Kitchen light") for r in _rows(f) if r[0] == name]
+
+    f.click("#tab-settings")
+    f.locator("#set-device-settings").click()
+    f.locator("#dlg-body select").select_option("ntp")
+    server = f.locator("#dlg-body input[type=text]")
+    rows = f.locator("#dlg-body .bulk-row")
+    check(f"{case}: NTP empty – no devices, Continue greyed out", server.is_visible() and not rows.first.is_visible()
+          and dialog(f)["buttons"][-1] == ["Continue", True], str(dialog(f)["buttons"]))
+    server.fill("time.loca")
+    check(f"{case}: NTP typed – the devices show", rows.first.is_visible() and ticks() == [("→ set", True)] * 2, str(ticks()))
+    rows.filter(has_text="Hall").locator("input").uncheck()
+    server.fill("time.local")
+    same = ticks()
+    server.fill("time.local.example")
+    apart = [("→ set", False), ("→ set", True)]
+    check(f"{case}: NTP – an unticked device stays unticked over 'already set'", same == [("already set", False)] * 2 and ticks() == apart,
+          f"{same} {ticks()}")
+    f.locator("#dlg-btns button", has_text="Continue").click()
+    wait_until(lambda: "Apply to" in str(dialog(f)["buttons"]))
+    f.locator("#dlg-btns button", has_text="Back").click()
+    wait_until(lambda: rows.first.is_visible())
+    back = ticks()
+    server.fill("time.local")
+    server.fill("time.example")
+    check(f"{case}: NTP – unticked after Back and while typing on", back == apart and ticks() == apart, f"{back} {ticks()}")
+    f.locator("#dlg-btns button", has_text="Cancel").click()
 
 
 def _held_while_working(c):
@@ -550,6 +660,7 @@ def _tile_icons(c):
     row = f.locator("#dev-cards tr", has_text="Hall").first
     if not row.locator("td.c-details details").evaluate("d => d.open"):
         row.locator("td.c-details summary").click()
+    row.locator(".act-strip.labeled > *").first.wait_for()   # the details are filled after the click
     labels = row.locator(".act-strip.labeled > *").all_inner_texts()
     check(f"{case}: tile buttons follow the chosen icons (Cloud hidden, {added} shown, same order)",
           added and "Cloud" not in labels and labels[-1] == added and len(labels) == len(shown), f"{labels[-3:]} {len(labels)} / {shown[-3:]}")
@@ -756,7 +867,9 @@ def device_settings(browser, out):
         ctx, page, f, errors = open_page(browser, FEATURES, width, "light", embedded)
         c = SimpleNamespace(case=case, f=f, page=page, out=out, width=width, embedded=embedded)
         _settings_cards(c)
+        _install_event(c)
         _device_settings(c)
+        _ntp_ticks(c)
         _held_while_working(c)
         _check_waits(c)
         _popup_entry(c)

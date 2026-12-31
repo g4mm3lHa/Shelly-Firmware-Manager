@@ -4,7 +4,7 @@
 // and the comparison after an update.
 import {
   $, api, attachTip, box, card, cardHead, checkLine, closeModal, copyText, devUrl, diffTable, el, field, fmt, guarded, icon, messageBody, modal,
-  modelGen, reloadAfter, section, selectList, setTip, t, tn, toast, ui, valueList,
+  modelGen, reloadAfter, section, selectList, setTip, stepAnswer, t, tn, toast, ui, valueList,
 } from "./core.js";
 import {blockerText} from "./devices.js";
 import {lang} from "./i18n.js";
@@ -256,17 +256,17 @@ function browserName() {
 /** Dialog with the text for a bug ticket of a device and "Copy text". */
 export async function openReport(d) {
   modal(REPORT_TITLE, [el("p", t("Loading …"), "hint")], [{text: t("Close")}], "copy");
-  await guarded(REPORT_TITLE, "copy", async () => {
-    const lines = (await api(`${devUrl(d)}/report`)).text.split("\n");
-    lines.splice(2, 0, `Language: ${lang} · Browser: ${browserName()}`);
-    const text = lines.join("\n");
-    modal(REPORT_TITLE, [el("p", t("This text holds what a bug ticket on GitHub or a question in the forum needs. Names, IP addresses and MAC addresses are masked, passwords are never included.")),
-      el("pre", text, "report-text"), el("p", t("Please read it before pasting. Nothing is sent – the text only goes to the clipboard."), "hint")],
-    [{text: t("Close")}, {text: t("Copy text"), kind: "primary", action: async () => {
-      if (await copyText(text)) toast(t("Text copied")); else toast(t("Copying is not possible here – select the text and copy it."), true);
-      for (const b of $("dlg-btns").children) b.disabled = false;
-    }}], "copy");
-  });
+  const report = await stepAnswer(REPORT_TITLE, "copy", () => api(`${devUrl(d)}/report`));
+  if (!report) return;
+  const lines = report.text.split("\n");
+  lines.splice(2, 0, `Language: ${lang} · Browser: ${browserName()}`);
+  const text = lines.join("\n");
+  modal(REPORT_TITLE, [el("p", t("This text holds what a bug ticket on GitHub or a question in the forum needs. Names, IP addresses and MAC addresses are masked, passwords are never included.")),
+    el("pre", text, "report-text"), el("p", t("Please read it before pasting. Nothing is sent – the text only goes to the clipboard."), "hint")],
+  [{text: t("Close")}, {text: t("Copy text"), kind: "primary", action: async () => {
+    if (await copyText(text)) toast(t("Text copied")); else toast(t("Copying is not possible here – select the text and copy it."), true);
+    for (const b of $("dlg-btns").children) b.disabled = false;
+  }}], "copy");
 }
 
 // ---------------------------------------------------------------- Comparison after an update

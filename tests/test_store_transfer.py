@@ -637,6 +637,54 @@ async def test_parts_out_of_order_or_unknown(mgr, net, monkeypatch):
     assert not any(n.startswith(manager_transfer.IMPORT_PREFIX) for n in os_listdir())
 
 
+async def test_incomplete_transfer_is_dropped_after_its_idle_time(mgr, net, monkeypatch):
+    """A transfer that gets no further part is given up by itself with its temporary file;
+    the time starts again with every part and does not run while one arrives."""
+    monkeypatch.setattr(manager_transfer, "PART_MAX", 100)
+    monkeypatch.setattr(manager_transfer, "PART_TTL_S", 0.15)
+    data = b"x" * 300
+
+    def files():
+        return [n for n in os_listdir() if n.startswith(manager_transfer.IMPORT_PREFIX)]
+
+    async def slowly():
+        await asyncio.sleep(0.25)  # longer than the idle time: the part is still arriving
+        yield data[100:200]
+
+    first = await mgr.stage_import_part(chunks(data[:100]), 100, 300, 0, None)
+    second = await mgr.stage_import_part(slowly(), 100, 300, 100, first["transfer"])
+    assert second["received"] == 200 and len(files()) == 1
+    await asyncio.sleep(0.3)
+    assert not mgr._receiving and not files()
+    with pytest.raises(ShellyError, match="interrupted"):
+        await mgr.stage_import_part(chunks(data[200:]), 100, 300, 200, first["transfer"])
+    # The timer of a replaced transfer leaves the new one alone
+    await mgr.stage_import_part(chunks(data[:100]), 100, 300, 0, None)
+    old = mgr._receiving["import"]
+    await mgr.stage_import_part(chunks(data[:100]), 100, 300, 0, None)
+    assert "timer" not in old
+    mgr._drop_idle("import", old)
+    assert mgr._receiving["import"] is not old and len(files()) == 1
+    mgr._drop_receiving("import")
+
+
+@pytest.mark.parametrize(("version", "valid"), [
+    ("1.4.4", True), ("1.5.0-beta2", True), ("20230913-112003/v1.14.0-gcb84623", True), ("v1.14.0", True),
+    ("20200812-090850/v1.8.0@8acf41b0", True),
+    ("", False), ("newest", False), ("1.4", False), ("1.4.4\n", False), ("1.4.4 <b>", False), (" 1.4.4", False),
+    ("1.4.4" + "0" * 60, False), (144, False), (None, False),
+])  # fmt: skip
+def test_version_of_an_imported_entry_has_the_form_of_a_version(version, valid):
+    """The import refuses an entry whose version is no Shelly version name."""
+    raw = {"path": "Gen2+/Plus1/x.zip", "sha256": "a" * 64, "size": 5000, "type": "Plus1", "gen": 2,
+           "version": version, "source": "download"}
+    if valid:
+        assert store_transfer._clean_entry(raw)["version"] == version
+        return
+    with pytest.raises(TransferError, match="^Damaged manifest: invalid version$"):
+        store_transfer._clean_entry(raw)
+
+
 async def test_no_check_starts_while_an_import_writes_its_files(mgr, net):
     """The store must not change during a check – so no check may start while an
     import is storing its files."""

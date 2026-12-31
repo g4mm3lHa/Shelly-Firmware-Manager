@@ -382,13 +382,14 @@ def test_take_over_keeps_valid_values_only():
 
 async def test_sensor_options_are_off_and_apply_without_a_restart(net, monkeypatch):
     """ha_sensors and ha_sensor_details: switches, off by default (also for a stored set
-    without them), shown by GET /api/settings and saved by POST /api/settings without a
+    without them), like ha_install_event, shown by GET /api/settings and saved by POST /api/settings without a
     restart, also while work runs; anything but a bool is refused."""
     import web_settings
-    assert {"ha_sensors", "ha_sensor_details"} <= set(app_options.BOOLS) & app_options.NO_RESTART
+    assert {"ha_sensors", "ha_sensor_details", "ha_install_event"} <= set(app_options.BOOLS) & app_options.NO_RESTART
     assert app_options.with_defaults(dict(OPTIONS))["ha_sensors"] is False
     assert app_options.with_defaults(dict(OPTIONS))["ha_sensor_details"] is False
-    assert not app_options.needs_restart(["ha_sensors", "ha_sensor_details"])
+    assert app_options.with_defaults(dict(OPTIONS))["ha_install_event"] is False
+    assert not app_options.needs_restart(["ha_sensors", "ha_sensor_details", "ha_install_event"])
     with pytest.raises(ValueError):
         app_options.merge(app_options.with_defaults(dict(OPTIONS)), {"ha_sensors": "yes"})
     monkeypatch.setattr(web_settings, "RESTART_DELAY_S", 0)
@@ -403,14 +404,53 @@ async def test_sensor_options_are_off_and_apply_without_a_restart(net, monkeypat
     try:
         hdr = {"X-CSRF-Token": client.csrf}
         shown = await (await client.get("/api/settings")).json()
-        assert shown["ha_sensors"] is False and shown["ha_sensor_details"] is False
+        assert shown["ha_sensors"] is False and shown["ha_sensor_details"] is False and shown["ha_install_event"] is False
         m.installing.add(A)  # running work blocks only a save with a restart
-        r = await client.post("/api/settings", json={"ha_sensors": True, "ha_sensor_details": True}, headers=hdr)
+        r = await client.post("/api/settings", json={"ha_sensors": True, "ha_sensor_details": True, "ha_install_event": True},
+                              headers=hdr)
         assert r.status == 200 and (await r.json())["restarting"] is False
         await asyncio.sleep(0.05)
         assert restarts == [] and m.options["ha_sensors"] is True and m.sensors_changed.is_set()
         stored = json.loads(data_paths.SETTINGS_FILE.read_text())
-        assert stored["ha_sensors"] is True and stored["ha_sensor_details"] is True
+        assert stored["ha_sensors"] is True and stored["ha_sensor_details"] is True and stored["ha_install_event"] is True
     finally:
         m.installing.discard(A)
+        await client.close()
+
+
+@pytest.mark.parametrize(("stored", "changes", "deletes"), [
+    ({"backup_keys_store": True}, {"backup_keys_store": False}, True),
+    ({}, {"backup_keys_store": False}, False),  # nothing is stored
+    ({"default_config_manage": True, "default_config_passwords_store": True}, {"default_config_manage": False}, True),
+    ({"default_config_manage": True, "default_config_passwords_store": True},
+     {"default_config_passwords_store": False}, True),
+    ({"default_config_manage": True}, {"default_config_manage": False}, False),
+    ({"backup_keys_store": True}, {"backup_keys_store": True, "backup_keep": 5}, False),
+])
+def test_saves_that_delete_stored_secrets(stored, changes, deletes):
+    """Only switching off an option whose keys or passwords are stored deletes them."""
+    assert app_options.deletes_secrets({**OPTIONS, **stored}, changes) is deletes
+
+
+async def test_switching_off_stored_secrets_needs_the_confirmation(net):
+    """POST /api/settings: a save that deletes stored keys or passwords without "confirm": true
+    is refused with 400 and changes nothing; with it (never stored itself) it applies. Other
+    saves need none."""
+    m = make_manager(net, backup_keys_store=True, default_config_manage=True, default_config_passwords_store=True)
+    client = await web_client(m)
+    try:
+        hdr = {"X-CSRF-Token": client.csrf}
+        for body in ({"backup_keys_store": False}, {"default_config_manage": False},
+                     {"default_config_passwords_store": False, "confirm": "yes"}):
+            answer = await client.post("/api/settings", json=body, headers=hdr)
+            assert answer.status == 400 and "Confirmation incomplete" in await answer.text()
+        assert m.options["backup_keys_store"] is True and m.options["default_config_manage"] is True
+        body = {"backup_keys_store": False, "default_config_passwords_store": False, "confirm": True}
+        answer = await client.post("/api/settings", json=body, headers=hdr)
+        assert answer.status == 200
+        assert (await answer.json())["changed"] == ["backup_keys_store", "default_config_passwords_store"]
+        assert m.options["backup_keys_store"] is False and "confirm" not in m.options
+        assert "confirm" not in json.loads(data_paths.SETTINGS_FILE.read_text())
+        assert (await client.post("/api/settings", json={"base_color": "teal"}, headers=hdr)).status == 200
+    finally:
         await client.close()

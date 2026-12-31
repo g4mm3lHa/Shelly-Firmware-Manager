@@ -20,6 +20,7 @@ from manager_core import (
     ACTIVITY_RELOADING,
     BATTERY_FROM_DEVICE,
     BLOCK_OTHER_SHELLY,
+    BLOCK_REMOVED,
     BLOCKER_TEXTS,
     CERT_TRUSTING,
     CERTIFICATE_ERRORS,
@@ -100,13 +101,14 @@ DIALOG_SETTINGS = ("name", "aop", *BULK_SETTINGS)
 # Switch and the value read with a request of its own while it is on: the dialog of another
 # setting leaves the value out
 LEFT_OUT_VALUES = (("cloud", "cloud_connected"), ("ble", "ble_proxy"))
-# Why a setting for multiple devices leaves a device out (besides the BLOCK_* codes of edit_blocker
-# and the HEALTH_BLOCK_* codes of health_blocker, whose texts SETTING_TEXTS includes)
+# Why a setting for multiple devices leaves a device out (besides the BLOCK_* codes of edit_blocker,
+# and with BLOCK_REMOVED and the HEALTH_BLOCK_* codes of health_blocker, whose texts SETTING_TEXTS includes)
 SETTING_UNSUPPORTED = "unsupported"  # the device or its firmware does not have the setting
 SETTING_BLE_AUTO = "ble_auto"  # Bluetooth runs automatically (firmware 2.0+): no switch
 SETTING_GEN1 = "gen1"  # access point and websocket debug log: not on Gen1 devices
 SETTING_UNKNOWN = "unknown_value"  # the current value of the device is not known (not read)
 SETTING_TEXTS = {
+    BLOCK_REMOVED: "removed from Home Assistant",
     SETTING_UNSUPPORTED: "not supported by this device",
     SETTING_BLE_AUTO: "Bluetooth runs automatically – no switch",
     SETTING_GEN1: "not on Gen 1",
@@ -361,14 +363,28 @@ class DeviceSettings(Transfers):
             raise ShellyError("Device is being checked, installed or restored – please try again afterwards")
         if device_id in self._trusting:
             raise ShellyError(CERT_TRUSTING)
-        name = str(dev.get("name") or device_id)
-        self.credentials.remove(device_id)  # a write error raises ShellyError: the device stays listed
+        self._drop_device(device_id, user)
+        self.save()
+
+    def _drop_device(self, device_id: str, user: str, reason: str | None = None) -> None:
+        """Forget a listed device (forget_device, Checks._drop_never_reached): its stored
+        password, its entry and with it its certificate pin (registry rebuilt), and what the
+        layers above keep for it (_forgotten_device); the store list is brought up to date.
+        Logged; reason: why, when it was not the decision of the user. A password that
+        cannot be deleted (write error) raises ShellyError: the device stays listed then.
+        The caller has checked that nothing runs on the device, and saves."""
+        name = str(self.devices[device_id].get("name") or device_id)
+        self.credentials.remove(device_id)
         self.devices.pop(device_id)
         self._rebuild_pins()
-        log.info("Removed device %s removed from the list by %s", name, user)
-        self.events.add("device", action="forgotten", device=name, user=user)
+        log.info("Removed device %s removed from the list by %s%s", name, user, f" ({reason})" if reason else "")
+        self.events.add("device", action="forgotten", device=name, user=user, reason=reason)
         self.cleanup_firmware()
-        self.save()
+        self._forgotten_device(device_id, name, user)
+
+    def _forgotten_device(self, device_id: str, name: str, user: str) -> None:
+        """Hook after a device was dropped from the list (_drop_device; name: its former
+        name, user: who dropped it): layers above remove what they keep under its ID."""
 
     async def change_settings(
         self, device_id: str, changes: dict[str, Any], user: str = "unknown", log_entry: bool = True,
@@ -386,7 +402,7 @@ class DeviceSettings(Transfers):
         (_known_device: nothing signed reaches it); that refusal is logged as a failed change
         like any other error of the device.
         From the refusal check (_settings_device) to the end the device counts as busy
-        (setting_actions, see device_busy: no installation, restart or other change meanwhile);
+        (setting_actions, see device_busy: no check, installation, restart or other change meanwhile);
         released also on an error. Nothing within asks _settings_device or edit_blocker again.
         log_entry False: no entry of its own (the run of a schedule writes one entry for
         all its devices). confirm_lost (the run of set_settings): when the settings were sent
@@ -402,6 +418,8 @@ class DeviceSettings(Transfers):
             left = self.setting_actions.pop(device_id, 1) - 1
             if left:
                 self.setting_actions[device_id] = left
+            elif (ended := self._settings_ended.pop(device_id, None)) is not None:
+                ended.set()  # a full check waits for the device (settings_end)
 
     async def _write_settings(
         self, device_id: str, dev: Device, changes: dict[str, Any], user: str, log_entry: bool,
@@ -850,7 +868,8 @@ class DeviceSettings(Transfers):
 
     def setting_step(self, device_id: str, setting: str) -> str | None:
         """Why the setting (BULK_SETTINGS) cannot be changed on the device in a run for
-        multiple devices: a BLOCK_* code of edit_blocker, SETTING_GEN1 (access point and
+        multiple devices: BLOCK_REMOVED (removed from Home Assistant: such a device is changed
+        only in its own dialog), a BLOCK_* code of edit_blocker, SETTING_GEN1 (access point and
         websocket debug log on a Gen1 device), SETTING_UNSUPPORTED (the device reports no
         such setting), SETTING_BLE_AUTO (Bluetooth runs automatically: no switch), a
         HEALTH_BLOCK_* code of health_blocker (asleep, not reachable or an error of the device itself at the last
@@ -859,6 +878,8 @@ class DeviceSettings(Transfers):
         empty and fits) – checked in this order. None:
         possible. The state of every device carries it for every setting (setting_steps);
         the run checks it again per device."""
+        if self.devices.get(device_id, {}).get("removed"):
+            return BLOCK_REMOVED
         blocker = self.edit_blocker(device_id)
         if blocker:
             return blocker

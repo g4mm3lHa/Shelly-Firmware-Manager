@@ -1024,16 +1024,19 @@ async def test_fields_of_another_type_in_the_state_file_never_break_the_lists(mg
 
     state = json.loads(json.dumps(base))
     state["devices"][A].update(name=["Kitchen"], type={"x": 1}, gen="2", last_success="yesterday", last_check=[1])
+    state["devices"][A]["installed_at"] = "today"
+    state["devices"][B]["installed_at"] = 1_900_000_000
     state["devices"][holder]["file"] = 7
     state["firmware"][name].update(size="big", changelog={"date": 5, "entries": [5, {"text": "Fix", "category": 5}]})
     data_paths.STATE_FILE.write_text(json.dumps(state))
     m = manager.Manager(dict(OPTIONS), session=None, token="t")
     assert set((await answers(m)).values()) == {200}
     assert not {"name", "type", "gen", "last_success", "last_check"} & set(m.devices[A]) and "file" not in m.devices[holder]
+    assert "installed_at" not in m.devices[A] and m.devices[B]["installed_at"] == 1_900_000_000
     assert m.firmware[name]["size"] == size
     assert m.firmware[name]["changelog"] == {"date": None, "entries": [{"text": "Fix", "category": None}]}
     assert any(r.getMessage() == "Device with a damaged name: damaged device fields dropped: name, type, gen, last_check, "
-               "last_success" for r in caplog.records)
+               "last_success, installed_at" for r in caplog.records)
     state = json.loads(json.dumps(base))
     state["firmware"][name]["gen"] = "2"
     data_paths.STATE_FILE.write_text(json.dumps(state))

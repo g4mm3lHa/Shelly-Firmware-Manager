@@ -11,6 +11,9 @@ digitalSignature and keyAgreement (critical), ExtendedKeyUsage serverAuth.
 The private key exists only in memory: it is returned once as PEM (PKCS#8, unencrypted –
 what the Shelly stores) for the upload and is never written, logged or shown; the object
 that carries it leaves it out of its repr. The caller drops it right after the upload.
+
+cryptography is imported by the first call of create, not with this module: it takes
+several megabytes of memory that an app which never makes a certificate does not need.
 """
 
 import datetime
@@ -18,11 +21,6 @@ import hashlib
 import ipaddress
 import re
 from dataclasses import dataclass, field
-
-from cryptography import x509
-from cryptography.hazmat.primitives import hashes, serialization
-from cryptography.hazmat.primitives.asymmetric import ec
-from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
 VALID_YEARS = 10  # validity of a certificate made here: until the same day and time this many years later
 BACKDATE = datetime.timedelta(minutes=5)  # start of the validity before now (clock difference of the Shelly)
@@ -66,7 +64,13 @@ def create(ip: str, model: object = None, now: datetime.datetime | None = None) 
     IPv6 address, with or without brackets; ValueError otherwise). model: the model of the
     device entry for the common name (see common_name). now: the time of the validity
     start (default: now, UTC): valid from BACKDATE before it until the same day and time
-    VALID_YEARS later (years_later)."""
+    VALID_YEARS later (years_later). The first call loads the package cryptography (see the
+    module text), which takes a moment: call it outside the event loop."""
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
+
     address = ipaddress.ip_address(ip.strip("[]"))
     moment = (now or datetime.datetime.now(datetime.UTC)).astimezone(datetime.UTC)
     start = moment - BACKDATE

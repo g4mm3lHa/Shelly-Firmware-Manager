@@ -294,7 +294,163 @@ def _download_interrupted(c, row):
     f.locator("#dlg-btns button", has_text="Close").click()
     wait_until(lambda: f.locator("#dlg[open]").count() == 0)
     page.unroute("**/api/backups/download/*/status")
+    _native_download_failed(c, row)
     f.evaluate("() => { HTMLAnchorElement.prototype.click = window.__click; }")
+
+
+def _native_download_failed(c, row):
+    """Download of a device backup (answers played, called with the link kept from starting): followed in its dialog like
+    an app backup – "Your browser downloads the file …", then the broken transfer as an error there."""
+    case, f, page = c.case, c.f, c.page
+    answers = []
+
+    def status(route):
+        """Once "sending", then the transfer broken off."""
+        answers.append(route.request.url)
+        _fulfill(route, json={"state": "sending", "message": ""} if len(answers) == 1 else {"state": "failed", "message": "Transfer interrupted"})
+
+    page.route("**/api/backups/*/download", lambda r: _fulfill(r, json={
+        "kind": "native", "token": "demo", "filename": "hall.zip", "size": 4096, "expires_in": 600}))
+    page.route("**/api/backups/download/*/status", status)
+    row.locator("button").nth(1).click()
+    f.wait_for_selector("#dlg .bk-sure")
+    no_password = f.locator("#dlg .bk-pw").count() == 0
+    f.locator("#dlg .bk-sure input").check()
+    f.locator("#dlg-btns button", has_text="Download").click()
+    sending = wait_until(lambda: "Your browser downloads the file …" in dialog(f)["body"])
+    shown = wait_until(lambda: "Transfer interrupted" in dialog(f)["body"], 10)
+    check(f"{case}: download of a device backup – followed, broken transfer as an error in the dialog", no_password and sending and shown
+          and f.locator("#dlg-body .msg-error").count() == 1 and dialog(f)["buttons"] == [["Close", False]], dialog(f)["body"][:160])
+    f.locator("#dlg-btns button", has_text="Close").click()
+    wait_until(lambda: f.locator("#dlg[open]").count() == 0)
+    page.unroute("**/api/backups/download/*/status")
+    page.unroute("**/api/backups/*/download")
+
+
+def _late_answers(c):
+    """Answers that arrive after their dialog step was left (requests held here, then passed on to the demo): the
+    restore preview after Escape opens nothing, a prepared download does not replace another dialog, and the X in the
+    restore of the "Backups" dialog of a device leads back to its list although the preview answers first."""
+    case, f, page = c.case, c.f, c.page
+    held = {}
+
+    def hold(name):
+        """Handler that keeps a request until release(name)."""
+        return lambda route: held.__setitem__(name, route)
+
+    def waiting(name):
+        """Wait until the request is held (the call of the page lets the handler run)."""
+        return wait_until(lambda: f.evaluate("() => true") and name in held)
+
+    def release(name):
+        """Pass the held request on and wait until the page has worked on its answer (a request of its own after it)."""
+        route = held.pop(name, None)
+        if route is None:
+            return
+        url = route.request.url
+        with page.expect_response(lambda r: r.url == url) as answer:
+            try:
+                route.continue_()
+            except PlaywrightError:   # the page gave the request up meanwhile
+                pass
+        answer.value.finished()
+        f.evaluate("() => fetch('api/state', {cache: 'no-store'}).then(r => r.text()).then(() => true)")
+
+    page.route("**/api/backups/*/preview", hold("preview"))
+    page.route("**/api/backups/*/download", hold("download"))
+    _open_tab(c)
+    first = f.locator("#bk-cards .bk-row:not(.bk-head)").first
+    first.locator(".bk-tog").click()
+    row = f.locator("#bk-cards .bk-list .bk-item:not(.bk-head)").first
+    row.locator("button", has_text="Restore").click()
+    asked = waiting("preview")
+    page.keyboard.press("Escape")
+    left = wait_until(lambda: not f.evaluate(DIALOG_OPEN_JS))
+    release("preview")
+    check(f"{case}: late restore preview after Escape opens nothing", asked and left and not f.evaluate(DIALOG_OPEN_JS), dialog(f)["title"])
+    row.locator("button").nth(1).click()
+    asked = waiting("download")
+    f.locator("#bk-now").click()
+    wait_until(lambda: dialog(f)["title"] == "Back up now")
+    release("download")
+    check(f"{case}: late download does not replace another dialog", asked and f.evaluate(DIALOG_OPEN_JS)
+          and dialog(f)["title"] == "Back up now", dialog(f)["title"])
+    f.locator("#dlg-x").click()
+    first.locator(".bk-tog").click()
+    f.locator("#tab-devices").click()
+    refresh_state(page, f)   # the table is drawn again before its menu is opened
+    menu_items(f, "Kitchen light")
+    f.locator("#rowmenu button", has_text="Backups").click()
+    f.wait_for_selector("#dlg .bk-list")
+    f.locator("#dlg .bk-item button", has_text="Restore").first.click()
+    asked = waiting("preview")
+    page.route("**/api/backups", hold("list"))
+    f.locator("#dlg-x").click()
+    asked = waiting("list") and asked
+    release("preview")
+    release("list")
+    check(f"{case}: X in a restore leads back to the list of the device, the late preview is dropped", asked
+          and wait_until(lambda: f.evaluate(DIALOG_OPEN_JS) and f.locator("#dlg .bk-list").count() == 1)
+          and dialog(f)["title"] == "Backups", dialog(f)["title"])
+    f.locator("#dlg-x").click()
+    for pattern in ("**/api/backups", "**/api/backups/*/preview", "**/api/backups/*/download"):
+        page.unroute(pattern)
+
+
+def _native_run_requests(c):
+    """The requests of a run of device backups (one device, all devices) carry confirm: the devices restart (state and
+    answers played, nothing runs)."""
+    case, f, page = c.case, c.f, c.page
+    fake, posted = {"backup_job": None}, []
+
+    def run(route):
+        posted.append(route.request.post_data_json)
+        fake["backup_job"] = {**RUN_JOB, "finished": False, "done": 0, "results": []}
+        _fulfill(route, json={"started": True, "total": 1})
+
+    def listed(route):
+        """The backups with devices that can make a device backup."""
+        try:
+            answer = route.fetch().json()
+        except PlaywrightError:
+            return   # page closed or the request given up
+        for d in answer["devices"]:
+            d["native"] = True
+        _fulfill(route, json=answer)
+
+    def start():
+        """Choose the device backup and start it; returns the body of the request."""
+        f.locator("#dlg input[value=native]").check()
+        f.locator("#dlg-btns button").last.click()
+        wait_until(lambda: "Kitchen light: device backup" in dialog(f)["body"] and posted)
+        f.locator("#dlg-btns button", has_text="Close").click()
+        wait_until(lambda: not f.evaluate(DIALOG_OPEN_JS))
+        fake["backup_job"] = None
+        refresh_state(page, f)
+        return posted.pop() if posted else {}
+
+    _fake_state(page, fake)
+    page.route("**/api/backups", listed)
+    page.route("**/api/backups/run", run)
+    f.locator("#tab-devices").click()
+    refresh_state(page, f)   # the table is drawn again before its menu is opened
+    menu_items(f, "Kitchen light")
+    f.locator("#rowmenu button", has_text="Backups").click()
+    f.wait_for_selector("#dlg .bk-list")
+    f.locator("#dlg-btns button", has_text="Back up now").click()
+    f.wait_for_selector("#dlg .modes")
+    one = start()
+    check(f"{case}: device backup of one device – the request carries confirm",
+          one == {"devices": [KITCHEN], "type": "native", "confirm": True}, str(one))
+    _open_tab(c)
+    f.locator("#bk-now").click()
+    f.wait_for_selector("#dlg .modes")
+    several = start()
+    check(f"{case}: device backup of all devices – the request carries confirm",
+          several == {"devices": "all", "type": "native", "confirm": True}, str(several))
+    for pattern in ("**/api/backups/run", "**/api/backups", "**/api/state"):
+        page.unroute(pattern)
+    refresh_state(page, f)
 
 
 def _download_import(c):
@@ -880,6 +1036,8 @@ def backups(browser, out):
         _page_behind_dialog(c)
         _other_tabs(c)
         _back_up_now_blocked(c)
+        _native_run_requests(c)
+        _late_answers(c)
         if not embedded:
             _contrast(c)  # the colours of the app itself, not those of a theme
         if width > 700:

@@ -1,5 +1,60 @@
 # Changelog
 
+## 3.17.0
+
+Release candidate. Updates can be installed by a Home Assistant event, and a failed
+download is followed by a connection test.
+
+Changes in rc1
+
+Added
+- Option to install the ready stable updates with the Home Assistant event
+  `shelly_firmware_manager_install` (off; needs a risk tick and the sensors) (#31).
+- A Gen2+ Shelly that could not fetch the firmware gets the connection test; the error
+  message names the result.
+- Schedules with device backups leave out a device with firmware 2.2.2+ installed less
+  than 30 minutes ago.
+
+Changed
+- The hint after a failed download names rejected addresses and the real host port.
+- The app log has a line for every failed installation, also one that never started.
+- Restoring an app backup has a time limit; what was written is read back and shown.
+- An incomplete upload or import is removed after 5 minutes without a further part.
+- Store imports refuse entries without a Shelly version; imported device backups are
+  limited to 2 MB, like downloaded ones.
+- At most two export or backup passwords are processed at once (less memory).
+- Less memory: certificate code and battery sensors are loaded only as far as needed.
+- Restart, new name, native backup and deleting stored keys or passwords are confirmed
+  on the server too.
+- Download of a device backup: its dialog follows it and shows errors.
+- Device settings: NTP lists devices once a server is entered; removed devices are left
+  out.
+- The hint for a lost default configuration password points to the manual of the model.
+- From the update after this one, unchanged packages are not loaded again (about 1.3 MB
+  less).
+- Bundled packages: idna 3.22 and multidict 7.3.0.
+
+Fixed
+- A device that never answered and left Home Assistant is removed at the next check
+  (#40).
+- After a confirmed installation a device no longer counts as not reachable for Device
+  settings.
+- A downgrade refused until a restart no longer points to “Restart & install”.
+- A missed answer during a restart no longer ends a pending HTTPS certificate removal.
+- A certificate removal the Shelly did not apply at its restart no longer stays pending.
+- A check no longer reads a device while its settings are being written.
+- A Shelly added to Home Assistant again keeps a password changed during that check.
+- The busy sensor no longer reappears when the app stops right after the sensors are
+  off.
+- A Shelly that loses device backup support during a run gets an app backup instead.
+- After a lost app state, Gen2+ `.bin` files are recognised and Gen1 files count as
+  imported.
+- Device settings: an unticked device stays unticked while you type the NTP server.
+- A closed or cancelled dialog no longer opens again when a late answer arrives (except
+  the connection test).
+- Phones: a tap on a greyed-out menu icon shows the reason.
+- Safari and iOS before 16.4: the page no longer stays empty.
+
 ## 3.16.0
 
 Released 2026-12-27. One setting, or an HTTPS certificate, can be applied to multiple
